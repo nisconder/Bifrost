@@ -13,6 +13,8 @@ foreach ($name in @('Desktop','Mcp')) {
 & (Join-Path $PSScriptRoot 'Write-HostExamples.ps1') -PackageDirectory $target
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Write-HostExamples.ps1') -Destination $target -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $target -Force
+$docs = [IO.Directory]::CreateDirectory((Join-Path $target 'docs'))
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs/architecture.png') -Destination $docs.FullName -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -Destination $target -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $target -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install-Dispatch.ps1') -Destination $target -Force

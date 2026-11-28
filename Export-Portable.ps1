@@ -38,7 +38,7 @@ foreach ($component in @('Desktop','Mcp')) {
     }
 }
 foreach ($asset in @(
-    'README.md','LICENSE','THIRD-PARTY-NOTICES.txt','Write-HostExamples.ps1','Install-Dispatch.ps1',
+    'README.md','docs/architecture.png','LICENSE','THIRD-PARTY-NOTICES.txt','Write-HostExamples.ps1','Install-Dispatch.ps1',
     'configs/codex.toml','configs/antigravity.json','configs/claude-code.json','configs/gemini-cli.json',
     'skills/harness-dispatch/SKILL.md','plugins/harness-bridge/plugin.json','plugins/harness-bridge/hooks.json',
     'plugins/harness-bridge/scripts/observe.cmd','plugins/harness-bridge/skills/harness-worker/SKILL.md'
