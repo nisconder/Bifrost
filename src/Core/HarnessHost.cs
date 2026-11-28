@@ -1,0 +1,13 @@
+namespace HarnessBridge;
+
+public sealed record HarnessHost(string Id, bool ProjectTools, bool PlanCoordinator, bool NativeChatWake, bool PairMailbox)
+{
+    public static HarnessHost Describe(string? id)
+    {
+        if (string.IsNullOrEmpty(id) || id.Length > 64 || !char.IsAsciiLetterLower(id[0])
+            || id.Any(c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '-'))
+            throw new ArgumentException("宿主标识应以小写字母开头，可含小写字母、数字或连字符，最长 64 字符。");
+        bool desktop = id is "codex" or "antigravity";
+        return new(id, true, desktop, desktop, desktop);
+    }
+}

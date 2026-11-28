@@ -1,0 +1,123 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@keyframes prismSheen {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes subtlePulseGlow {
+  0%,
+  100% {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+/* Multi-layer refractive optical glass panel */
+.prism-glass {
+  position: relative;
+  background: linear-gradient(
+    145deg,
+    rgba(19, 30, 54, 0.62) 0%,
+    rgba(9, 14, 28, 0.72) 100%
+  );
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+.prism-glass-focused {
+  background: linear-gradient(
+    145deg,
+    rgba(22, 34, 60, 0.72) 0%,
+    rgba(10, 16, 32, 0.8) 100%
+  );
+  border-color: var(--glass-border-focused);
+  box-shadow:
+    0 28px 80px -14px rgba(2, 5, 14, 0.9),
+    0 0 38px -12px rgba(92, 225, 230, 0.28),
+    0 1px 0 rgba(255, 255, 255, 0.16) inset;
+}
+
+/* Cursor-tracked optical caustic specular rim */
+.prism-specular-rim::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: radial-gradient(
+    340px circle at var(--px, 50%) var(--py, 0%),
+    rgba(92, 225, 230, 0.65),
+    rgba(167, 139, 250, 0.25) 36%,
+    rgba(255, 184, 108, 0.14) 58%,
+    transparent 74%
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0.88;
+  transition: opacity 0.25s ease;
+}
+
+/* Subtle top dispersion light line */
+.prism-dispersion-bar {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(92, 225, 230, 0.65) 28%,
+    rgba(235, 244, 255, 0.9) 50%,
+    rgba(255, 184, 108, 0.65) 72%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: prismSheen 7s ease infinite;
+}
+
+/* Range slider precision styling */
+.prism-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(92, 225, 230, 0.35),
+    rgba(167, 139, 250, 0.35)
+  );
+  outline: none;
+}
+
+.prism-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #ebf4ff;
+  border: 2px solid #5ce1e6;
+  box-shadow: 0 0 12px rgba(92, 225, 230, 0.85);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.prism-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+}

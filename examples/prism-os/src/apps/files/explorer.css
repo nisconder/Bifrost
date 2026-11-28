@@ -1,0 +1,7 @@
+.prism-file-app { container-type: inline-size; }
+.prism-file-panes { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); }
+.prism-file-inspector { border-left: 1px solid rgb(235 244 255 / 10%); }
+@container (max-width: 420px) {
+  .prism-file-panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(5rem, 42%) minmax(0, 1fr); }
+  .prism-file-inspector { border-left: 0; border-top: 1px solid rgb(235 244 255 / 10%); }
+}

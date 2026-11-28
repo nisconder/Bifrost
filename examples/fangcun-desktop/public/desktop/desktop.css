@@ -1,0 +1,641 @@
+:root {
+  --fcd-desk-bg: #4c6866;
+  --fcd-ink: #242d32;
+  --fcd-grey-face: #dfdcd0;
+  --fcd-grey-light: #f6f3e8;
+  --fcd-grey-mid: #c8c4b6;
+  --fcd-grey-shadow: #7a7d72;
+  --fcd-grey-dark: #2c353a;
+  --fcd-paper: #fcf9ed;
+  --fcd-cobalt: #294da0;
+  --fcd-cobalt-hi: #3962bc;
+  --fcd-inactive: #7b7a72;
+  --fcd-inactive-hi: #8f8e85;
+  --fcd-ochre: #c98648;
+  --fcd-taskbar-h: 40px;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--fcd-desk-bg);
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  font-size: 14px;
+  color: var(--fcd-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+#desktop {
+  width: 100%;
+  height: 100%;
+}
+
+.fcd-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background-color: var(--fcd-desk-bg);
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.fcd-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background-color: var(--fcd-desk-bg);
+  background-image: url('./wallpaper.png');
+  background-repeat: no-repeat;
+  background-position: right center;
+  background-size: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.fcd-studio-mark {
+  position: absolute;
+  right: 16px;
+  bottom: 10px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: rgba(236, 228, 210, 0.56);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Left Desktop Icons */
+.fcd-icons {
+  position: absolute;
+  top: 18px;
+  left: 16px;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.fcd-icon-btn {
+  width: 88px;
+  padding: 7px 6px 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #f6f1e3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: center;
+  touch-action: manipulation;
+  outline: none;
+}
+
+.fcd-icon-btn img {
+  width: 38px;
+  height: 38px;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  filter: drop-shadow(2px 2px 0 rgba(20, 26, 28, 0.52));
+  pointer-events: none;
+}
+
+.fcd-icon-label {
+  display: inline-block;
+  padding: 2px 6px;
+  background: rgba(28, 35, 38, 0.40);
+  border-radius: 2px;
+  text-shadow: 1px 1px 0 rgba(16, 22, 24, 0.85);
+  word-break: keep-all;
+}
+
+.fcd-icon-btn:hover .fcd-icon-label {
+  background: rgba(28, 35, 38, 0.62);
+}
+
+.fcd-icon-btn.is-selected,
+.fcd-icon-btn:focus-visible {
+  background: rgba(41, 77, 160, 0.34);
+  border-color: rgba(236, 228, 210, 0.78);
+}
+
+.fcd-icon-btn.is-selected .fcd-icon-label,
+.fcd-icon-btn:focus-visible .fcd-icon-label {
+  background: var(--fcd-cobalt);
+  color: #ffffff;
+}
+
+/* Windows */
+.fcd-windows {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.fcd-win {
+  position: absolute;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  padding: 3px;
+  background: var(--fcd-grey-face);
+  border: 2px solid;
+  border-color: var(--fcd-grey-light) var(--fcd-grey-dark) var(--fcd-grey-dark) var(--fcd-grey-light);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.55),
+    inset -1px -1px 0 var(--fcd-grey-shadow),
+    4px 4px 0 rgba(20, 28, 32, 0.30);
+  outline: none;
+  min-width: 260px;
+  min-height: 180px;
+}
+
+.fcd-win:focus-visible {
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.55),
+    inset -1px -1px 0 var(--fcd-grey-shadow),
+    0 0 0 2px #ece4d2,
+    4px 4px 0 rgba(20, 28, 32, 0.42);
+}
+
+.fcd-win.is-minimized,
+.fcd-win.is-narrow-hidden {
+  display: none;
+}
+
+.fcd-win.is-maximized {
+  box-shadow: none;
+}
+
+.fcd-win.is-maximized:focus-visible {
+  outline: 2px solid #ece4d2;
+  outline-offset: -3px;
+}
+
+.fcd-win-titlebar {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 2px 4px 2px 6px;
+  margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: linear-gradient(90deg, var(--fcd-inactive) 0%, var(--fcd-inactive-hi) 100%);
+  color: #eae6dc;
+  cursor: move;
+  touch-action: none;
+}
+
+.fcd-win.is-active .fcd-win-titlebar {
+  background: linear-gradient(90deg, var(--fcd-cobalt) 0%, var(--fcd-cobalt-hi) 68%, var(--fcd-cobalt) 100%);
+  color: #ffffff;
+}
+
+.fcd-win.is-maximized .fcd-win-titlebar {
+  cursor: default;
+}
+
+.fcd-win-icon {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+}
+
+.fcd-win-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 1px 1px 0 rgba(16, 24, 48, 0.45);
+}
+
+.fcd-win-controls {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.fcd-win-btn {
+  width: 24px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--fcd-grey-face);
+  color: var(--fcd-ink);
+  border: 2px solid;
+  border-color: var(--fcd-grey-light) var(--fcd-grey-dark) var(--fcd-grey-dark) var(--fcd-grey-light);
+  box-shadow: inset -1px -1px 0 var(--fcd-grey-shadow);
+  cursor: pointer;
+  touch-action: manipulation;
+  font: inherit;
+}
+
+.fcd-win-btn:hover {
+  background: #ece8dc;
+}
+
+.fcd-win-btn:active {
+  border-color: var(--fcd-grey-dark) var(--fcd-grey-light) var(--fcd-grey-light) var(--fcd-grey-dark);
+  box-shadow: inset 1px 1px 0 var(--fcd-grey-shadow);
+  transform: translate(1px, 1px);
+}
+
+.fcd-win-btn:focus-visible {
+  outline: 2px solid var(--fcd-ink);
+  outline-offset: -4px;
+}
+
+.fcd-win-btn--close:hover {
+  background: #dec0b8;
+}
+
+.fcd-win-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  pointer-events: none;
+}
+
+.fcd-win-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--fcd-paper);
+  color: var(--fcd-ink);
+  border: 2px solid;
+  border-color: var(--fcd-grey-shadow) var(--fcd-grey-light) var(--fcd-grey-light) var(--fcd-grey-shadow);
+  user-select: text;
+}
+
+/* Resize handles */
+.fcd-resize {
+  position: absolute;
+  z-index: 4;
+  touch-action: none;
+}
+
+.fcd-win.is-maximized .fcd-resize,
+.fcd-win.is-maximized .fcd-resize-grip {
+  display: none;
+}
+
+.fcd-resize--n  { top: -3px; left: 8px; right: 8px; height: 6px; cursor: n-resize; }
+.fcd-resize--s  { bottom: -3px; left: 8px; right: 16px; height: 6px; cursor: s-resize; }
+.fcd-resize--w  { left: -3px; top: 8px; bottom: 8px; width: 6px; cursor: w-resize; }
+.fcd-resize--e  { right: -3px; top: 8px; bottom: 16px; width: 6px; cursor: e-resize; }
+.fcd-resize--nw { top: -3px; left: -3px; width: 11px; height: 11px; cursor: nw-resize; }
+.fcd-resize--ne { top: -3px; right: -3px; width: 11px; height: 11px; cursor: ne-resize; }
+.fcd-resize--sw { bottom: -3px; left: -3px; width: 11px; height: 11px; cursor: sw-resize; }
+.fcd-resize--se { bottom: -3px; right: -3px; width: 16px; height: 16px; cursor: se-resize; }
+
+.fcd-resize-grip {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+  z-index: 3;
+  background:
+    linear-gradient(135deg,
+      transparent 0 42%,
+      var(--fcd-grey-shadow) 42% 50%,
+      var(--fcd-grey-light) 50% 58%,
+      transparent 58% 66%,
+      var(--fcd-grey-shadow) 66% 74%,
+      var(--fcd-grey-light) 74% 82%,
+      transparent 82% 88%,
+      var(--fcd-grey-shadow) 88% 96%,
+      transparent 96%);
+}
+
+/* Taskbar */
+.fcd-taskbar {
+  flex: 0 0 auto;
+  height: var(--fcd-taskbar-h);
+  padding: 4px 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--fcd-grey-face);
+  border-top: 2px solid var(--fcd-grey-light);
+  box-shadow: inset 0 1px 0 #ffffff, 0 -1px 0 var(--fcd-grey-dark);
+  z-index: 9000;
+}
+
+.fcd-start-btn {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 10px 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--fcd-grey-face);
+  color: var(--fcd-ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  border: 2px solid;
+  border-color: var(--fcd-grey-light) var(--fcd-grey-dark) var(--fcd-grey-dark) var(--fcd-grey-light);
+  box-shadow: inset -1px -1px 0 var(--fcd-grey-shadow);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.fcd-start-btn img {
+  width: 16px;
+  height: 16px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+}
+
+.fcd-start-btn:hover {
+  background: #ece8dc;
+}
+
+.fcd-start-btn.is-open,
+.fcd-start-btn:active {
+  border-color: var(--fcd-grey-dark) var(--fcd-grey-light) var(--fcd-grey-light) var(--fcd-grey-dark);
+  box-shadow: inset 1px 1px 0 var(--fcd-grey-shadow);
+  background: #d2cec2;
+}
+
+.fcd-start-btn:focus-visible {
+  outline: 2px solid var(--fcd-cobalt);
+  outline-offset: -4px;
+}
+
+.fcd-divider {
+  flex: 0 0 2px;
+  height: 24px;
+  border-left: 1px solid var(--fcd-grey-shadow);
+  border-right: 1px solid var(--fcd-grey-light);
+}
+
+.fcd-task-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.fcd-task-list::-webkit-scrollbar {
+  display: none;
+}
+
+.fcd-task-btn {
+  flex: 0 1 184px;
+  min-width: 96px;
+  height: 30px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--fcd-grey-face);
+  color: var(--fcd-ink);
+  font: inherit;
+  font-size: 12px;
+  border: 2px solid;
+  border-color: var(--fcd-grey-light) var(--fcd-grey-dark) var(--fcd-grey-dark) var(--fcd-grey-light);
+  box-shadow: inset -1px -1px 0 var(--fcd-grey-shadow);
+  cursor: pointer;
+  text-align: left;
+  touch-action: manipulation;
+}
+
+.fcd-task-btn img {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+}
+
+.fcd-task-btn span {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fcd-task-btn:hover {
+  background: #ece8dc;
+}
+
+.fcd-task-btn.is-active {
+  background: #f1ede2;
+  font-weight: 700;
+  border-color: var(--fcd-grey-dark) var(--fcd-grey-light) var(--fcd-grey-light) var(--fcd-grey-dark);
+  box-shadow: inset 1px 1px 0 var(--fcd-grey-shadow), inset 3px 0 0 var(--fcd-cobalt);
+}
+
+.fcd-task-btn.is-minimized {
+  color: #555954;
+}
+
+.fcd-task-btn:focus-visible {
+  outline: 2px solid var(--fcd-cobalt);
+  outline-offset: -4px;
+}
+
+.fcd-tray {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #d3cfc2;
+  border: 2px solid;
+  border-color: var(--fcd-grey-shadow) var(--fcd-grey-light) var(--fcd-grey-light) var(--fcd-grey-shadow);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fcd-clock {
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+/* Start Menu */
+.fcd-start-menu {
+  position: absolute;
+  left: 6px;
+  bottom: calc(var(--fcd-taskbar-h) + 4px);
+  z-index: 9500;
+  width: 232px;
+  display: flex;
+  padding: 3px;
+  background: var(--fcd-grey-face);
+  border: 2px solid;
+  border-color: var(--fcd-grey-light) var(--fcd-grey-dark) var(--fcd-grey-dark) var(--fcd-grey-light);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.5),
+    4px 4px 0 rgba(20, 26, 28, 0.36);
+}
+
+.fcd-start-menu[hidden] {
+  display: none;
+}
+
+.fcd-start-banner {
+  width: 26px;
+  flex: 0 0 26px;
+  background: linear-gradient(180deg, var(--fcd-cobalt) 0%, #173472 100%);
+  color: #ece4d2;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 8px 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+}
+
+.fcd-start-items {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0 2px 3px;
+  gap: 2px;
+}
+
+.fcd-menu-item {
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fcd-ink);
+  font: inherit;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.fcd-menu-item img {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+}
+
+.fcd-menu-item:hover,
+.fcd-menu-item:focus-visible {
+  background: var(--fcd-cobalt);
+  color: #ffffff;
+  outline: none;
+}
+
+.fcd-menu-sep {
+  height: 2px;
+  margin: 4px 6px;
+  border-top: 1px solid var(--fcd-grey-shadow);
+  border-bottom: 1px solid var(--fcd-grey-light);
+}
+
+/* Narrow / 390px Touch Screen Adaptation */
+.fcd-shell.is-narrow {
+  --fcd-taskbar-h: 44px;
+}
+
+.fcd-shell.is-narrow .fcd-stage {
+  background-size: 620px auto;
+  background-position: right -8px bottom 18px;
+}
+
+.fcd-shell.is-narrow .fcd-icons {
+  top: 14px;
+  left: 12px;
+  gap: 10px;
+}
+
+.fcd-shell.is-narrow .fcd-icon-btn {
+  width: 84px;
+  padding: 8px 6px;
+}
+
+.fcd-shell.is-narrow .fcd-win {
+  left: 6px !important;
+  top: 6px !important;
+  width: calc(100% - 12px) !important;
+  height: calc(100% - 12px) !important;
+  box-shadow: 2px 2px 0 rgba(20, 26, 28, 0.28);
+}
+
+.fcd-shell.is-narrow .fcd-win:not(.is-active) {
+  display: none;
+}
+
+.fcd-shell.is-narrow .fcd-win-titlebar {
+  height: 36px;
+  cursor: default;
+}
+
+.fcd-shell.is-narrow .fcd-win-btn {
+  width: 34px;
+  height: 28px;
+}
+
+.fcd-shell.is-narrow .fcd-win-btn--max,
+.fcd-shell.is-narrow .fcd-resize,
+.fcd-shell.is-narrow .fcd-resize-grip {
+  display: none;
+}
+
+.fcd-shell.is-narrow .fcd-start-btn,
+.fcd-shell.is-narrow .fcd-task-btn,
+.fcd-shell.is-narrow .fcd-tray {
+  height: 34px;
+}
+
+.fcd-shell.is-narrow .fcd-task-btn {
+  min-width: 88px;
+  max-width: 146px;
+}
+
+@media (max-width: 640px) {
+  .fcd-shell {
+    --fcd-taskbar-h: 44px;
+  }
+}

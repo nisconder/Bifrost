@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#eae9dd">
+  <meta name="description" content="走进松林山谷，听风、瞄准、松弦。六箭一局的浏览器射箭游戏。">
+  <title>松岚箭场 · Pineveil Archery</title>
+  <link rel="icon" href="assets/crest.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/valley.png" as="image">
+  <link rel="stylesheet" href="range.css">
+  <script defer src="physics.js"></script>
+  <script defer src="scene.js"></script>
+  <script defer src="game.js"></script>
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM17 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="i-muted" viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4zM17 9l5 6m0-6-5 6"/></symbol>
+    <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.7"/><path d="M9.5 9.4a2.65 2.65 0 0 1 5.1 1c0 2-2.6 2.15-2.6 4M12 17h.01"/></symbol>
+    <symbol id="i-wind" viewBox="0 0 24 24"><path d="M2 9h11a3 3 0 1 0-3-3M2 13h17a2.8 2.8 0 1 0-2.7-3.5M5 17h8a2.7 2.7 0 1 1-2.6 3.4"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+    <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M4 9h5V4m11 5h-5V4M9 20v-5H4m11 5v-5h5"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4.5 10a7.8 7.8 0 1 1 .8 6M4 5v5.5h5.5"/></symbol>
+    <symbol id="i-mouse" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="6"/><path d="M12 6v4"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.4"/><circle cx="12" cy="12" r="4.8"/><circle cx="12" cy="12" r="1.2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m4 20 15-15m-5.5.5 6-.8-.8 6M4.8 13.8l-.4 4.3 4.4-.4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+  </svg>
+  <main class="shell">
+    <header class="masthead">
+      <div class="brand">
+        <img src="assets/crest.svg" alt="" width="46" height="48">
+        <div><h1>松岚箭场</h1><p lang="en">Pineveil Archery</p></div>
+      </div>
+      <div class="header-tools">
+        <button type="button" class="tool" id="sound" aria-label="游戏音效" aria-pressed="true" title="切换音效"><svg><use href="#i-sound"/></svg><span id="sound-text">音效开</span></button>
+        <span class="tool-divider" aria-hidden="true"></span>
+        <button type="button" class="tool" id="help" aria-haspopup="dialog"><svg><use href="#i-help"/></svg><span>玩法</span></button>
+      </div>
+    </header>
+
+    <section class="range" id="range" aria-label="松林谷地靶场">
+      <canvas id="field" tabindex="0" aria-label="互动靶场。移动鼠标瞄准，按住蓄力，松开发射。键盘可用方向键和空格。">请使用支持 Canvas 的浏览器游玩。</canvas>
+      <div class="scene-wash" aria-hidden="true"></div>
+      <div class="stage-top">
+        <div class="round-chip"><span class="live-dot"></span><span id="round-label">第 1 局</span><span class="chip-rule"></span><span class="arrow-count" id="arrow-count">第 1 / 6 箭</span></div>
+        <div class="wind-chip"><svg><use href="#i-wind"/></svg><span id="wind-label">微风向右</span></div>
+      </div>
+      <div class="shot-call" id="shot-call" aria-hidden="true" hidden></div>
+      <div class="stage-base">
+        <div class="draw-gauge" aria-hidden="true">
+          <div><svg><use href="#i-arrow"/></svg><span>蓄力</span><b id="draw-readout">0%</b></div>
+          <div class="gauge-track"><i id="draw-fill"></i></div>
+        </div>
+        <div class="cue" id="cue"><i></i><span id="cue-text">按住蓄力，松开发射</span></div>
+        <button type="button" class="stage-button" id="fullscreen" aria-label="全屏靶场" title="全屏靶场"><svg><use href="#i-expand"/></svg></button>
+      </div>
+    </section>
+
+    <section class="scorecard" aria-labelledby="score-title">
+      <div class="score-heading"><span class="field-label" lang="en">Scorecard</span><h2 id="score-title">本轮箭谱</h2></div>
+      <ol class="ledger" id="ledger" aria-label="六箭成绩">
+        <li><span>01</span><b>—</b></li><li><span>02</span><b>—</b></li><li><span>03</span><b>—</b></li>
+        <li><span>04</span><b>—</b></li><li><span>05</span><b>—</b></li><li><span>06</span><b>—</b></li>
+      </ol>
+      <div class="total-cell"><span>总环数</span><div><strong id="total">0</strong><small>/ 60</small></div></div>
+      <button type="button" class="restart" id="restart" title="开始新一局"><svg><use href="#i-reset"/></svg><span>重开</span></button>
+    </section>
+    <p class="assistive" aria-live="polite" aria-atomic="true" id="announcement"></p>
+    <noscript><p class="no-script">请开启 JavaScript 后重新打开靶场。</p></noscript>
+  </main>
+
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <div class="dialog-head"><div><span class="field-label" lang="en">Field guide</span><h2 id="help-title">靶场玩法</h2></div><button type="button" class="icon-button" data-close aria-label="关闭玩法"><svg><use href="#i-close"/></svg></button></div>
+    <dl class="guide">
+      <div><dt>鼠标</dt><dd>移动准星瞄准，在靶场内按住蓄力，松开发射。</dd></div>
+      <div><dt>触屏</dt><dd>按住画面任意位置，滑动调整准星，抬手发射。</dd></div>
+      <div><dt>键盘</dt><dd>用方向键移动准星，按住空格蓄力，松开空格发射。Esc 可取消蓄力。</dd></div>
+    </dl>
+    <p class="guide-note">风旗显示本箭的侧风。圆靶从外向内为 1 至 10 环，脱靶记 0 环，每局共六箭。</p>
+    <button type="button" class="primary" data-close>进入靶场<svg><use href="#i-forward"/></svg></button>
+  </dialog>
+
+  <dialog id="results" aria-labelledby="result-title">
+    <div class="dialog-head"><div><span class="field-label" lang="en">Round score</span><h2 id="result-title">本局成绩</h2></div><button type="button" class="icon-button" data-close aria-label="查看箭谱"><svg><use href="#i-close"/></svg></button></div>
+    <div class="result-main"><canvas id="grouping" width="256" height="256" role="img" aria-label="本局命中落点分布"></canvas><div><div class="result-number"><strong id="result-score">0</strong><span>/ 60 环</span></div><p id="result-hits"></p><p id="result-best"></p></div></div>
+    <ol class="result-ledger" id="result-ledger" aria-label="各箭环数"></ol>
+    <button type="button" class="primary" id="again">再来一局<svg><use href="#i-forward"/></svg></button>
+  </dialog>
+</body>
+</html>

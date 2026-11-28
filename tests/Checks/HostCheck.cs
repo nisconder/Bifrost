@@ -1,0 +1,209 @@
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using ModelContextProtocol.Client;
+using static HarnessBridge.Checks.ProjectCheck;
+
+namespace HarnessBridge.Checks;
+
+internal static class HostCheck
+{
+    private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
+    private static void Check(bool condition,string why) { if (!condition) throw new InvalidOperationException(why); }
+
+    internal static async Task<int> Run(string root,string exe)
+    {
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var ct=limit.Token;
+        var workspace=Path.Combine(root,"同一工程");
+        Directory.CreateDirectory(workspace);
+        Task<McpClient> Host(string side)=>McpClient.CreateAsync(new StdioClientTransport(new()
+            {Name=side,Command=exe,Arguments=["--side",side,"--data",root]}),cancellationToken:ct);
+        await using var lead=await Host("codex");
+        await using var author=await Host("claude-code");
+        await using var reviewer=await Host("gemini-cli");
+        var caps=(await Call(author,"bridge_capabilities",new {},ct:ct)).Deserialize<HarnessHost>(Json)!;
+        Check(caps is {Id:"claude-code",ProjectTools:true,NativeChatWake:false,PlanCoordinator:false},"unavailable native abilities advertised");
+        var tools=(await author.ListToolsAsync(cancellationToken:ct)).Select(t=>t.Name).ToHashSet();
+        Check(tools.Contains("work_listen") && !tools.Contains("plan_execute") && !tools.Contains("connect"),"generic host tool surface is incorrect");
+        ChatTarget[] targets=[new("maker",Host:"claude-code"),new("reviewer",Host:"gemini-cli")];
+        PlannedTask[] tasks=[new("build","maker","生成中文文本","校验正文",[],"文本文件","produce"),
+            new("inspect","reviewer","验证上传版本","实际 SHA-256 一致",["build"],"验证记录","verify"),
+            new("release","lead","交付两项结果","文件与验证记录齐全",["build","inspect"],"发布记录","integrate")];
+        var preview=await Call(lead,"plan_preview",new {tasks},ct:ct);
+        var draft=await Call(lead,"plan_draft",new {project="跨宿主验收",workspace,plan="按原负责人交付",context="独立数据",
+            tasks=preview.GetProperty("tasks"),targets,collaboration="joint"},ct:ct);
+        string id=draft.GetProperty("draftId").GetString()!;
+        var empty=await Call(author,"work_listen",new {workspace,waitSeconds=0},ct:ct);
+        Check(empty.GetProperty("state").GetString()=="timeout","an unapproved draft yielded work");
+        await Call(author,"project_join",new {project="HB-"+id,agent="maker"},true,ct);
+        var listenA=Call(author,"work_listen",new {workspace,waitSeconds=25},ct:ct);
+        var listenB=Call(reviewer,"work_listen",new {workspace,waitSeconds=25},ct:ct);
+        var run=await Call(lead,"plan_execute",new {draftId=id,revision=1},ct:ct);
+        var a=(await listenA).Deserialize<WorkOffer>(Json)!;
+        var b=(await listenB).Deserialize<WorkOffer>(Json)!;
+        string ak=a.Participant!.Member,bk=b.Participant!.Member,lk=run.GetProperty("member").GetString()!;
+        Check(a.DraftId==id && b.DraftId==id && a.Participant.Agent=="maker" && b.Participant.Agent=="reviewer","ID-free workspace matching failed");
+        await Call(lead,"project_join",new {project="HB-"+id,agent="maker"},true,ct);
+        await Call(author,"work_next",new {member=ak,waitSeconds=0},ct:ct);
+        await Call(author,"work_block",new {member=ak,taskId="build",questionId="format",to="lead",question="使用哪种编码？"},ct:ct);
+        async Task<PlanProgress> Status()=>(await Call(lead,"plan_status",new {draftId=id},ct:ct)).Deserialize<PlanProgress>(Json)!;
+        var asked=await Status();
+        Check(asked.Division?.Handoffs.Length==3 && asked.Activity!.Questions.Single() is {AnswerEvent:null,AnswerAcknowledged:false},"ownership or question lost");
+        await Call(lead,"work_answer",new {member=lk,questionId="format",answer="UTF-8"},ct:ct);
+        Check(!(await Status()).Activity!.Questions.Single().AnswerAcknowledged,"committed answer counted as consumption");
+        await Call(author,"work_next",new {member=ak,waitSeconds=0},ct:ct);
+        var path=Path.Combine(workspace,"成品.txt");
+        await File.WriteAllTextAsync(path,"可核验的版本",ct);
+        var hash=Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(path,ct))).ToLowerInvariant();
+        ArtifactFile[] files=[new(path,hash)];
+        var evidence=new TaskEvidence(files,true);
+        var message=new {member=ak,key="v1",taskId="build",to="lead",text="已交付原稿，测试宿主报告结项被拒",evidence};
+        var first=await Call(author,"project_send",message,ct:ct);
+        Check(JsonElement.DeepEquals(first.GetProperty("sequence"),(await Call(author,"project_send",message,ct:ct)).GetProperty("sequence")),"duplicate handoff");
+        await Call(author,"project_send",new {member=ak,key="v1",taskId="build",to="lead",message.text,evidence=new TaskEvidence([new(path,new string('0',64))],true)},true,ct);
+        await Call(lead,"project_send",new {member=lk,key="substitute",taskId="build",text="冒名",evidence},true,ct);
+        await Call(lead,"work_finish",new {member=lk,taskId="build",result="本地替代"},true,ct);
+        var pending=await Status();
+        Check(pending.Activity!.AwaitingFinishPermission.SequenceEqual(["build"]) && pending.Activity.Questions.Single().AnswerAcknowledged &&
+            pending.Activity.Handoffs.Single().Evidence.Files![0].Sha256==hash && !pending.OriginalHandoff!.AllSubmittedByOwners &&
+            pending.Tasks!.Single(t=>t.Task.Id=="inspect").State=="queued","delivery incorrectly released a dependency or hid the host blocker");
+        var notification=(await Call(lead,"work_next",new {member=lk,waitSeconds=0},ct:ct)).Deserialize<WorkTurn>(Json)!;
+        Check(notification.Events.Single(e=>e.Reference=="v1").Evidence!.Files![0].Path==path,"recipient could not read the artifact manifest");
+        // The isolated host now allows its original worker to call finish.
+        await Call(author,"work_finish",new {member=ak,taskId="build",result="原件已交",evidence=new TaskEvidence(files)},ct:ct);
+        var inspect=(await Call(reviewer,"work_next",new {member=bk,waitSeconds=0},ct:ct)).Deserialize<WorkTurn>(Json)!;
+        Check(inspect.Assignment!.Inputs.Single().Evidence!.Files![0]==files[0],"downstream dependency lost the exact version");
+        await Call(reviewer,"work_finish",new {member=bk,taskId="inspect",result=hash},ct:ct);
+        await Call(lead,"work_next",new {member=lk,waitSeconds=0},ct:ct);
+        await Call(lead,"work_finish",new {member=lk,taskId="release",result=path,evidence=new TaskEvidence(files)},ct:ct);
+        var done=await Status();
+        Check(done is {State:"complete",OriginalHandoff.AllSubmittedByOwners:true} && done.Activity!.AwaitingFinishPermission.Length==0 &&
+            done.Deliveries.All(d=>d.State=="complete" && d.Attempts==0),"final owner receipts or delivery states are incorrect");
+        Check((await Call(author,"work_listen",new {workspace,waitSeconds=0},ct:ct)).GetProperty("state").GetString()=="timeout","completed run offered again");
+        BusyRoutes(Path.Combine(root,"routes"),workspace);
+        DirectedWake(Path.Combine(root,"receipt"));
+        LegacyRead(Path.Combine(root,"legacy"),workspace);
+        Console.WriteLine("PASS three stdio adapters, ID-free confirmed workspace dispatch, host and owner pinning, versioned files, permission gate, downstream evidence, question and answer consumption, final release.");
+        return 0;
+    }
+
+    private static void BusyRoutes(string data,string folder)
+    {
+        var catalog=new DispatchCatalog(data);
+        string chat=Guid.NewGuid().ToString("D");
+        WorkItem[] tasks=[new("task","worker","传递结果","检查产物")];
+        PlanProposal Draft(string name,ChatTarget[]? targets)=>catalog.SaveDraft(name,"lead","派工","核验",tasks,targets,null,null,folder);
+        var first=Draft("第一项",[new("worker",chat)]);
+        catalog.PublishApproved(catalog.Approve(first.DraftId,1));
+        var start=catalog.Claim()!;
+        catalog.MarkSend(start,"sent",null);
+        var hint=catalog.Choices(folder,"worker");
+        Check(hint is {Reason:"busy_workspace_chat",Target.Slot:1} && hint.BusyDraft==first.DraftId,"busy route was suggested again");
+        var auto=Draft("独立工程任务",null);
+        var reserved=Draft("同时起草",null);
+        Check(auto.Content.Targets.Single().Slot==1 && reserved.Content.Targets.Single().Slot==2,"concurrent drafts shared one dedicated route");
+        var pinned=Draft("指定原聊天",[new("worker",chat)]);
+        catalog.PublishApproved(catalog.Approve(pinned.DraftId,1));
+        catalog.PublishApproved(catalog.Approve(auto.DraftId,1));
+        var next=catalog.Claim()!;
+        Check(next.DraftId==auto.DraftId && DispatchCatalog.DedicatedTitle(next.Chat)==hint.CreatedTitle &&
+            catalog.Status(pinned.DraftId).Deliveries.Single() is {Attempts:0,WaitingForDraft:var blocking} && blocking==first.DraftId,
+            "explicit pin was silently moved or automatic dispatch queued behind it");
+        Console.WriteLine("PASS busy chat uses an independent route, pending drafts reserve unique slots, user pin waits with blocker ID.");
+    }
+
+    private static void DirectedWake(string root)
+    {
+        var catalog=new DispatchCatalog(root);
+        var draft=catalog.SaveDraft("确认收取","lead","派工","隔离数据",[new("work","peer","接收","核对")],
+            [new("peer",Guid.NewGuid().ToString("D"))],null,null);
+        catalog.PublishApproved(catalog.Approve(draft.DraftId,1));
+        var job=catalog.Claim()!;
+        var board=new ProjectStore(Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(draft.RunProject)));
+        board.Join("lead","codex",new(12341,"lead","test"));
+        board.Join("peer","antigravity",new(12342,"peer","test"));
+        catalog.Started(job);
+        board.Next("peer",null);
+        long seq=board.Send("lead","delivery","新版本","peer","work");
+        catalog.Resume(draft.DraftId,"peer");
+        var reminder=catalog.Claim()!;
+        Check(reminder.Continuation && reminder.Ticket==job.Ticket,"directed message could not wake original chat");
+        catalog.MarkSend(reminder,"sent",null);
+        void ElapseRetryDelay()
+        {
+            using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=Path.Combine(root,"dispatch.sqlite")}.ToString());
+            db.Open();
+            using var cmd=db.CreateCommand();
+            cmd.CommandText="UPDATE continuations SET due=0";
+            cmd.ExecuteNonQuery();
+        }
+        ElapseRetryDelay();
+        catalog.Reconcile();
+        var retry=catalog.Claim()!;
+        Check(retry.Continuation && retry.Ticket==job.Ticket,"unconsumed reminder did not reuse ticket");
+        catalog.MarkSend(retry,"sent",null);
+        ElapseRetryDelay();
+        catalog.Reconcile();
+        Check(catalog.Claim() is null,"one unconsumed signal caused unbounded retries");
+        var packet=board.Next("peer",null);
+        Check(packet.Events.Any(e=>e.Seq==seq) && catalog.Status(draft.DraftId).Continuations!.Single().State=="sent","read counted as processed");
+        board.Next("peer",packet.Cursor);
+        catalog.Reconcile();
+        Check(catalog.Status(draft.DraftId).Continuations!.Single() is {State:"received",Attempts:2},"missing event consumption receipt");
+        board.Send("lead","new-event","任务有新消息","peer","work");
+        catalog.Resume(draft.DraftId,"peer");
+        var inFlight=catalog.Claim()!;
+        board.Send("peer","permission","宿主要求授权","lead","work",new(FinishPermissionDenied:true));
+        catalog.Reconcile();
+        catalog.MarkSend(inFlight,"queued","模拟原生调用稍后才返回");
+        Check(catalog.Claim() is null && catalog.Status(draft.DraftId).Activity!.AwaitingFinishPermission.SequenceEqual(["work"]) &&
+            catalog.Status(draft.DraftId).Continuations!.Any(c=>c.State=="permission_blocked"),
+            "a host-denied task received another automatic work prompt");
+        Console.WriteLine("PASS lost native reminder retried once on the same ticket, bounded auto-resend, event cursor required for receipt.");
+    }
+
+    private static void LegacyRead(string data,string folder)
+    {
+        var catalog=new DispatchCatalog(data);
+        var draft=catalog.SaveDraft("升级前","lead","分工","现场",[new("window","worker","交窗口","能切换")],[new("worker",Guid.NewGuid().ToString("D"))],null,null,folder);
+        catalog.PublishApproved(catalog.Approve(draft.DraftId,1));
+        var ticket=catalog.Claim()!;
+        catalog.Started(ticket);
+        var dir=Path.Combine(data,"projects",ProjectCoordinator.ProjectScope(draft.RunProject));
+        var board=new ProjectStore(dir);
+        board.Join("lead","codex",new(12342,"lead","test"));
+        board.Join("worker","antigravity",new(12341,"fixture","test"));
+        board.Next("worker",null);
+        board.Block("worker","window","old-question","lead","工程目录不可写");
+        board.Answer("lead","old-question","交付至你可写的目录");
+        board.Next("worker",null);
+        board.Send("worker","old-files","原作者交付了旧版源码","lead","window");
+        board.Send("lead","old-message","升级前的历史消息","worker","window");
+        static void Sql(string file,string sql)
+        {
+            using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=file}.ToString());
+            db.Open();
+            using var cmd=db.CreateCommand();
+            cmd.CommandText=sql;
+            cmd.ExecuteNonQuery();
+        }
+        Sql(Path.Combine(dir,"project.sqlite"),"DROP TABLE planned_hosts; DROP TABLE delivery_evidence; DROP TABLE wake_baseline");
+        Sql(Path.Combine(data,"dispatch.sqlite"),"""
+            DROP TABLE draft_routes;
+            ALTER TABLE continuations DROP COLUMN attempts;
+            UPDATE drafts SET spec=json_remove(spec,'$.Division','$.Targets[0].Host','$.Targets[0].Slot');
+            """);
+        var read=(PlanProgress)PlanDispatch.ReadWorkspace(data,"status",draft.DraftId,"");
+        Check(read.Deliveries.Single().Host=="antigravity" && read.Activity!.Questions.Single().AnswerAcknowledged &&
+            read.Activity.RecentMessages.Any(e=>e.Reference=="old-files") && read.Activity.Handoffs.Count==0,
+            "read-only inspection of unmigrated data fabricated evidence or lost history");
+        catalog=new DispatchCatalog(data);
+        catalog.Reconcile();
+        Check(catalog.Status(draft.DraftId).Continuations!.Count==0 && catalog.Claim() is null,"upgrade replayed an old directed message");
+        catalog.Resume(draft.DraftId,"worker");
+        Check(catalog.Claim() is {Continuation:true},"explicitly requested historic continuation was lost");
+        Console.WriteLine("PASS pre-upgrade SQLite and JSON read-only inspection, legacy host identity, real question history, no unsolicited message replay on migration.");
+    }
+}

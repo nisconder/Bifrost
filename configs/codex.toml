@@ -1,0 +1,14 @@
+[mcp_servers.harness_bridge]
+command = 'C:/Tools/HarnessBridge/Mcp/HarnessBridge.Mcp.exe'
+args = ['--side', 'codex']
+
+[mcp_servers.harness_bridge.tools.work_start]
+approval_mode = "approve"
+[mcp_servers.harness_bridge.tools.work_next]
+approval_mode = "approve"
+[mcp_servers.harness_bridge.tools.work_block]
+approval_mode = "approve"
+[mcp_servers.harness_bridge.tools.work_answer]
+approval_mode = "approve"
+[mcp_servers.harness_bridge.tools.work_finish]
+approval_mode = "approve"

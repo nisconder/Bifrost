@@ -1,0 +1,9 @@
+bin/
+obj/
+artifacts/
+.vs/
+*.user
+*.sqlite*
+pair.key
+node_modules/
+examples/prism-os/dist/

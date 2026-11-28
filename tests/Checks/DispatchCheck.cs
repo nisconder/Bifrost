@@ -1,0 +1,246 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text.Json;
+using ModelContextProtocol.Client;
+using static HarnessBridge.Checks.ProjectCheck;
+
+namespace HarnessBridge.Checks;
+
+internal static class DispatchCheck
+{
+    private static void Assert(bool ok,string why) { if (!ok) throw new InvalidOperationException(why); }
+    private static async Task Until(Func<Task<bool>> condition,CancellationToken ct)
+    { while (!await condition()) await Task.Delay(80,ct); }
+    private static string Value(JsonElement obj,string key) => obj.GetProperty(key).GetString()!;
+
+    internal static async Task<int> RunAsync(string root,string exe)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(70));
+        var ct=limit.Token;
+        string shimDir=Path.Combine(root,"AG test bin");
+        Directory.CreateDirectory(shimDir);
+        string log=Path.Combine(root,"calls.txt");
+        await File.WriteAllTextAsync(Path.Combine(shimDir,"agentapi.bat"),"@echo off\r\n>>\"%BRIDGE_TEST_LOG%\" echo %1 %~2 %~3\r\nexit /b 0\r\n",ct);
+        var start=new ProcessStartInfo(exe) { UseShellExecute=false,CreateNoWindow=true };
+        start.Environment["PATH"]=shimDir;
+        start.Environment["BRIDGE_TEST_LOG"]=log;
+        foreach (var arg in new[]{"--antigravity-sidecar","--data",root}) start.ArgumentList.Add(arg);
+        using var sidecar=Process.Start(start)!;
+        Task<McpClient> Host(string role) => McpClient.CreateAsync(new StdioClientTransport(new()
+            {Name=role,Command=exe,Arguments=["--side",role,"--data",root]}),cancellationToken:ct);
+        try
+        {
+            await using var lead=await Host("codex");
+            await using var worker=await Host("antigravity");
+            string project="计费测试", marker=Guid.NewGuid().ToString("N"),chat=Guid.NewGuid().ToString("D");
+            var tasks=new[] { new {id="code",assignee="builder",instruction="给出校验值",acceptance="标记一致",dependsOn=Array.Empty<string>(),deliverable="带标记的校验记录",kind="produce"},
+                new {id="verify",assignee="lead",instruction="验证上游交付",acceptance="实际校验",dependsOn=new[]{"code"},deliverable="校验报告",kind="verify"} };
+            const string collaboration="delegated";
+            await Call(lead,"plan_draft",new {project,plan="初稿",context=marker,tasks,collaboration},true,ct);
+            var targets=new[]{new {agent="builder",conversationId="https://127.0.0.1:4321/c/"+chat+"?project=outside-of-project"}};
+            var input=new {project,plan="初稿",context=marker,tasks,targets,collaboration};
+            await Call(worker,"plan_draft",input,true,ct);
+            var draft=await Call(lead,"plan_draft",input,ct:ct);
+            string id=Value(draft,"draftId");
+            var version=await Call(lead,"plan_draft",new {project,plan="定稿",context=marker,tasks,collaboration,draftId=id,baseRevision=1},ct:ct);
+            Assert(version.GetProperty("revision").GetInt32()==2,"revision missing");
+            await Call(lead,"plan_execute",new {draftId=id,revision=1},true,ct);
+            await Until(async()=>(await Call(lead,"plan_status",new {draftId=id},ct:ct)).GetProperty("sidecarOnline").GetBoolean(),ct);
+            Assert(!File.Exists(log),"draft or stale approval sent a message");
+            var executions=await Task.WhenAll(Call(lead,"plan_execute",new {draftId=id,revision=2},ct:ct),Call(lead,"plan_execute",new {draftId=id,revision=2},ct:ct));
+            string leadKey=Value(executions[0],"member");
+            Assert(leadKey==Value(executions[1],"member"),"duplicate approval created a new coordinator");
+            await Until(()=>Task.FromResult(File.Exists(log)&&File.ReadAllLines(log).Length>0),ct);
+            string[] parts=File.ReadAllLines(log).Single().Split(' ');
+            Assert(parts[0]=="send-message"&&parts[1]==chat&&parts[2]=="Harness"&&parts[4]=="dispatch"&&!string.Join(" ",parts).Contains(marker),"wrong target or proposal contents leaked into bootstrap");
+            string ticket=parts[5].TrimEnd('.');
+            await Call(lead,"work_start",new {ticket},true,ct);
+            var joined=await Call(worker,"work_start",new {ticket},ct:ct);
+            string workerKey=Value(joined,"member");
+            Assert(Value(await Call(worker,"work_start",new {ticket},ct:ct),"member")==workerKey,"ticket replay changed membership");
+            var first=await Call(worker,"work_next",new {member=workerKey,waitSeconds=0},ct:ct);
+            Assert(Value(first.GetProperty("assignment").GetProperty("plan"),"context")==marker,"context mismatch");
+            var received=first.GetProperty("assignment").GetProperty("work").GetProperty("task");
+            Assert(Value(received,"assignee")=="builder" && Value(received,"acceptance")==tasks[0].acceptance &&
+                Value(received,"instruction").Contains(tasks[0].deliverable),"worker did not receive approved ownership, deliverable and acceptance");
+            await Call(worker,"work_block",new {member=workerKey,taskId="code",questionId="handoff",to="lead",
+                question="当前工作区只读，可交付文本吗？"},ct:ct);
+            var pending=await Call(lead,"plan_resume",new {draftId=id,agent="builder"},ct:ct);
+            Assert(pending.GetProperty("continuations").GetArrayLength()==0 && File.ReadAllLines(log).Length==1,
+                "an unanswered host permission question caused a wake");
+            await Call(lead,"work_answer",new {member=leadKey,questionId="handoff",answer="按原任务交付文本。"},ct:ct);
+            // Keep the worker chat idle, with its MCP server alive and no work_next waiter.
+            await Until(async()=>(await Call(lead,"plan_status",new {draftId=id},ct:ct)).GetProperty("continuations")
+                .EnumerateArray().Any(c=>Value(c,"state")=="sent"),ct);
+            var resumeLine=File.ReadAllLines(log);
+            Assert(resumeLine.Length==2 && resumeLine[1].StartsWith("send-message "+chat+" Harness Bridge resume "+ticket+"."),
+                "native resume must address the original conversation and ticket exactly once");
+            await Task.WhenAll(Call(lead,"plan_resume",new {draftId=id,agent="builder"},ct:ct),
+                Call(lead,"plan_resume",new {draftId=id,agent="builder"},ct:ct));
+            var resumed=await Call(worker,"work_next",new {member=workerKey,waitSeconds=0},ct:ct);
+            Assert(Value(resumed.GetProperty("assignment").GetProperty("clarifications")[0],"answer")=="按原任务交付文本。",
+                "the resumed worker missed the original answer");
+            await Until(async()=>(await Call(lead,"plan_status",new {draftId=id},ct:ct)).GetProperty("continuations")
+                .EnumerateArray().Any(c=>Value(c,"state")=="received"),ct);
+            var inspected=(PlanProgress)PlanDispatch.ReadWorkspace(root,"status",id,"");
+            Assert(inspected.Continuations is [{TaskId:"code",State:"received"}],
+                "read-only diagnosis lost the work receipt");
+            Console.WriteLine("PASS idle worker resumed by native agentapi in the original chat after work_answer, same ticket and task, no second send, receipt verified by work_next, unresolved permission left pending.");
+            // A later approved plan pins the saved binding and waits its turn in this same conversation.
+            var next=await Call(lead,"plan_draft",new {project,plan="下一轮",context=marker,tasks,collaboration},ct:ct);
+            string nextId=Value(next,"draftId");
+            await Call(lead,"plan_execute",new {draftId=nextId,revision=1},ct:ct);
+            await Task.Delay(1200,ct);
+            Assert(File.ReadAllLines(log).Length==2,"same conversation received overlapping kickoffs");
+            var envelope=await Call(lead,"work_next",new {member=leadKey,waitSeconds=0},ct:ct);
+            var blocked=Call(lead,"work_next",new {member=leadKey,after=envelope.GetProperty("cursor").GetInt64(),waitSeconds=10},ct:ct);
+            await Task.Delay(250,ct);
+            Assert(!blocked.IsCompleted,"lead did not wait for the remote result");
+            await Call(worker,"work_finish",new {member=workerKey,taskId="code",result=marker},ct:ct);
+            var verify=await blocked;
+            Assert(Value(verify.GetProperty("assignment").GetProperty("inputs")[0],"result")==marker,"completed task lacked the remote result");
+            await Call(lead,"work_finish",new {member=leadKey,taskId="verify",result="validated"},ct:ct);
+            Assert(Value(await Call(lead,"plan_status",new {draftId=id},ct:ct),"state")=="complete","execution did not finish");
+            await Until(()=>Task.FromResult(File.ReadAllLines(log).Length==3),ct);
+            string again=File.ReadAllLines(log)[2];
+            Assert(again.StartsWith("send-message "+chat+" ")&&!again.Contains(ticket),"binding or unique ticket lost");
+            await Call(lead,"plan_execute",new {draftId=id,revision=2},ct:ct);
+            Assert(File.ReadAllLines(log).Length==3,"completed plan sent again");
+            Console.WriteLine("PASS draft makes zero sends, stale revision and wrong host rejected, simultaneous execution and ticket replay idempotent, exact conversation pinned and reused, one active run per chat, waiting lead receives true MCP result.");
+        }
+        finally
+        {
+            if (!sidecar.HasExited) { sidecar.Kill(entireProcessTree:true); await sidecar.WaitForExitAsync(); }
+        }
+        Recovery(root);
+        FastDependencyWake(Path.Combine(root,"dependency-wake"));
+        OriginalOwners(Path.Combine(root,"original-owners"));
+        await CompatibilityAsync(Path.Combine(root,"legacy"),exe,ct);
+        await WorkspaceRoutingCheck.Run(root,exe,ct);
+        await DivisionCheck.RunAsync(Path.Combine(root,"只读分工"),exe);
+        return 0;
+    }
+
+    private static async Task CompatibilityAsync(string root,string exe,CancellationToken ct)
+    {
+        var db=new DispatchCatalog(root);
+        string file=Path.Combine(root,"计划 输入.json");
+        async Task<JsonElement> Invoke(string action,object input)
+        {
+            await File.WriteAllTextAsync(file,JsonSerializer.Serialize(input),ct);
+            var start=new ProcessStartInfo(exe) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+            foreach (string arg in new[]{"--plan-file",action,file,"--data",root}) start.ArgumentList.Add(arg);
+            using var child=Process.Start(start)!;
+            Task<string> log=child.StandardOutput.ReadToEndAsync(ct),error=child.StandardError.ReadToEndAsync(ct);
+            await child.WaitForExitAsync(ct);
+            Assert(child.ExitCode==0,"plan-file failed: "+await error);
+            using var json=JsonDocument.Parse(await log);
+            return json.RootElement.Clone();
+        }
+
+        string chat=Guid.NewGuid().ToString("D");
+        var draft=await Invoke("draft",new {project="旧对话",plan="处理一项工作",context="本地用途",
+            tasks=new[]{new {id="code",assignee="builder",instruction="返回结果",acceptance="检查正文"}},
+            targets=new[]{new {agent="builder",conversationId=chat}}});
+        string id=Value(draft,"draftId");
+        Assert(db.ReadDraft(id).Content.Coordinator=="lead" && db.Claim() is null,"legacy draft was not inert or ignored its default coordinator");
+        db.Beat(); // Isolated test profile stands in for an online desktop service.
+        var approved=await Invoke("execute",new {draftId=id.ToUpperInvariant(),revision=1});
+        string run=Value(approved.GetProperty("progress"),"runProject");
+        var job=db.Claim() ?? throw new InvalidOperationException("old chat did not dispatch");
+        Assert(job.Chat==chat && AntigravitySidecar.Prompt(job).Contains("project_join with project "+run+" and agent builder"),"legacy bootstrap names the wrong run or assignee");
+        db.MarkSend(job,"sent",null);
+        await using var worker=new ProjectCoordinator(new LaunchOptions("antigravity","default",root,null));
+        var joined=await worker.JoinAsync(run,"builder",ct);
+        var work=await worker.NextAsync(joined.Member,null,0,ct);
+        Assert(work.Assignment?.Work.Task.Id=="code","old chat could not take the actual assignment");
+        await worker.FinishAsync(joined.Member,"code","旧聊天已交付",ct);
+        var status=await Invoke("status",new {draftId=id});
+        Assert(Value(status,"state")=="complete" && Value(status.GetProperty("deliveries")[0],"state")=="complete","completion raced the legacy acknowledgement");
+        PlannedTask[] split=[
+            new("api","lead","发布读取接口","样例能按 ID 打开",[],"接口与样例","produce"),
+            new("editor","builder","接入编辑器","通过样例保存中文",["api"],"编辑器组件及保存测试","produce")];
+        var structured=await Invoke("draft",new {project="联合编辑器",plan="按接口交接",context="旧工具清单的结构化草案",
+            collaboration="joint",tasks=split,targets=new[]{new {agent="builder",conversationId=chat}}});
+        var saved=db.ReadDraft(Value(structured,"draftId"));
+        Assert(saved.State=="draft" && saved.Content.Tasks[1].Instruction.Contains(split[1].Deliverable!) &&
+            saved.Content.Tasks[1].DependsOn!.SequenceEqual(["api"]) && db.Claim() is null,"plan-file lost an approved work boundary or dispatched a draft");
+        Console.WriteLine("PASS existing Codex plan-file and Antigravity project_join share the same approval, pinned target, completed work and delivery state.");
+    }
+
+    private static void OriginalOwners(string root)
+    {
+        var catalog=new DispatchCatalog(root);
+        var draft=catalog.SaveDraft("署名验收","lead","远端实现，本地验证","隔离测试",
+            [new("desktop","builder","实现桌面","提交窗口源码"),new("release","lead","测试并打包","验证远端源码",["desktop"])],
+            [new("builder",Guid.NewGuid().ToString("D"))],null,null);
+        catalog.PublishApproved(catalog.Approve(draft.DraftId,1));
+        var board=new ProjectStore(Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(draft.RunProject)));
+        board.Join("lead","codex",new(12341,"local-A","test"));
+        board.Join("builder","antigravity",new(12342,"local-B","test"));
+        board.Assign("lead",new("local-release","lead","独立本地试验","可启动"));
+        board.Next("lead",null);
+        board.Finish("lead","local-release","本地版本已通过");
+        var before=catalog.Status(draft.DraftId,readOnly:true).OriginalHandoff!;
+        Assert(!before.AllSubmittedByOwners && before.AdditionalTaskIds.SequenceEqual(["local-release"]) &&
+            before.Tasks.All(t=>t.CompletionEvent is null),"supplemental local success replaced an approved task");
+        board.Next("builder",null);
+        board.Finish("builder","desktop","原成员实现");
+        board.Next("lead",null);
+        board.Finish("lead","release","基于原成员交付验收");
+        var after=catalog.Status(draft.DraftId,readOnly:true).OriginalHandoff!;
+        Assert(after.AllSubmittedByOwners && after.Tasks[0] is { SubmittedBy:"builder",SubmittedFrom:"antigravity",CompletionEvent:>0 }
+            && after.Tasks[1].CompletionEvent>after.Tasks[0].CompletionEvent,"original completion source is missing");
+        var wrong=after.Tasks[0] with { SubmittedFrom="codex" };
+        Assert(!(new OriginalHandoff([wrong],[])).AllSubmittedByOwners,"wrong host credited for a remote delivery");
+        Console.WriteLine("PASS original work receipts follow the approved IDs, producer host and actual finish events; a completed Codex substitute cannot satisfy them.");
+    }
+
+    private static void FastDependencyWake(string root)
+    {
+        var catalog=new DispatchCatalog(root);
+        var draft=catalog.SaveDraft("交接检查","lead","依据接口并行","隔离测试",
+            [new("api","lead","发布接口","样例可读"),new("app","builder","接入接口","读出样例",["api"])],
+            [new("builder",Guid.NewGuid().ToString("D"))],null,null);
+        catalog.PublishApproved(catalog.Approve(draft.DraftId,1));
+        var job=catalog.Claim()!;
+        catalog.MarkSend(job,"sent",null);
+        catalog.Started(job);
+        var board=new ProjectStore(Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(draft.RunProject)));
+        board.Join("lead","codex",new(12341,"local-test-A","test"));
+        board.Join("builder","antigravity",new(12342,"local-test-B","test"));
+        Assert(catalog.Resume(draft.DraftId,"builder").Continuations!.Count==0,"unmet prerequisite triggered a chat notification");
+        board.Next("lead",null);
+        board.Finish("lead","api","已交付");
+        catalog.Reconcile();
+        Assert(catalog.Status(draft.DraftId).Continuations is [{State:"waiting",TaskId:"app"}],"ready dependency was not observed");
+        board.Next("builder",null);
+        catalog.Reconcile();
+        Assert(catalog.Claim() is null && catalog.Resume(draft.DraftId,"builder").Continuations is [{State:"received"}],
+            "an active MCP waiter received a duplicate native wake");
+    }
+
+    private static void Recovery(string root)
+    {
+        var path=Path.Combine(root,"restart");
+        var db=new DispatchCatalog(path);
+        string chat=Guid.NewGuid().ToString("D");
+        var draft=db.SaveDraft("恢复","lead","确认之后恢复发布","上下文",[new WorkItem("T","伙伴 A","完成","验证")],
+            [new ChatTarget("伙伴 A",chat)],null,null);
+        db.Approve(draft.DraftId,1);
+        db=new DispatchCatalog(path);
+        db.Reconcile();
+        var job=db.Claim() ?? throw new InvalidOperationException("durable approval lost");
+        Assert(AntigravitySidecar.Prompt(job).Contains(@"\u4F19\u4F34\u0020A"),"unsafe alias in batch arguments");
+        db.MarkSend(job,"uncertain","simulated lost acknowledgement");
+        db.Reconcile();
+        Assert(db.Claim() is null,"ambiguous send was blindly repeated");
+        db.Retry(draft.DraftId,job.Agent);
+        var retry=db.Claim();
+        Assert(retry?.Ticket==job.Ticket && retry?.Chat==chat,"recovery changed target or ticket");
+        db.Started(job);
+        db.MarkSend(job,"sent",null);
+        Assert(db.Status(draft.DraftId).Deliveries.Single().State=="started","late CLI receipt overwrote worker acknowledgement");
+        Console.WriteLine("PASS approved-run recovery, safe Windows argument encoding, ambiguous receipt handling and stable manual retry.");
+    }
+}

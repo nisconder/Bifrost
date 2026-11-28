@@ -1,0 +1,180 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+
+namespace HarnessBridge.Checks;
+
+internal static class ProjectCheck
+{
+    private static void Verify(bool ok,string label)
+    { if (!ok) throw new InvalidOperationException(label); }
+
+    internal static async Task<JsonElement> Call(McpClient peer,string name,object input,bool expectError=false,CancellationToken ct=default)
+    {
+        var values = JsonSerializer.SerializeToElement(input).EnumerateObject()
+            .ToDictionary(p => p.Name,p => (object?)p.Value.Clone());
+        var result = await peer.CallToolAsync(name,values,cancellationToken:ct);
+        string raw = string.Concat(result.Content.OfType<TextContentBlock>().Select(b => b.Text));
+        Verify((result.IsError == true) == expectError,$"{name} unexpected MCP result: {raw}");
+        return expectError ? JsonSerializer.SerializeToElement(raw) : JsonSerializer.Deserialize<JsonElement>(raw);
+    }
+
+    private static string Text(JsonElement e,string key) => e.GetProperty(key).GetString()!;
+    private static JsonElement Assignment(JsonElement e) => e.GetProperty("assignment").GetProperty("work").GetProperty("task");
+    private static long Cursor(JsonElement e) => e.GetProperty("cursor").GetInt64();
+    private static bool Empty(JsonElement e,string key) => !e.TryGetProperty(key,out var value) || value.ValueKind == JsonValueKind.Null;
+    private static bool Event(JsonElement e,string kind,string body) => e.GetProperty("events").EnumerateArray()
+        .Any(x => Text(x,"kind") == kind && Text(x,"text") == body);
+
+    internal static async Task<int> RunAsync(string root,string exe)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        var ct = limit.Token;
+        Task<McpClient> Start(string host) => McpClient.CreateAsync(new StdioClientTransport(new()
+            { Name=host,Command=exe,Arguments=["--side",host,"--data",root] }),cancellationToken:ct);
+        await using var lead = await Start("codex");
+        McpClient builder = await Start("antigravity");
+        await using var review = await Start("codex");
+        try
+        {
+            const string project = "发布中文搜索";
+            var leadKey = Text(await Call(lead,"project_join",new { project,agent="lead" }),"member");
+            var buildKey = Text(await Call(builder,"project_join",new { project,agent="build" }),"member");
+            var marker = Guid.NewGuid().ToString("N");
+            var facts = "仓库 Search；验收命令 dotnet test；版本 " + marker;
+            var tasks = new[]
+            {
+                new { id="impl",assignee="build",instruction="实现搜索",acceptance="边界测试通过",dependsOn=Array.Empty<string>() },
+                new { id="docs",assignee="build",instruction="准备索引文档",acceptance="有使用示例",dependsOn=Array.Empty<string>() },
+                new { id="accept",assignee="lead",instruction="交付验收",acceptance="验证实际结果",dependsOn=new[]{"impl"} },
+                new { id="review",assignee="verify",instruction="复核搜索",acceptance="给出复核结论",dependsOn=new[]{"impl"} }
+            };
+            var cyclic = new[] { tasks[0] with { dependsOn=new[]{"accept"} },tasks[2] };
+            await Call(lead,"work_assign",new { member=leadKey,task=tasks[0] },true);
+            await Call(lead,"project_plan",new { member=leadKey,plan="已定",context=facts,tasks=cyclic },true);
+            Verify(Empty(await Call(lead,"project_context",new { member=leadKey }),"plan"),"invalid plan partially persisted");
+            var waitForPlan = Call(builder,"work_next",new { member=buildKey,waitSeconds=12 },ct:ct);
+            await Task.Delay(300,ct);
+            Verify(!waitForPlan.IsCompleted,"worker spun before plan");
+            var publication = new { member=leadKey,plan="分工完成搜索交付",context=facts,tasks };
+            var published = await Call(lead,"project_plan",publication);
+            Verify(published.GetProperty("remoteAcks").GetInt32() >= 1,"actual A2A notification was not acknowledged");
+            await Call(lead,"project_plan",publication);
+            var initial = await waitForPlan;
+            Verify(Text(Assignment(initial),"id") == "impl" && Text(initial.GetProperty("assignment").GetProperty("plan"),"context") == facts,
+                "wrong assignment or missing approved context");
+            var repeated = await Call(builder,"work_next",new { member=buildKey,waitSeconds=0 });
+            Verify(Text(repeated,"status") == "resume" && Text(Assignment(repeated),"id") == "impl","lost claim not resumable");
+            await Call(lead,"work_finish",new { member=leadKey,taskId="impl",result="wrong" },true);
+            await Call(lead,"project_context",new { member=buildKey },true);
+            var note = new { member=buildKey,key="schema-note",text="索引版本 2",taskId="impl" };
+            var note1 = await Call(builder,"project_send",note);
+            var note2 = await Call(builder,"project_send",note);
+            Verify(note1.GetProperty("sequence").GetInt64() == note2.GetProperty("sequence").GetInt64(),"duplicate note");
+            await Call(builder,"project_send",new { member=buildKey,key="schema-note",text="冲突" },true);
+            var question = new { member=buildKey,taskId="impl",questionId="case",to="lead",question="是否区分大小写？" };
+            await Call(builder,"work_block",question);
+            await Call(builder,"work_block",question);
+            var independent = await Call(builder,"work_next",new { member=buildKey,after=Cursor(initial),waitSeconds=0 });
+            Verify(Text(Assignment(independent),"id") == "docs","blocked task stalled independent work");
+            await Call(builder,"work_finish",new { member=buildKey,taskId="docs",result="docs/search.md" });
+            var reviewKey = Text(await Call(review,"project_join",new { project,agent="verify" }),"member");
+            var late = await Call(review,"project_context",new { member=reviewKey });
+            Verify(Text(late.GetProperty("sharedNotes")[0],"text") == note.text && Text(late.GetProperty("plan"),"context") == facts,
+                "late join lost context");
+            await Call(review,"work_answer",new { member=reviewKey,questionId="case",answer="wrong" },true);
+            var inbox = await Call(lead,"work_next",new { member=leadKey,waitSeconds=0 });
+            Verify(Event(inbox,"question",question.question) && Empty(inbox,"assignment"),
+                "wrong recipient or dependency started too early");
+            var revision = (await Call(builder,"project_context",new { member=buildKey })).GetProperty("revision").GetInt64();
+            var watch = Stopwatch.StartNew();
+            var sleep = Call(builder,"work_next",new { member=buildKey,after=revision,waitSeconds=12 },ct:ct);
+            await Task.Delay(350,ct);
+            Verify(!sleep.IsCompleted,"blocked wait returned before answer");
+            var answered = await Call(lead,"work_answer",new { member=leadKey,questionId="case",answer="统一使用小写" });
+            var resumed = await sleep;
+            var elapsed = watch.ElapsedMilliseconds;
+            Verify(answered.GetProperty("remoteAcks").GetInt32() >= 1 && Text(Assignment(resumed),"id") == "impl" &&
+                Text(resumed.GetProperty("assignment").GetProperty("clarifications")[0],"answer") == "统一使用小写","clarification did not unblock work");
+
+            var subtask = new { member=buildKey,task=new { id="schema",assignee="verify",instruction="确认字段",acceptance="给出字段列表" } };
+            await Call(builder,"work_assign",subtask);
+            await Call(builder,"work_assign",subtask);
+            await Call(builder,"work_defer",new { member=buildKey,taskId="impl",dependsOn=new[]{"schema","review"} },true);
+            await Call(builder,"work_defer",new { member=buildKey,taskId="impl",dependsOn=new[]{"schema"} });
+            await builder.DisposeAsync();
+            await Call(lead,"project_send",new { member=leadKey,key="private",to="build",text="仅发给实现者 " + marker });
+            var reviewTask = await Call(review,"work_next",new { member=reviewKey,waitSeconds=0 });
+            Verify(Text(Assignment(reviewTask),"id") == "schema" && !Event(reviewTask,"message","仅发给实现者 " + marker),"wrong task or direct message leakage");
+            await Call(review,"work_finish",new { member=reviewKey,taskId="schema",result="字段为 title" });
+            builder = await Start("antigravity");
+            var rejoined = await Call(builder,"project_join",new { project,agent="build" });
+            Verify(Text(rejoined,"member") == buildKey,"restart changed identity");
+            var afterRestart = await Call(builder,"work_next",new { member=buildKey,waitSeconds=0 });
+            var packet = afterRestart.GetProperty("assignment");
+            Verify(Text(Assignment(afterRestart),"id") == "impl" && Text(packet.GetProperty("inputs")[0],"result") == "字段为 title" &&
+                Event(afterRestart,"message","仅发给实现者 " + marker),"restart lost deferred task, prerequisite result, or offline message");
+            var done = new { member=buildKey,taskId="impl",result="搜索测试通过 " + marker };
+            await Call(builder,"work_finish",done);
+            await Call(builder,"work_finish",done);
+            var dependents = await Task.WhenAll(Call(lead,"work_next",new { member=leadKey,after=Cursor(inbox),waitSeconds=0 }),
+                Call(review,"work_next",new { member=reviewKey,after=Cursor(reviewTask),waitSeconds=0 }));
+            Verify(Text(Assignment(dependents[0]),"id") == "accept" && Text(Assignment(dependents[1]),"id") == "review" &&
+                dependents.All(d => Text(d.GetProperty("assignment").GetProperty("inputs")[0],"result") == done.result),"downstream inputs were not routed");
+            await Task.WhenAll(Call(lead,"work_finish",new { member=leadKey,taskId="accept",result="交付通过" }),
+                Call(review,"work_finish",new { member=reviewKey,taskId="review",result="复核通过" }));
+            var final = await Call(lead,"project_context",new { member=leadKey });
+            Verify(final.GetProperty("tasks").GetArrayLength() == 5 && final.GetProperty("tasks").EnumerateArray().All(t => Text(t,"state") == "done")
+                && final.GetProperty("sharedNotes").GetArrayLength() == 1,"duplicate or incomplete work");
+            var terminal = await Call(lead,"work_next",new { member=leadKey,after=final.GetProperty("revision").GetInt64(),waitSeconds=0 });
+            Verify(Text(terminal,"status") == "complete","project never terminates");
+
+            string other = Text(await Call(lead,"project_join",new { project="isolated",agent="lead" }),"member");
+            watch.Restart();
+            var idle = await Call(lead,"work_next",new { member=other,waitSeconds=1 });
+            Verify(Text(idle,"status") == "timeout" && Cursor(idle) == 0 && watch.ElapsedMilliseconds >= 850,"timeout or project isolation failed");
+            using var cancel = new CancellationTokenSource(350);
+            try { await Call(lead,"work_next",new { member=other,waitSeconds=45 },ct:cancel.Token); throw new InvalidOperationException("wait ignored cancellation"); }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            Verify((await Call(lead,"project_context",new { member=other })).GetProperty("tasks").GetArrayLength() == 0,"cancellation corrupted state");
+            await MissedWakeAsync(root,lead,builder,ct);
+            Console.WriteLine($"PASS project stdio: 3 independent agents, actual authenticated A2A wake, 5 completed tasks, DAG validation, dynamic delegation, targeted blockers and messages, offline restart, cursor replay, scoped context, timeout and cancellation. Block/answer round trip with 350 ms deliberate silence: {elapsed} ms.");
+            return 0;
+        }
+        finally { await builder.DisposeAsync(); }
+    }
+
+    private static async Task MissedWakeAsync(string root,McpClient lead,McpClient worker,CancellationToken ct)
+    {
+        const string project = "missed-wake";
+        var joined = await Task.WhenAll(Call(lead,"project_join",new { project,agent="lead" }),
+            Call(worker,"project_join",new { project,agent="worker" }));
+        var leadKey = Text(joined[0],"member");
+        var workerKey = Text(joined[1],"member");
+        var store = new ProjectStore(Path.Combine(root,"projects",workerKey.Split('.')[0]));
+        var routes = store.Routes();
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy=false });
+        using var denied = await http.PostAsync($"http://127.0.0.1:{routes[0].Port}/a2a",new StringContent("{}"),ct);
+        Verify(denied.StatusCode == HttpStatusCode.Unauthorized,"project endpoint accepted an unauthenticated wake");
+        var waiting = Call(worker,"work_next",new { member=workerKey,waitSeconds=10 },ct:ct);
+        await Task.Delay(300,ct);
+        Verify(!waiting.IsCompleted,"unexpected pre-plan wake");
+        // Leave the receiver and its blocking MCP call alive, but make online notification impossible.
+        foreach (var route in routes) store.Detach(route.Instance);
+        var sent = await Call(lead,"project_plan",new { member=leadKey,plan="测试掉线通知",context="只使用已提交的工作记录",
+            tasks=new[]{new { id="recover",assignee="worker",instruction="恢复提交后的工作",acceptance="同一编号" }} });
+        Verify(sent.GetProperty("remoteAcks").GetInt32() == 0,"wake unexpectedly delivered");
+        var recovered = await waiting;
+        Verify(Text(recovered,"status") == "work" && Text(Assignment(recovered),"id") == "recover","committed work was stranded after a lost wake");
+        var concurrent = await Task.WhenAll(Call(worker,"work_next",new { member=workerKey,after=0,waitSeconds=0 }),
+            Call(worker,"work_next",new { member=workerKey,after=0,waitSeconds=0 }));
+        Verify(concurrent.All(r => Text(r,"status") == "resume" && Text(Assignment(r),"id") == "recover" &&
+            r.GetProperty("events").EnumerateArray().Count(e => Text(e,"kind") == "claimed") == 1),"concurrent replay duplicated an assignment");
+        await Call(worker,"work_finish",new { member=workerKey,taskId="recover",result="已恢复" });
+        Console.WriteLine("PASS concurrent first join, rejected unauthenticated A2A, blocked MCP call recovered from a deliberately lost wake, single claim under replay.");
+    }
+}

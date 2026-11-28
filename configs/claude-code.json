@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "harness_bridge": {
+      "type": "stdio",
+      "command": "C:/Tools/HarnessBridge/Mcp/HarnessBridge.Mcp.exe",
+      "args": ["--side", "claude-code"]
+    }
+  }
+}

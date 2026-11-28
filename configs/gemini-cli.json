@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "harness_bridge": {
+      "command": "C:/Tools/HarnessBridge/Mcp/HarnessBridge.Mcp.exe",
+      "args": ["--side", "gemini-cli"]
+    }
+  }
+}

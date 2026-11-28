@@ -1,0 +1,60 @@
+:root {
+  --void-obsidian: #070a12;
+  --midnight-slate: #0e1525;
+  --optical-ice: #ebf4ff;
+  --prism-cyan: #5ce1e6;
+  --caustic-amber: #ffb86c;
+  --dichroic-violet: #a78bfa;
+
+  --glass-bg: rgba(12, 19, 34, 0.56);
+  --glass-bg-focused: rgba(14, 22, 40, 0.68);
+  --glass-border: rgba(235, 244, 255, 0.14);
+  --glass-border-focused: rgba(92, 225, 230, 0.42);
+  --glass-shadow: 0 24px 70px -18px rgba(3, 6, 16, 0.82),
+    0 0 0 1px rgba(255, 255, 255, 0.06) inset;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--void-obsidian);
+  color: var(--optical-ice);
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+.font-display {
+  font-family: 'Space Grotesk', system-ui, sans-serif;
+}
+
+.font-mono-tabular {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom sleek optical scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(92, 225, 230, 0.24);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(92, 225, 230, 0.48);
+}

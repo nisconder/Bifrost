@@ -1,0 +1,15 @@
+{
+  "workspace-discovery": {
+    "SessionStart": [
+      { "type": "command", "command": "cmd.exe /d /c scripts\\observe.cmd", "timeout": 8 }
+    ],
+    "PostToolUse": [
+      { "matcher": "call_mcp_tool", "hooks": [
+        { "type": "command", "command": "cmd.exe /d /c scripts\\observe.cmd", "timeout": 8 }
+      ] }
+    ],
+    "Stop": [
+      { "type": "command", "command": "cmd.exe /d /c scripts\\observe.cmd", "timeout": 8 }
+    ]
+  }
+}

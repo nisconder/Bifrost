@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/Core/Core.csproj" />
+  <Project Path="src/Desktop/Desktop.csproj" />
+  <Project Path="src/Mcp/Mcp.csproj" />
+  <Project Path="tests/Checks/Checks.csproj" />
+</Solution>

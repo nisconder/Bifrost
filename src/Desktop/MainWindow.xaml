@@ -1,0 +1,61 @@
+<Window x:Class="HarnessBridge.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Bifrost" Width="550" Height="700"
+        MinWidth="420" MinHeight="540" Background="#F7F8FA" FontFamily="Inter, Microsoft YaHei UI, Segoe UI" Foreground="#192B38"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Accent" Color="#087768"/>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="White"/><Setter Property="Foreground" Value="#253C48"/>
+      <Setter Property="BorderBrush" Value="#C5D0D5"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="14,7"/><Setter Property="Margin" Value="0,0,6,0"/>
+      <Setter Property="MinHeight" Value="34"/><Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="Edge" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="5">
+          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+        </Border>
+        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Edge" Property="Opacity" Value=".84"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Edge" Property="Opacity" Value=".65"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Edge" Property="Opacity" Value=".43"/></Trigger></ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="TextBox"><Setter Property="Padding" Value="9,7"/><Setter Property="BorderBrush" Value="#C5D0D5"/><Setter Property="BorderThickness" Value="1"/><Setter Property="FontSize" Value="14"/></Style>
+    <Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Padding" Value="6,5"/></Style>
+  </Window.Resources>
+  <Grid Margin="18,16,18,14">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <Border Background="#192D38" CornerRadius="8" Padding="17,13">
+      <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel><TextBlock x:Name="RoleTitle" FontSize="24" Foreground="White" FontWeight="SemiBold"/>
+          <TextBlock x:Name="RouteText" Foreground="#D0DEE2" Margin="0,4,0,0"/></StackPanel>
+        <TextBlock x:Name="ConnectionText" Grid.Column="1" VerticalAlignment="Center" Foreground="#BDE8D9" FontSize="12"/>
+      </Grid>
+    </Border>
+    <DockPanel Grid.Row="1" Margin="0,14,0,8" LastChildFill="False">
+      <TextBlock Text="通信记录" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      <Button DockPanel.Dock="Right" x:Name="InboxButton" Content="查收" AutomationProperties.Name="查收" Click="OnInbox"/>
+    </DockPanel>
+    <ListBox x:Name="Messages" Grid.Row="2" BorderBrush="#D1D9DD" BorderThickness="1" Background="White"
+       SelectionChanged="OnSelection" ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling">
+      <ListBox.ItemTemplate><DataTemplate><Grid Margin="3,1">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="43"/><ColumnDefinition/><ColumnDefinition Width="78"/></Grid.ColumnDefinitions>
+        <TextBlock Text="{Binding DirectionLabel}" Foreground="#597079"/><TextBlock Grid.Column="1" Text="{Binding Preview}" TextTrimming="CharacterEllipsis"/>
+        <TextBlock Grid.Column="2" Text="{Binding StateLabel}" HorizontalAlignment="Right" Foreground="#395565" FontSize="12"/>
+      </Grid></DataTemplate></ListBox.ItemTemplate>
+    </ListBox>
+    <StackPanel Grid.Row="3" Margin="0,9,0,7" x:Name="DetailPanel" Visibility="Collapsed">
+      <TextBox x:Name="DetailBody" IsReadOnly="True" MaxHeight="90" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="选中消息"/>
+      <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+        <Button x:Name="ReplyButton" Content="回复此条" Click="OnChooseReply"/><Button x:Name="RetryButton" Content="重试投递" Click="OnRetry"/>
+      </StackPanel>
+    </StackPanel>
+    <Grid Grid.Row="4" Margin="0,9,0,6"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <DockPanel Margin="0,0,0,6"><TextBlock x:Name="ComposeLabel" Text="写消息" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
+        <Button DockPanel.Dock="Right" HorizontalAlignment="Right" x:Name="CancelReplyButton" Content="取消回复" Click="OnCancelReply" Visibility="Collapsed"/></DockPanel>
+      <TextBox Grid.Row="1" x:Name="Draft" Height="78" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="消息正文" TextChanged="OnDraft"/>
+      <DockPanel Grid.Row="2" Margin="0,7,0,0" LastChildFill="False"><Button DockPanel.Dock="Right" x:Name="SendButton" Content="发送" Foreground="White"
+        Background="{DynamicResource Accent}" BorderBrush="{DynamicResource Accent}" Padding="22,7" Margin="0" Click="OnSend" AutomationProperties.Name="发送"/></DockPanel>
+    </Grid>
+    <Border Grid.Row="5" BorderThickness="0,1,0,0" BorderBrush="#D1D9DD" Padding="0,8,0,0"><TextBlock x:Name="StatusText" Text="正在启动本端…" Foreground="#37545E" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/></Border>
+  </Grid>
+</Window>
