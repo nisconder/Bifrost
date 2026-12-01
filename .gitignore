@@ -6,4 +6,5 @@ artifacts/
 *.sqlite*
 pair.key
 node_modules/
+__pycache__/
 examples/prism-os/dist/

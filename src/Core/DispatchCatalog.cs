@@ -10,6 +10,7 @@ public sealed record PlanProposal(string DraftId,int Revision,string State,Draft
     public string RunProject => Content.PublishedBoard ? Content.Project : "HB-" + DraftId;
 }
 public sealed record DesktopVisibility(bool WorkspaceRequested,bool ChatRequested,string? Issue);
+public sealed record StartPermissionDenial(string Server,DateTimeOffset At,int HostStep);
 public sealed record ChatDelivery(string Agent,string? ConversationId,string State,int Attempts,string? Detail,string? CreatedTitle=null,
     string Host="antigravity",string? WaitingForDraft=null)
 {
@@ -19,6 +20,7 @@ public sealed record ChatDelivery(string Agent,string? ConversationId,string Sta
     public DateTimeOffset? SentAt { get; init; }
     public DesktopVisibility? Desktop { get; init; }
     public string? ReportedEffort { get; init; }
+    public StartPermissionDenial? StartDenied { get; init; }
 }
 public sealed record OwnerSubmission(string TaskId,string Owner,string ExpectedHost,string State,
     string? SubmittedBy,string? SubmittedFrom,long? CompletionEvent);
@@ -68,6 +70,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 chat TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, touched INTEGER NOT NULL, detail TEXT,
                 UNIQUE(draft,agent));
             CREATE INDEX IF NOT EXISTS wakes_work ON wakes(state,chat);
+            CREATE TABLE IF NOT EXISTS idle_chats(chat TEXT PRIMARY KEY,observed INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS sidecar(id INTEGER PRIMARY KEY CHECK(id=1), beat INTEGER NOT NULL, last_launch INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS workspace_bindings(workspace TEXT NOT NULL, agent TEXT NOT NULL, destination TEXT NOT NULL,
                 PRIMARY KEY(workspace,agent));
@@ -106,6 +109,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
             CREATE TABLE IF NOT EXISTS workspace_notices(draft TEXT PRIMARY KEY REFERENCES drafts(id),sent INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS sandbox_receipts(draft TEXT PRIMARY KEY REFERENCES drafts(id),chat TEXT NOT NULL,policy TEXT NOT NULL,at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS turn_interruptions(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),detail TEXT NOT NULL,at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS start_denials(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),attempt INTEGER NOT NULL,
+                server TEXT NOT NULL,at INTEGER NOT NULL,host_step INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS desktop_links(ticket TEXT NOT NULL REFERENCES wakes(ticket),kind TEXT NOT NULL,
                 requested INTEGER NOT NULL,issue TEXT,PRIMARY KEY(ticket,kind));
             """;
@@ -124,10 +129,11 @@ internal sealed partial class DispatchCatalog : SqliteStore
     }
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-    internal void CheckManagedJoin(string id,string agent,string host) => InTransaction(tx =>
+    internal bool CheckManagedJoin(string id,string agent,string host) => InTransaction(tx =>
     {
-        if (Scalar(tx,"SELECT 1 FROM drafts WHERE id=$p0",id) is null) return true;
+        if (Scalar(tx,"SELECT 1 FROM drafts WHERE id=$p0",id) is null) return false;
         var draft=ReadDraft(tx,id);
+        if (draft.Content.PublishedBoard) return false;
         if (draft.State is "draft" or "approved") throw new InvalidOperationException("工作项尚未发布，成员需等待确认派工完成。");
         string? expected=agent==draft.Content.Coordinator ? draft.Content.CoordinatorHost : draft.Content.Targets.FirstOrDefault(t=>t.Agent==agent)?.Host;
         if (expected is not null && expected!=host) throw new InvalidOperationException("这个成员已在批准的计划中绑定到其他宿主。");
@@ -304,7 +310,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
         var hosts=spec.Targets.ToDictionary(t=>t.Agent,t=>t.Host);
         hosts.Add(spec.Coordinator,spec.CoordinatorHost);
         Board(draft).Publish(spec.Coordinator,spec.Plan,spec.Context,spec.Tasks,hosts);
-        InTransaction(tx =>
+        bool published=InTransaction(tx =>
         {
             if (Execute(tx,"UPDATE drafts SET state='running' WHERE id=$p0 AND state='approved'",draft.DraftId) == 0) return false;
             if (spec.WorkspaceAccess=="workspace-write")
@@ -315,6 +321,11 @@ internal sealed partial class DispatchCatalog : SqliteStore
                     HarnessHost.Describe(target.Host).NativeChatWake?"queued":"awaiting_join",Now);
             return true;
         });
+        if (published)
+        {
+            DispatchSignal.Notify(root,DispatchSignal.ForOrigin(Origin));
+            DispatchSignal.Notify(root,DispatchChannel.Progress);
+        }
     }
 
     internal void Reconcile()
@@ -341,13 +352,23 @@ internal sealed partial class DispatchCatalog : SqliteStore
         }
     }
 
-    private void Complete(string id,ProjectStore board) => InTransaction(tx =>
+    private void Complete(string id,ProjectStore board)
     {
-        if (!board.Finished() || Execute(tx,"UPDATE drafts SET state='complete' WHERE id=$p0 AND state='running'",id)==0) return 0;
-        if (Origin=="antigravity") ScheduleFinalReturn(tx,id);
-        Execute(tx,"UPDATE continuations SET state='closed' WHERE ticket IN (SELECT ticket FROM wakes WHERE draft=$p0) AND state IN ('waiting','queued','sending','sent','opened','uncertain')",id);
-        return Execute(tx,"UPDATE wakes SET state='complete',detail=NULL WHERE draft=$p0 AND state NOT IN ('complete','abandoned')",id);
-    });
+        bool closed=InTransaction(tx =>
+        {
+            if (!board.Finished() || Execute(tx,"UPDATE drafts SET state='complete' WHERE id=$p0 AND state='running'",id)==0) return false;
+            if (Origin=="antigravity") ScheduleFinalReturn(tx,id);
+            Execute(tx,"UPDATE continuations SET state='closed' WHERE ticket IN (SELECT ticket FROM wakes WHERE draft=$p0) AND state IN ('waiting','queued','sending','sent','opened','uncertain')",id);
+            Execute(tx,"UPDATE wakes SET state='complete',detail=NULL WHERE draft=$p0 AND state NOT IN ('complete','abandoned')",id);
+            return true;
+        });
+        if (closed)
+        {
+            DispatchSignal.Notify(root,DispatchSignal.ForOrigin(Origin));
+            DispatchSignal.Notify(root,DispatchChannel.Progress);
+            if (Origin=="antigravity") DispatchSignal.Notify(root,DispatchChannel.Returns);
+        }
+    }
 
     internal PlanProgress Status(string id,bool readOnly=false)
     {
@@ -377,6 +398,12 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 FROM wakes w JOIN desktop_links l ON l.ticket=w.ticket WHERE w.draft=$p0 GROUP BY w.agent
                 """,r=>new KeyValuePair<string,DesktopVisibility>(r.GetString(0),new(r.GetBoolean(1),r.GetBoolean(2),OptionalText(r,3))),view.DraftId);
             var visibility=desktop.ToDictionary();
+            var denied=Origin!="codex" || Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='start_denials'") is null
+                ? new Dictionary<string,StartPermissionDenial>() : Select(tx,"""
+                    SELECT w.agent,s.server,s.at,s.host_step FROM wakes w JOIN start_denials s ON s.ticket=w.ticket
+                    WHERE w.draft=$p0 AND s.attempt=w.attempts AND w.state IN ('sent','uncertain')
+                    """,r=>new KeyValuePair<string,StartPermissionDenial>(r.GetString(0),
+                        new(r.GetString(1),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(2)),r.GetInt32(3))),view.DraftId).ToDictionary();
             var efforts=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='codex_reasoning'") is null ? new Dictionary<string,string>() :
                 Select(tx,"SELECT w.agent,r.effort FROM codex_reasoning r JOIN wakes w ON w.ticket=r.ticket WHERE w.draft=$p0",r=>new KeyValuePair<string,string>(r.GetString(0),r.GetString(1)),view.DraftId).ToDictionary();
             var rows=Select(tx,"""
@@ -398,7 +425,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
                     return new ChatDelivery(agent,!native || IsDedicated(chat)?null:chat,state,r.GetInt32(3),
                         r.IsDBNull(4)?null:r.GetString(4),destination is null?null:TargetTitle(destination,view.Content.Workspace??"",agent,host,view.Content.Targets.Single(t=>t.Agent==agent).Slot),host,
                         r.IsDBNull(6)?null:r.GetString(6)){TurnInterrupted=interrupted.Contains(agent),Desktop=visibility.GetValueOrDefault(agent),ReportedEffort=efforts.GetValueOrDefault(agent),
-                        SentAt=state=="sent"?DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(7)):null};
+                        SentAt=state=="sent"?DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(7)):null,
+                        StartDenied=activity?.Members.Any(m=>m.Name==agent && m.Host==host)==true?null:denied.GetValueOrDefault(agent)};
                 },view.DraftId);
             var beat = (long?)Scalar(tx,"SELECT beat FROM sidecar WHERE id=1");
             return new PlanProgress(view.DraftId,view.Revision,view.RunProject,view.State,beat >= Now - 15000,rows,view.State=="draft"?view.Content:null,tasks,

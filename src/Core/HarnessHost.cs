@@ -2,6 +2,10 @@ namespace HarnessBridge;
 
 public sealed record HarnessHost(string Id, bool ProjectTools, bool PlanCoordinator, bool NativeChatWake, bool PairMailbox)
 {
+    public Guid CoreModuleId => typeof(HarnessHost).Module.ModuleVersionId;
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DataRoot { get; init; }
+
     public static HarnessHost Describe(string? id)
     {
         if (string.IsNullOrEmpty(id) || id.Length > 64 || !char.IsAsciiLetterLower(id[0])

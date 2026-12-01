@@ -47,14 +47,20 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         finally { startup.Release(); }
     }
 
+    private string CheckProject(string project,string agent)
+    {
+        if (!project.StartsWith("HB-",StringComparison.Ordinal) || !Guid.TryParseExact(project[3..],"N",out var managed)) return project;
+        string id=managed.ToString("N");
+        foreach (string origin in new[]{"codex","antigravity"})
+            if (File.Exists(Path.Combine(DataRoot(options),DispatchCatalog.FileName(origin))) &&
+                new DispatchCatalog(DataRoot(options),true,origin).CheckManagedJoin(id,agent,options.Side!)) return "HB-"+id;
+        throw new InvalidOperationException("当前适配器找不到这个已派工的工程。请在发出该派工的桥实例上按原票据接单。");
+    }
+
     public async Task<ProjectMember> JoinAsync(string project, string agent, CancellationToken ct)
     {
-        project = ProjectStore.Name(project);
         agent = ProjectStore.Name(agent);
-        if (project.StartsWith("HB-",StringComparison.Ordinal) && Guid.TryParseExact(project[3..],"N",out var managed))
-            foreach (var origin in new[]{"codex","antigravity"})
-                if (File.Exists(Path.Combine(DataRoot(options),DispatchCatalog.FileName(origin))))
-                    new DispatchCatalog(DataRoot(options),true,origin).CheckManagedJoin(managed.ToString("N"),agent,options.Side!);
+        project = CheckProject(ProjectStore.Name(project),agent);
         string scope = ProjectScope(project);
         var board = OpenBoard(scope);
         var server = await TransportAsync(ct);
@@ -73,6 +79,8 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         if (!File.Exists(Path.Combine(root,scope,"project.sqlite"))) throw new ArgumentException("未找到该项目。");
         var board = OpenBoard(scope);
         string name = board.Store.Identify(key[33..],options.Side!);
+        if (board.Store.RegisteredName() is { } registered && ProjectScope(CheckProject(registered,name))!=scope)
+            throw new InvalidOperationException("旧成员句柄的工程编号不匹配。请在原桥实例重新领取已派工的任务。");
         var server = await TransportAsync(ct);
         board.Store.Attach(name,server.Route);
         var participant = new Participant(scope,name,board);
@@ -91,6 +99,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         ct.ThrowIfCancellationRequested();
         var result = write(p.Board.Store,p.Name);
         p.Board.Wake();
+        DispatchSignal.BoardChanged(DataRoot(options));
         var server = transport!;
         var routes = p.Board.Store.Routes().Where(r => r.Instance != server.Route.Instance);
         bool[] receipts = await Task.WhenAll(routes.Select(r => server.NotifyAsync(p.Project,r)));
@@ -147,6 +156,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
             // Arm before reading. A commit between the read and suspension completes this exact signal.
             Task signal = p.Board.Listen();
             var turn = p.Board.Store.Next(p.Name,after);
+            if (turn.Status=="work") DispatchSignal.Notify(DataRoot(options),DispatchChannel.Progress);
             if (turn.Status != "idle") return turn;
             var remaining = deadline - clock.Elapsed;
             if (remaining <= TimeSpan.Zero) return turn with { Status = "timeout" };

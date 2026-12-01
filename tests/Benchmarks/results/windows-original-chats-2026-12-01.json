@@ -1,0 +1,127 @@
+{
+  "date": "2026-12-01",
+  "platform": "Windows x64",
+  "scope": "Installed-build original-chat cold qualification; each result was checked by the originating chat.",
+  "deadlineMs": 120000,
+  "installedCoreSha256": "404f17a0cc1902d7871dc6a10cfa79f55e52b47397922ff47dbdd1ca8d0ea2fa",
+  "runs": [
+    {
+      "runId": "fwd-bf-cd75b019be38",
+      "direction": "codex-to-agy",
+      "temperature": "cold",
+      "artifact": {
+        "filename": "bf-cd75b019be38.txt",
+        "encoding": "UTF-8, LF",
+        "bytes": 16,
+        "sha256": "9af35b81a155683d247511615cb0e22c6a52ee72770988f767dc6d759f2b8eea"
+      },
+      "roleEvents": {
+        "ready": 23,
+        "targetClaim": 25,
+        "targetFinish": 27,
+        "sourceClaim": 28,
+        "sourceFinish": 29
+      },
+      "originalTargetAndSourceFinished": true,
+      "trace": {
+        "ready": {
+          "monotonicNs": "1032103631400",
+          "unixNs": "1796092559196631600"
+        },
+        "target_mark": {
+          "monotonicNs": "1193411641000",
+          "unixNs": "1796092720504619800"
+        },
+        "artifact_ready": {
+          "monotonicNs": "1334035147100",
+          "unixNs": "1796092861128120400"
+        },
+        "source_received": {
+          "monotonicNs": "1419366508700",
+          "unixNs": "1796092946459492100"
+        }
+      },
+      "roundTripMs": 387262.8773,
+      "clockNote": "Source receipt was recorded after the deadline."
+    },
+    {
+      "runId": "rev-bf-5c614ea8bc7c",
+      "direction": "agy-to-codex",
+      "temperature": "cold",
+      "artifact": {
+        "filename": "bf-5c614ea8bc7c.txt",
+        "encoding": "UTF-8, LF",
+        "bytes": 16,
+        "sha256": "09c59162fd4563d5d4b3e8c8ac1849b7cec75a81896cf6638a8bde314ad98190"
+      },
+      "roleEvents": {
+        "ready": 14,
+        "targetClaim": 15,
+        "targetFinish": 17,
+        "sourceClaim": 18,
+        "sourceFinish": 19
+      },
+      "originalTargetAndSourceFinished": true,
+      "trace": {
+        "ready": {
+          "monotonicNs": "1545559579800",
+          "unixNs": "1796093072652565100"
+        },
+        "target_mark": {
+          "monotonicNs": "1609283066700",
+          "unixNs": "1796093136376097400"
+        },
+        "artifact_ready": null,
+        "source_received": null
+      },
+      "roundTripMs": null,
+      "clockNote": "Optional timer could not resolve the final Windows path. An elevation request was declined. Missing stages were left unmeasured."
+    }
+  ],
+  "boundProject": {
+    "newChats": {
+      "codex": 1,
+      "antigravity": 1
+    },
+    "capabilityReceipts": {
+      "codex": {
+        "registeredVersionedServers": 2,
+        "exposedVersionedServers": 0,
+        "installedBridgeCapabilityConfirmed": true,
+        "ownerTaskCompletion": 4
+      },
+      "antigravity": {
+        "exposedVersionedServers": 0,
+        "totalExposedMcpServers": 3,
+        "installedBridgeCapabilityConfirmed": true,
+        "ownerTaskCompletion": 6,
+        "freshTurnCompletion": 11,
+        "deduplicatedProjectConfigCompletion": 17
+      }
+    },
+    "candidateNativeWake": {
+      "attempts": 1,
+      "host": "sent",
+      "targetWorkStartReceived": false
+    },
+    "versionedDesktopTrialsQualified": false,
+    "registeredFolderUriForm": "file://<drive>:/...",
+    "antigravityReportedDriveAsUnc": true,
+    "correctedRecorderReadback": {
+      "bridge": "installed",
+      "direction": "agy-to-codex",
+      "filename": "read-201031408-ba607cec.txt",
+      "bytes": 24,
+      "sha256": "9c8345554bd2f845957c495261acbfa5b5f1fd335caa55133225dad3aa307ff6",
+      "codexCheck": "perf_trace.existing_path + read_bytes + sha256 in the regular project sandbox",
+      "codexExitCode": 0,
+      "codexTaskCompletion": 7,
+      "antigravityResultReturned": 14
+    }
+  },
+  "desktopFormalAttempts": {
+    "bifrostBaseline": 0,
+    "bifrostCandidate": 0,
+    "nexusRelay": 0
+  }
+}

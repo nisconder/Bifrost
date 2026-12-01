@@ -1,0 +1,75 @@
+{
+  "recordedAtUtc": "2026-11-30T08:05:00Z",
+  "hostMachine": {
+    "os": "Windows 10/11 x64",
+    "antigravityDesktop": {
+      "executable": "Antigravity.exe",
+      "productVersion": "2.36.0.0",
+      "agyCliOnPathAtInitialProbe": false
+    },
+    "codexDesktop": {
+      "package": "OpenAI.Codex",
+      "version": "26.1120.6357.0",
+      "primaryRuntimePackage": "OpenAI.CodexPrimaryRuntime.v26-1123-915-0",
+      "primaryRuntimeVersion": "26.1123.915.0",
+      "codexCliOnPath": false
+    },
+    "runtimes": {
+      "node": "v24.22.1",
+      "python": "3.14.7"
+    },
+    "observedPorts": {
+      "9223": false,
+      "9227": false,
+      "16181": false
+    }
+  },
+  "peers": {
+    "NexusRelay": {
+      "repository": "https://github.com/pironjulien/NexusRelay",
+      "license": "MIT",
+      "pinnedTag": "v1.18.0",
+      "pinnedCommit": "2ca2a8d3a5b18aeaa728089673068957f4e76692",
+      "publishedAtUtc": "2026-11-28T04:41:22Z",
+      "releaseAsset": {
+        "name": "NexusRelay-win-x64.zip",
+        "url": "https://github.com/pironjulien/NexusRelay/releases/download/v1.18.0/NexusRelay-win-x64.zip",
+        "sizeBytes": 5539303,
+        "sha256": "99864e87465c84966e9dee5b3a17dc8d8c34fb815d55d5143471f6e1a13743bf",
+        "executableSha256": "cbf6ae3d91921860be833cdc5a6a3802b1a36f0f8027d71bbb1e2667079b58c2",
+        "checksumManifestUrl": "https://github.com/pironjulien/NexusRelay/releases/download/v1.18.0/SHA256SUMS.txt",
+        "provenanceUrl": "https://github.com/pironjulien/NexusRelay/releases/download/v1.18.0/NexusRelay-1.18.0.intoto.jsonl"
+      },
+      "benchmarkRole": "windows-desktop-roundtrip-competitor",
+      "desktopSmokeStatus": "not_tested_blocked",
+      "protocolTimedVerified": {"sharedHttp": 200, "twoStdio": 200},
+      "blockers": [
+        "127.0.0.1:9223 closed; NexusRelay native/AppLifecycle.cs:185 wakes Codex by relaunching ChatGPT.exe/OpenAI.Codex with --remote-debugging-port=9223 and native/AppAutomation.cs:154-163 injects CDP mouse/text/Enter input, conflicting with the benchmark rule not to alter personal app debug settings or simulate UI input",
+        "The isolated test used the upstream protocol fixture with host wake disabled"
+      ]
+    },
+    "agent-intercom": {
+      "repository": "https://github.com/iambashar/agent-intercom",
+      "license": "MIT",
+      "pinnedVersion": "0.2.6",
+      "pinnedCommit": "80979b28d6c76643212c5101653000b23c2c18fa",
+      "commitDateUtc": "2026-11-23T14:23:25Z",
+      "benchmarkRole": "stdio-mailbox-peer-and-separate-cli-push-reference",
+      "verifiedSourceSha256": {
+        "package.json": "726982b407c46dd08d23b210469183e800b5c61362dbd8acfcf39bfd9fceb44a",
+        "server.js": "38cb71ffa1f5e79bd886d16ec2d4695472658da38fbaa5a8ab096f61ca3e7a01",
+        "pushd.js": "b5495ad194908d904b81d486996770a92de9fd4f7ad2068cff9f64743e80bf05",
+        "codex-ws.js": "d6af6ac194c5fb5fcdc814790725b38c57de044d52db99e933a29ca10789de6a",
+        "cli.js": "3540feaf1a47804d763c678e9abb5a1ffd5bceec529f2d196351e963617eb906",
+        "agy-register.sh": "7dc2ffde442aeff9e79771feeebdd649413da8ad5d39e8057055518079d2c80c"
+      },
+      "cliLivePushStatus": "not_applicable_win32",
+      "mcpStdioMailboxStatus": "10 initial smoke round trips and 400 verified timed protocol round trips",
+      "blockers": [
+        "codex-ws.js:80 calls path.join('/tmp', `codex-daemon-${process.getuid()}`); on Windows Node.js v24.22.1 this throws 'TypeError: process.getuid is not a function' and relies on POSIX Unix sockets",
+        "pushd.js:21/133 and agy-register.sh rely on a POSIX hook and process utilities. cli.js:141 has no win32 service manager",
+        "Upstream tests on win32: test/roundtrip.test.js 5/5 PASS; test/codex-ws.test.js and test/pushd.test.js FAIL with ENOENT mkdtemp '/tmp/am-*'"
+      ]
+    }
+  }
+}

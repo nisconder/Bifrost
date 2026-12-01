@@ -23,8 +23,12 @@ internal static class HostCheck
         await using var lead=await Host("codex");
         await using var author=await Host("claude-code");
         await using var reviewer=await Host("gemini-cli");
+        string missing="HB-"+Guid.NewGuid().ToString("N");
+        await Call(lead,"project_join",new {project=missing,agent="maker"},true,ct);
+        Check(!Directory.Exists(Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(missing))),"a foreign dispatch created a shadow project");
         var caps=(await Call(author,"bridge_capabilities",new {},ct:ct)).Deserialize<HarnessHost>(Json)!;
         Check(caps is {Id:"claude-code",ProjectTools:true,NativeChatWake:false,PlanCoordinator:false},"unavailable native abilities advertised");
+        Check(caps.DataRoot==root,"the MCP process reported a different task directory");
         var tools=(await author.ListToolsAsync(cancellationToken:ct)).Select(t=>t.Name).ToHashSet();
         Check(tools.Contains("work_listen") && !tools.Contains("plan_execute") && !tools.Contains("connect"),"generic host tool surface is incorrect");
         ChatTarget[] targets=[new("maker",Host:"claude-code"),new("reviewer",Host:"gemini-cli")];
@@ -44,6 +48,8 @@ internal static class HostCheck
         var a=(await listenA).Deserialize<WorkOffer>(Json)!;
         var b=(await listenB).Deserialize<WorkOffer>(Json)!;
         string ak=a.Participant!.Member,bk=b.Participant!.Member,lk=run.GetProperty("member").GetString()!;
+        var canonicalJoin=await Call(author,"project_join",new {project="HB-"+id.ToUpperInvariant(),agent="maker"},ct:ct);
+        Check(canonicalJoin.GetProperty("member").GetString()==ak,"hex case created a second managed board");
         Check(a.DraftId==id && b.DraftId==id && a.Participant.Agent=="maker" && b.Participant.Agent=="reviewer","ID-free workspace matching failed");
         await Call(lead,"project_join",new {project="HB-"+id,agent="maker"},true,ct);
         await Call(author,"work_next",new {member=ak,waitSeconds=0},ct:ct);

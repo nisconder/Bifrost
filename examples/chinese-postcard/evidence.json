@@ -1,0 +1,143 @@
+{
+  "case": "chinese-postcard",
+  "platform": "Windows x64",
+  "direction": "codex-to-antigravity",
+  "caseCoreSha256": "5039ebb01706a3c0e31cf194a385cd225219a9ea5b46f06f3e930b9548cfb9ff",
+  "runs": [
+    {
+      "case": "original",
+      "checkedUtc": "2026-12-01T15:59:21.079509+00:00",
+      "workerChatAlias": "agy-e5e5817ecd10",
+      "deliveryMode": "native_chat",
+      "deliveryAttempts": 3,
+      "state": "complete",
+      "nativeCallSteps": {
+        "work_start": 24,
+        "work_next": 26,
+        "work_finish": 38
+      },
+      "allSubmittedByOwners": true,
+      "tasks": [
+        {
+          "taskId": "postcard",
+          "owner": "antigravity",
+          "submittedBy": "antigravity",
+          "submittedFrom": "antigravity",
+          "completionEvent": 5,
+          "timing": {
+            "ready": {
+              "event": 2,
+              "time": "2026-12-01T14:07:19.353+00:00"
+            },
+            "claimed": {
+              "event": 4,
+              "time": "2026-12-01T15:57:52.009+00:00"
+            },
+            "completed": {
+              "event": 5,
+              "time": "2026-12-01T15:58:40.211+00:00"
+            }
+          }
+        },
+        {
+          "taskId": "verify",
+          "owner": "codex",
+          "submittedBy": "codex",
+          "submittedFrom": "codex",
+          "completionEvent": 7,
+          "timing": {
+            "ready": {
+              "event": 5,
+              "time": "2026-12-01T15:58:40.211+00:00"
+            },
+            "claimed": {
+              "event": 6,
+              "time": "2026-12-01T15:59:21.038+00:00"
+            },
+            "completed": {
+              "event": 7,
+              "time": "2026-12-01T15:59:21.054+00:00"
+            }
+          }
+        }
+      ],
+      "input": {
+        "path": "request.txt",
+        "bytes": 51,
+        "sha256": "528701db0c0e5472401992b28a4696d28e027b0e1de9f656c8e2918aa0195617"
+      },
+      "artifact": {
+        "path": "receipt.txt",
+        "bytes": 51,
+        "sha256": "91d820359d4155ccca2af4e4f0ea15d3410cd1289a8c59aab4fab3814a40d7ed"
+      },
+      "initialFailure": {
+        "requestUtc": "2026-12-01T14:07:25Z",
+        "nativeRequestStep": 8,
+        "refusalUtc": "2026-12-01T14:07:29Z",
+        "nativeRefusalStep": 9,
+        "state": "blocked_before_claim"
+      }
+    },
+    {
+      "case": "reuse",
+      "checkedUtc": "2026-12-01T16:01:52.431141+00:00",
+      "workerChatAlias": "agy-e5e5817ecd10",
+      "deliveryMode": "native_chat",
+      "deliveryAttempts": 1,
+      "state": "complete",
+      "nativeCallSteps": {
+        "work_start": 50,
+        "work_finish": 55
+      },
+      "allSubmittedByOwners": true,
+      "tasks": [
+        {
+          "taskId": "echo",
+          "owner": "antigravity",
+          "submittedBy": "antigravity",
+          "submittedFrom": "antigravity",
+          "completionEvent": 5,
+          "timing": {
+            "ready": {
+              "event": 2,
+              "time": "2026-12-01T16:01:19.884+00:00"
+            },
+            "claimed": {
+              "event": 4,
+              "time": "2026-12-01T16:01:42.758+00:00"
+            },
+            "completed": {
+              "event": 5,
+              "time": "2026-12-01T16:01:51.716+00:00"
+            }
+          }
+        },
+        {
+          "taskId": "check",
+          "owner": "codex",
+          "submittedBy": "codex",
+          "submittedFrom": "codex",
+          "completionEvent": 7,
+          "timing": {
+            "ready": {
+              "event": 5,
+              "time": "2026-12-01T16:01:51.716+00:00"
+            },
+            "claimed": {
+              "event": 6,
+              "time": "2026-12-01T16:01:52.381+00:00"
+            },
+            "completed": {
+              "event": 7,
+              "time": "2026-12-01T16:01:52.394+00:00"
+            }
+          }
+        }
+      ],
+      "route": "workspace_binding",
+      "expectedReply": "ACK BIFROST-REUSE-3de8ebcff408",
+      "actualReply": "ACK BIFROST-REUSE-3de8ebcff408"
+    }
+  ]
+}

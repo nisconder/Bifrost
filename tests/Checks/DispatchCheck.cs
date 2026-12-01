@@ -24,10 +24,11 @@ internal static class DispatchCheck
         var start=new ProcessStartInfo(exe) { UseShellExecute=false,CreateNoWindow=true };
         start.Environment["PATH"]=shimDir;
         start.Environment["BRIDGE_TEST_LOG"]=log;
+        start.Environment["HARNESSBRIDGE_MCP_SERVER"]="bifrost_perf_candidate";
         foreach (var arg in new[]{"--antigravity-sidecar","--data",root}) start.ArgumentList.Add(arg);
         using var sidecar=Process.Start(start)!;
-        Task<McpClient> Host(string role) => McpClient.CreateAsync(new StdioClientTransport(new()
-            {Name=role,Command=exe,Arguments=["--side",role,"--data",root]}),cancellationToken:ct);
+        Task<McpClient> Host(string role,string? data=null) => McpClient.CreateAsync(new StdioClientTransport(new()
+            {Name=role,Command=exe,Arguments=["--side",role,"--data",data??root]}),cancellationToken:ct);
         try
         {
             await using var lead=await Host("codex");
@@ -53,8 +54,15 @@ internal static class DispatchCheck
             await Until(()=>Task.FromResult(File.Exists(log)&&File.ReadAllLines(log).Length>0),ct);
             string[] parts=File.ReadAllLines(log).Single().Split(' ');
             Assert(parts[0]=="send-message"&&parts[1]==chat&&parts[2]=="Harness"&&parts[4]=="dispatch"&&!string.Join(" ",parts).Contains(marker),"wrong target or proposal contents leaked into bootstrap");
+            Assert(parts.Contains("bifrost_perf_candidate.work_start") && parts.Contains("bifrost_perf_candidate.project_join"),"named sidecar selected a different MCP server");
             string ticket=parts[5].TrimEnd('.');
             await Call(lead,"work_start",new {ticket},true,ct);
+            string otherData=Path.Combine(root,"another-board");
+            await using (var other=await Host("antigravity",otherData))
+            {
+                var rejected=await Call(other,"work_start",new {ticket},true,ct);
+                Assert(rejected.GetString()!.Contains(otherData),"a ticket sent to another board did not identify the active data directory");
+            }
             var joined=await Call(worker,"work_start",new {ticket},ct:ct);
             string workerKey=Value(joined,"member");
             Assert(Value(await Call(worker,"work_start",new {ticket},ct:ct),"member")==workerKey,"ticket replay changed membership");
@@ -114,6 +122,8 @@ internal static class DispatchCheck
         }
         Recovery(root);
         FastDependencyWake(Path.Combine(root,"dependency-wake"));
+        FastDependencyWake(Path.Combine(root,"confirmed-idle"),confirmedIdle:true);
+        await ConcurrentChatsAsync(Path.Combine(root,"concurrent-chats"));
         OriginalOwners(Path.Combine(root,"original-owners"));
         await CompatibilityAsync(Path.Combine(root,"legacy"),exe,ct);
         await WorkspaceRoutingCheck.Run(root,exe,ct);
@@ -196,7 +206,7 @@ internal static class DispatchCheck
         Console.WriteLine("PASS original work receipts follow the approved IDs, producer host and actual finish events; a completed Codex substitute cannot satisfy them.");
     }
 
-    private static void FastDependencyWake(string root)
+    private static void FastDependencyWake(string root,bool confirmedIdle=false)
     {
         var catalog=new DispatchCatalog(root);
         var draft=catalog.SaveDraft("交接检查","lead","依据接口并行","隔离测试",
@@ -214,10 +224,68 @@ internal static class DispatchCheck
         board.Finish("lead","api","已交付");
         catalog.Reconcile();
         Assert(catalog.Status(draft.DraftId).Continuations is [{State:"waiting",TaskId:"app"}],"ready dependency was not observed");
+        if (confirmedIdle)
+        {
+            catalog.ObserveWorkerIdle(Guid.NewGuid().ToString("D"),true);
+            catalog.Reconcile();
+            Assert(catalog.Claim() is null,"idle receipt crossed into another chat");
+            catalog.ObserveWorkerIdle(job.Chat,true);
+            catalog.Reconcile();
+            var wake=catalog.Claim();
+            Assert(wake is {Continuation:true} && wake.Ticket==job.Ticket && wake.Chat==job.Chat,"confirmed idle owner did not receive its dependency immediately");
+            catalog.MarkSend(wake!,"sent",null);
+        }
         board.Next("builder",null);
         catalog.Reconcile();
         Assert(catalog.Claim() is null && catalog.Resume(draft.DraftId,"builder").Continuations is [{State:"received"}],
             "an active MCP waiter received a duplicate native wake");
+    }
+
+    private static async Task ConcurrentChatsAsync(string root)
+    {
+        var catalog=new DispatchCatalog(root);
+        string chatA=Guid.NewGuid().ToString("D"), chatB=Guid.NewGuid().ToString("D");
+        PlanProposal Publish(string name,string chat)
+        {
+            var d=catalog.SaveDraft(name,"lead","并发传递","测试",[new("task","builder","回传标记","收到同一标记")],
+                [new("builder",chat)],null,null);
+            var approved=catalog.Approve(d.DraftId,1);
+            catalog.PublishApproved(approved);
+            catalog.PublishApproved(approved);
+            return d;
+        }
+        var first=Publish("first",chatA);
+        var next=Publish("second",chatA);
+        var independent=Publish("independent",chatB);
+        var order=new System.Collections.Concurrent.ConcurrentQueue<(string,string)>();
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var otherDone=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nextDone=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var pump=DispatchPump.RunAsync(root,"codex",async (db,job,ct)=>
+        {
+            order.Enqueue((job.DraftId,job.Chat));
+            if (job.DraftId==first.DraftId) await release.Task.WaitAsync(ct);
+            db.MarkSend(job,"sent",null);
+            db.Started(job);
+            var draft=db.ReadDraft(job.DraftId);
+            var board=new ProjectStore(Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(draft.RunProject)));
+            board.Join("builder","antigravity",new(12445,"test","local"));
+            board.Next("builder",null);
+            board.Finish("builder","task",job.Ticket);
+            if (job.DraftId==independent.DraftId) otherDone.TrySetResult();
+            if (job.DraftId==next.DraftId) nextDone.TrySetResult();
+        },stop.Token);
+        try
+        {
+            await otherDone.Task.WaitAsync(stop.Token);
+            Assert(order.SequenceEqual([(first.DraftId,chatA),(independent.DraftId,chatB)]),"independent chat stalled or a busy chat received a second delivery");
+            release.SetResult();
+            await nextDone.Task.WaitAsync(stop.Token);
+        }
+        finally { stop.Cancel(); release.TrySetResult(); await pump; }
+        Assert(order.SequenceEqual([(first.DraftId,chatA),(independent.DraftId,chatB),(next.DraftId,chatA)]),"lost, misrouted or duplicate ticket");
+        Console.WriteLine("PASS independent chat delivered while first is blocked; same-chat FIFO, duplicate publication and exact destinations verified.");
     }
 
     private static void Recovery(string root)

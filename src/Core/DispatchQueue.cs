@@ -45,7 +45,7 @@ internal sealed partial class DispatchCatalog
     internal void MarkSend(WakeJob job,string state,string? detail)
     {
         if (state is not ("queued" or "sent" or "uncertain" or "settings_blocked")) throw new ArgumentException("无效的投递状态。");
-        InTransaction(tx =>
+        int changed=InTransaction(tx =>
         {
             if (job.Continuation && Execute(tx,"""
                 UPDATE continuations SET state=$p1,detail=$p2,due=$p3 WHERE ticket=$p0 AND signal=$p4 AND state='sending'
@@ -62,13 +62,14 @@ internal sealed partial class DispatchCatalog
                 UPDATE wakes SET state=$p1,detail=$p2,touched=$p3 WHERE ticket=$p0 AND state='sending'
                 """,job.Ticket,delivery,detail,Now+(state=="queued"?5000:0));
         });
+        if (changed>0) DispatchSignal.Notify(root,DispatchChannel.Progress);
     }
 
     internal (PlanProposal Plan,WakeJob Job) ReadTicket(string ticket) => InTransaction(tx =>
     {
         var job = Select(tx,"SELECT ticket,draft,agent,chat FROM wakes WHERE ticket=$p0 AND attempts>0",
             r => new WakeJob(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),Id(ticket)).SingleOrDefault()
-            ?? throw new ArgumentException("启动票据尚未投递或不存在。");
+            ?? throw new ArgumentException($"在任务库 {Path.GetFullPath(root)} 中未找到已投递的启动票据。请核对派工服务和本工程 MCP 适配器的任务库目录。");
         return (ReadDraft(tx,job.DraftId),job);
     },true);
 
@@ -77,25 +78,33 @@ internal sealed partial class DispatchCatalog
     internal bool ReserveOwnerNotice(WakeJob job) => InTransaction(tx=>
         Execute(tx,"INSERT OR IGNORE INTO codex_queue_notices(ticket,signal) VALUES($p0,$p1)",job.Ticket,job.Signal??0)==1);
 
-    internal void Started(WakeJob job) => InTransaction(tx =>
+    internal void Started(WakeJob job)
     {
-        // An authenticated work_start proves the owner is present. Only work_next/actual consumption
-        // can provide the separate receipt for the event the wake was about.
-        Execute(tx,"DELETE FROM codex_queue_notices WHERE ticket=$p0",job.Ticket);
-        Execute(tx,"UPDATE continuations SET state='opened',detail=NULL WHERE ticket=$p0 AND state IN ('sending','sent','uncertain')",job.Ticket);
-        return Execute(tx,"""
-            UPDATE wakes SET state='started',detail=NULL,touched=$p1
-            WHERE ticket=$p0 AND attempts>0 AND state IN ('queued','sending','sent','uncertain')
-              AND NOT EXISTS(SELECT 1 FROM continuations WHERE ticket=$p0 AND state IN ('queued','sending'))
-            """,job.Ticket,Now);
-    });
+        int changed=InTransaction(tx =>
+        {
+            // Only consumption via work_next acknowledges the event that prompted a wake.
+            Execute(tx,"DELETE FROM codex_queue_notices WHERE ticket=$p0",job.Ticket);
+            Execute(tx,"DELETE FROM idle_chats WHERE chat=$p0",job.Chat);
+            int opened=Execute(tx,"UPDATE continuations SET state='opened',detail=NULL WHERE ticket=$p0 AND state IN ('sending','sent','uncertain')",job.Ticket);
+            return opened+Execute(tx,"""
+                UPDATE wakes SET state='started',detail=NULL,touched=$p1
+                WHERE ticket=$p0 AND attempts>0 AND state IN ('queued','sending','sent','uncertain')
+                  AND NOT EXISTS(SELECT 1 FROM continuations WHERE ticket=$p0 AND state IN ('queued','sending'))
+                """,job.Ticket,Now);
+        });
+        if (changed>0) DispatchSignal.Notify(root,DispatchChannel.Progress);
+    }
 
-    internal void RecordTurnError(WakeJob job,string detail) => InTransaction(tx=>
+    internal void RecordTurnError(WakeJob job,string detail)
     {
-        if (Execute(tx,"UPDATE wakes SET detail=$p1,state=CASE WHEN state='sent' THEN 'uncertain' ELSE state END WHERE ticket=$p0 AND state IN ('sent','started')",job.Ticket,detail)==0) return false;
-        Execute(tx,"INSERT INTO turn_interruptions(ticket,detail,at) VALUES($p0,$p1,$p2) ON CONFLICT(ticket) DO UPDATE SET detail=excluded.detail,at=excluded.at",job.Ticket,detail,Now);
-        return true;
-    });
+        bool changed=InTransaction(tx=>
+        {
+            if (Execute(tx,"UPDATE wakes SET detail=$p1,state=CASE WHEN state='sent' THEN 'uncertain' ELSE state END WHERE ticket=$p0 AND state IN ('sent','started') AND detail IS NOT $p1",job.Ticket,detail)==0) return false;
+            Execute(tx,"INSERT INTO turn_interruptions(ticket,detail,at) VALUES($p0,$p1,$p2) ON CONFLICT(ticket) DO UPDATE SET detail=excluded.detail,at=excluded.at",job.Ticket,detail,Now);
+            return true;
+        });
+        if (changed) DispatchSignal.Notify(root,DispatchChannel.Progress);
+    }
 
     internal void Retry(string id,string agent) => InTransaction(tx =>
     {
@@ -104,10 +113,11 @@ internal sealed partial class DispatchCatalog
             throw new InvalidOperationException("正在等 Antigravity 确认新对话的编号；重复创建可能产生两个工作对话。");
         if (draft.State!="running" || Execute(tx,"""
             UPDATE wakes SET state='queued',touched=$p2,detail=NULL WHERE draft=$p0 AND agent=$p1
-              AND (state IN ('uncertain','settings_blocked') OR (state='sent' AND touched<$p3) OR (state='started' AND EXISTS
+              AND (state IN ('uncertain','settings_blocked') OR (state='sent' AND (touched<$p3 OR EXISTS
+                    (SELECT 1 FROM start_denials s WHERE s.ticket=wakes.ticket AND s.attempt=wakes.attempts))) OR (state='started' AND EXISTS
                   (SELECT 1 FROM turn_interruptions i WHERE i.ticket=wakes.ticket AND i.detail=wakes.detail)))
             """,draft.DraftId,agent,Now,Now-60_000) != 1)
-            throw new InvalidOperationException("仅可重发状态不明或超过一分钟仍未确认的启动票据。");
+            throw new InvalidOperationException("仅可重试有明确阻塞、投递状态不明或超过一分钟仍未确认的启动票据。");
         Execute(tx,"UPDATE continuations SET state='queued' WHERE state='settings_blocked' AND ticket IN (SELECT ticket FROM wakes WHERE draft=$p0 AND agent=$p1)",draft.DraftId,agent);
         Execute(tx,"DELETE FROM codex_queue_notices WHERE ticket IN (SELECT ticket FROM wakes WHERE draft=$p0 AND agent=$p1)",draft.DraftId,agent);
         return true;

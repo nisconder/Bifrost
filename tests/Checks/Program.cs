@@ -34,6 +34,14 @@ internal static class Program
             if (args.Length < 2) throw new ArgumentException("Checks reliability DATA | mcp/project/dispatch DATA MCP_EXE | launcher/ui DATA DESKTOP_EXE");
             string root = Path.Combine(Path.GetFullPath(args[1]), Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
+            if (args is ["queue-perf", _, var binary, var origin, var count])
+                return QueuePerformanceCheck.RunAsync(root, Path.GetFullPath(binary), origin, int.Parse(count)).GetAwaiter().GetResult();
+            if (args is ["idle-perf", _, var sidecar, var seconds])
+                return IdlePerformanceCheck.RunAsync(root,Path.GetFullPath(sidecar),int.Parse(seconds)).GetAwaiter().GetResult();
+            if (args is ["progress-page", _, var pageMcp, .. var rest])
+                return ProgressPageCheck.RunAsync(root, Path.GetFullPath(pageMcp),
+                    rest.Length >= 1 ? int.Parse(rest[0]) : 5,
+                    rest.Length >= 2 ? Path.GetFullPath(rest[1]) : null).GetAwaiter().GetResult();
             int port = FindPorts();
             return args[0] switch
             {

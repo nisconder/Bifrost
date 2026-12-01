@@ -55,10 +55,25 @@ internal sealed partial class DispatchCatalog
             """,destination,chat);
     }
 
+    private static bool CoversWorkspace(string mounted,string folder)
+    {
+        string relative=Path.GetRelativePath(mounted,folder);
+        return !Path.IsPathRooted(relative) && relative!=".." && !relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal);
+    }
+
+    private static bool CanUseWorkspaceChat(SqliteTransaction tx,string folder,string chat,List<WorkspaceChat> candidates,bool liveList)
+    {
+        if (IsDedicated(chat) || candidates.Any(c=>c.ConversationId==chat)) return true;
+        if (liveList) return false;
+        // Antigravity hooks report one chat at a time. An unseen chat may still be valid. A report that
+        // removed this chat from the workspace index is positive evidence that its old binding is stale.
+        var mounts=ReportedFolders(tx,chat);
+        return mounts is null || mounts.Any(mounted=>CoversWorkspace(mounted,folder));
+    }
+
     private static TargetChoice Available(SqliteTransaction tx,string folder,TargetChoice choice,List<WorkspaceChat>? live=null)
     {
-        bool Stale(string key) => live is not null && KnownDestination(tx,key) is { } chat && !IsDedicated(chat) &&
-            !live.Any(c=>c.ConversationId==chat);
+        bool Stale(string key) => !CanUseWorkspaceChat(tx,folder,KnownDestination(tx,key),choice.Candidates,live is not null);
         var busy=Occupied(tx,Destination(choice.Target,folder));
         if (busy is null && !Stale(Destination(choice.Target,folder))) return choice;
         for (int slot=1;;slot++)
@@ -82,8 +97,7 @@ internal sealed partial class DispatchCatalog
         var candidates=live ?? Select(tx,"SELECT chat,seen FROM observed_chats WHERE workspace=$p0 ORDER BY seen DESC,chat",
             r=>new WorkspaceChat(r.GetString(0),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(1))),key);
         string? pinned=(string?)Scalar(tx,"SELECT destination FROM workspace_bindings WHERE workspace=$p0 AND agent=$p1",key,agent);
-        if (pinned is not null && (live is null || IsDedicated(KnownDestination(tx,pinned)) ||
-            candidates.Any(c=>c.ConversationId==KnownDestination(tx,pinned))))
+        if (pinned is not null && CanUseWorkspaceChat(tx,folder,KnownDestination(tx,pinned),candidates,live is not null))
         {
             string chat=KnownDestination(tx,pinned);
             string? route=IsDedicated(pinned)?pinned:(string?)Scalar(tx,"SELECT destination FROM dedicated_chats WHERE chat=$p0",chat);
@@ -128,20 +142,36 @@ internal sealed partial class DispatchCatalog
                 string ticket=initialPrompt.Substring(prefix.Length,32);
                 var job=Select(tx,"SELECT ticket,draft,agent,chat FROM wakes WHERE ticket=$p0 AND attempts>0",
                     r=>new WakeJob(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),ticket).SingleOrDefault();
-                if (job is not null && IsDedicated(job.Chat) &&
-                    (initialPrompt==AntigravitySidecar.Prompt(job) || initialPrompt==AntigravitySidecar.Prompt(job,legacy:true)))
+                if (job is not null && IsDedicated(job.Chat) && AntigravitySidecar.MatchesPrompt(job,initialPrompt))
                     LearnCreated(tx,job,chat);
             }
             return true;
         });
     }
 
-    internal string[]? ReportedFolders(string chat) => InTransaction(tx=>
+    internal string[]? ReportedFolders(string chat) => InTransaction(tx=>ReportedFolders(tx,chat),true);
+
+    private static string[]? ReportedFolders(SqliteTransaction tx,string chat) =>
         Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='chat_workspace_reports'") is not null &&
         Scalar(tx,"SELECT paths FROM chat_workspace_reports WHERE chat=$p0",chat) is string json
-            ? System.Text.Json.JsonSerializer.Deserialize<string[]>(json) : null,true);
+            ? System.Text.Json.JsonSerializer.Deserialize<string[]>(json) : null;
 
     internal void LearnCreated(WakeJob job,string chat) => InTransaction(tx=>LearnCreated(tx,job,Conversation(chat)));
+
+    internal List<WakeJob> UnboundCreations(string? draft=null) => InTransaction(tx=>Select(tx,"""
+        SELECT ticket,draft,agent,chat FROM wakes
+        WHERE attempts>0 AND chat GLOB 'new:*' AND state!='abandoned' AND ($p0 IS NULL OR draft=$p0)
+        """,r=>new WakeJob(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),draft),true);
+
+    internal bool BindCreationReceipt(WakeJob job,string chat) => InTransaction(tx=>
+    {
+        // A workspace hook, stdout or a second sidecar can bind this route while the host files are being read.
+        if (!IsDedicated(job.Chat) || Scalar(tx,"""
+            SELECT 1 FROM wakes WHERE ticket=$p0 AND draft=$p1 AND agent=$p2 AND chat=$p3 AND attempts>0 AND state!='abandoned'
+            """,job.Ticket,job.DraftId,job.Agent,job.Chat) is null ||
+            Scalar(tx,"SELECT 1 FROM dedicated_chats WHERE destination=$p0 OR chat=$p1",job.Chat,chat) is not null) return false;
+        return LearnCreated(tx,job,Conversation(chat));
+    });
 
     private static bool LearnCreated(SqliteTransaction tx,WakeJob job,string chat)
     {
@@ -149,6 +179,10 @@ internal sealed partial class DispatchCatalog
         if (previous==chat) return true;
         if (!IsDedicated(previous)) throw new InvalidOperationException("目标对话与已登记的创建回执不一致。");
         Execute(tx,"INSERT INTO dedicated_chats(destination,chat) VALUES($p0,$p1)",job.Chat,chat);
+        Execute(tx,"""
+            INSERT INTO progress_events(draft,agent,state,detail,at)
+            SELECT draft,agent,state,'宿主已返回专用聊天编号。',$p1 FROM wakes WHERE chat=$p0
+            """,job.Chat,Now);
         Execute(tx,"UPDATE wakes SET chat=$p1 WHERE chat=$p0",job.Chat,chat);
         return true;
     }

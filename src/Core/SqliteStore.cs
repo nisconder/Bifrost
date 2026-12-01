@@ -21,7 +21,9 @@ internal abstract class SqliteStore
         var db = new SqliteConnection(connectionString);
         db.Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = readOnly?"PRAGMA query_only=ON":"PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL";
+        // Let SQLite acquire a briefly held WAL writer lock before the provider enters its longer retry interval.
+        cmd.CommandText = "PRAGMA busy_timeout=150; " +
+            (readOnly?"PRAGMA query_only=ON":"PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL");
         cmd.ExecuteNonQuery();
         return db;
     }

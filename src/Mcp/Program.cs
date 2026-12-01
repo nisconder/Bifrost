@@ -7,6 +7,28 @@ using Microsoft.Extensions.Logging;
 if (args is ["--plan-preview"]) return await PlanFile.PreviewAsync();
 if (args.Length>0 && args[0]=="--plan-file") return await PlanFile.RunAsync(args);
 if (args.Length>0 && args[0]=="--plan-query") return PlanFile.Query(args);
+if (args is ["--recover-start-denial",var deniedDraft,"--data",var deniedData])
+{
+    try
+    {
+        var result=AntigravitySidecar.RecoverStartDenials(Path.GetFullPath(deniedData),deniedDraft,
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        Console.WriteLine($"新增 {result.Added} 条宿主权限拒绝回执。当前有 {result.Waiting} 张派工票的最近一次接单请求已被拒绝。");
+        return 0;
+    }
+    catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+}
+if (args is ["--recover-created-chat",var creationDraft,var receiptSidecar,"--data",var creationData])
+{
+    try
+    {
+        var result=AntigravitySidecar.RecoverCreatedChat(Path.GetFullPath(creationData),creationDraft,receiptSidecar,
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        Console.WriteLine($"已回填 {result.Bound} 个聊天编号，仍有 {result.Remaining} 个待确认。");
+        return result.Remaining==0?0:1;
+    }
+    catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+}
 if (args is ["--allow-run-workspace",var writeRun,var writeFolder])
 {
     var origin=new LaunchOptions("antigravity","default",null,null);

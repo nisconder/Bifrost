@@ -8,8 +8,9 @@ namespace HarnessBridge.Mcp;
 public sealed class ProjectTools
 {
     [McpServerTool(Name="bridge_capabilities",ReadOnly=true,Destructive=false,Idempotent=true,OpenWorld=false),
-     Description("查看本适配器的宿主身份、项目通信、计划协调、原生聊天唤醒与固定双端邮箱能力。")]
-    public static HarnessHost Capabilities(LaunchOptions options) => HarnessHost.Describe(options.Side);
+     Description("查看宿主身份、任务库目录、已加载的 Core 构建编号及宿主支持的协作能力。")]
+    public static HarnessHost Capabilities(LaunchOptions options) => HarnessHost.Describe(options.Side)
+        with { DataRoot=Path.GetFullPath(ProjectCoordinator.DataRoot(options)) };
 
     [McpServerTool(Name="work_listen"),Description("在当前已启动的 MCP 工作聊天按 workspace 等待本宿主已批准的任务。唯一角色自动匹配，多角色时填 agent。返回 participant.member 后使用 work_next。timeout 可以续等。")]
     public static Task<WorkOffer> Listen(PlanDispatch dispatch,string workspace,string? agent=null,int waitSeconds=25,CancellationToken ct=default)

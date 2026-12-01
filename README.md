@@ -14,7 +14,7 @@
 
 ## 示例工程
 
-三个示例都有独立的启动和测试入口。见[示例工程目录](https://github.com/nisconder/Bifrost/tree/v0.1.0/examples)。
+方寸桌面、Prism OS 和松岚箭场各有独立的启动和测试入口。中文明信片工程另外保留了两轮真机派工的输入、成品、回执和离线核验脚本。[示例工程目录](examples/) · [中文明信片验收](examples/chinese-postcard/)
 
 ## 在一个工程里使用
 
@@ -48,9 +48,15 @@ Codex 侧使用本机 App Server 的 thread/list、thread/resume、thread/start 
 
 **执行了吗？文件在哪里？**　在原 Codex 聊天说「这个工程真的派工了吗？请列出每项状态，并给我最终文件的可打开链接。」Codex 按当前目录调用 `plan_runs`，再用 `plan_status` 查任务结果。草案、排队、已发出、已接单、完成分别对应 `draft`、`queued`、`sent`、`started`、`complete`。可在 `activity` 查看正式结项之前的文件交接与待授权事项。正式完成记录来自原负责人的 `work_finish`。只在聊天里讨论过的计划可能没有草案记录。升级前按项目名保存且没有工作目录字段的历史草案仍可凭原编号查询。
 
-**投递恢复**　已有目标通过 `agentapi send-message` 唤起；新工作对话通过 `agentapi new-conversation` 创建并收到启动票据。创建回执由宿主返回，或由原聊天的 hook 凭同一张票据补齐。创建回执不明时保留原执行，避免重复建聊天。已知目标的启动回执不明时，先核对进度，确需补发时用 `plan_retry` 沿用原票据。同一个对话的多轮计划依次执行。绑定和投递状态保存在 `%LOCALAPPDATA%/HarnessBridge/dispatch.sqlite`。
+**投递恢复**　已有目标通过 `agentapi send-message` 唤起，新工作对话通过 `agentapi new-conversation` 创建。宿主的命令输出、该 sidecar 的原生创建事件，以及原聊天的 hook 都可确认新聊天编号。命令输出省略编号时，桥会在自己的事件目录中核对最初的完整派工消息和 MCP 服务名。进度页显示派工标题、已确认的聊天编号和接单状态。宿主回执有歧义时保留原票。目标编号确认后，确需重发时用 `plan_retry` 沿用原票。同一聊天按序接收多轮计划。绑定和投递状态保存在 `%LOCALAPPDATA%/HarnessBridge/dispatch.sqlite`。[Antigravity sidecar 事件目录](https://antigravity.google/docs/sidecars)
 
-**答复后如何续接**　收发、排障和续接都通过 MCP、SQLite 和 Antigravity sidecar。对方正常等待时，A2A 通知直接唤醒 `work_next`。若答复或依赖已到，原成员仍有可领取的任务，后台会在 15 秒后通过官方 `agentapi send-message` 提醒原聊天。每个任务的同一事件复用一份提醒。Codex 可用 `plan_resume` 立即核对并安排续接，用 `plan_status` 查看 `continuations`。状态 `sent` 表示宿主接受提醒，`received` 表示成员确实重新领取。权限仍由各自宿主处理，通信流程无需 Computer Use。[Antigravity Sidecar 接口](https://antigravity.google/docs/sidecars)
+**已投递却没有接单**　Antigravity 拒绝原聊天的 `work_start` 时，这次接单请求即告结束。进度页显示最近一次拒绝的工具、时间和宿主步骤。同一张票在原聊天里再次调用时，新的拒绝会进入历史记录，投递次数保持不变。工具权限由原聊天所属的 Antigravity 工程管理。授权生效后，协调方可用原票重试，接单和交付由原负责人确认。[Antigravity 工程权限](https://antigravity.google/docs/projects#scoped-settings-and-permissions)
+
+如果 `work_start` 报“未找到已投递的启动票据”，说明调用已经到达适配器。将错误里的任务库目录与派工服务的 `--data` 比对，修正两端的 MCP 服务名和目录后，用 `plan_retry` 重投原票。多套独立任务库应各用一个服务名。需要无人值守接单时，可在该 AGY 工程一次允许这个服务的 `work_start`、`work_next`、`work_finish`。这三项覆盖领取和提交，文件及命令仍遵循工程自身的权限设置。
+
+新计划自动选聊天时，桥会核对已有工程绑定和聊天最近一次上报的工作区。原聊天移到了其他目录或明确卸载了工程，后续计划会重新匹配。原任务的票据继续指向原聊天。
+
+**答复后如何续接**　等待中的 `work_next` 会收到 A2A 通知。SQLite 提交后，Windows 事件会同时通知对应的后台派工和进度监视进程。已确认空闲的 Antigravity 原聊天可以立即收到提醒；其活动状态未知时，后台保留 15 秒给原成员自行查收。Codex 原生投递会先检查目标聊天是否正忙。同一聊天按序处理，不同聊天可并发。进程重启或事件丢失时，后台会重新检查 SQLite。用 `plan_status` 可以区分宿主已接受提醒（`sent`）和成员实际领取（`received`）。[Antigravity Sidecar 接口](https://antigravity.google/docs/sidecars)
 
 **如何验收原分工**　`plan_status.originalHandoff` 列出首次批准派工的每项任务、预期负责人和宿主、实际提交者和 `work_finish` 事件号。新增工作单列在 `additionalTaskIds`。负责人提交文件后，集成方核对交付源与最终包的文件哈希或提交号，并用最终版本独立复测。工作区只读时可用已经授权的工件目录交接文件，桥上传递路径和校验值。
 
@@ -172,7 +178,9 @@ dotnet build HarnessBridge.slnx -c Release --no-restore -m:1
 .\Publish.ps1
 ```
 
-`tests/Checks` 提供七个可重复的验收入口。以下命令使用上一步的发布目录。每次运行创建独立的测试目录和本机端口。`dispatch` 同时核对共同开发与明确委派、只读预览、跨成员交接，以及草案和实际接单的负责人、交付物与验收条件。投递测试使用隔离的 `agentapi` 检查确认、定向投递、同聊天排队、回执丢失和已有聊天的兼容入口。
+`tests/Checks` 的八项回归检查使用上一步的发布目录。每次运行创建独立的测试目录和本机端口。`dispatch` 同时核对共同开发与明确委派、只读预览、跨成员交接，以及草案和实际接单的负责人、交付物与验收条件。投递测试使用隔离的 `agentapi` 检查确认、定向投递、同聊天排队、回执丢失和已有聊天的兼容入口。
+
+双向派工、进度页、WPF、真实桌面对话，以及与 NexusRelay、agent-intercom 的同机协议往返实测，见[Windows 性能验收报告](docs/benchmark-results.md)。
 
 ```powershell
 dotnet run --project tests/Checks -c Release --no-build -- reliability artifacts/check-data

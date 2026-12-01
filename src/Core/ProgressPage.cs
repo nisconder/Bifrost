@@ -1,23 +1,40 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace HarnessBridge;
 
 internal static class ProgressPage
 {
+    private sealed record TaskRowView(string Id,string Assignee,string State,string Timing,string Evidence);
+    private sealed record PeerView(string Who,string StateLabel,int Attempts,string? ProjectUrl,string? ChatUrl,
+        bool IsCodex,string PlannedEffort,string ReportedEffort,string? DesktopIssue,string? AntigravityChat);
+    private sealed record HistoryRowView(string Time,string Summary);
+    private sealed record CanonicalState(string DraftId,string? Project,string? Workspace,string State,bool Finished,
+        long EventRevision,long CatalogRevision,string Stage,string Headline,string? Problem,string Next,
+        string? WorkspaceAccess,string? AntigravityWorkspace,List<PeerView> Peers,List<TaskRowView> Tasks,List<HistoryRowView> History);
+    private sealed record LiveSnapshot(string DraftId,string? Project,string? Workspace,string State,bool Finished,
+        long Generation,long EventRevision,long CatalogRevision,string Fingerprint,long UpdatedAtMs,string UpdatedAtText,
+        string Stage,string Headline,string? Problem,string Next,string? WorkspaceAccess,string? AntigravityWorkspace,
+        List<PeerView> Peers,List<TaskRowView> Tasks,List<HistoryRowView> History);
+
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
     private static string H(string? value)=>WebUtility.HtmlEncode(value??"");
     private static string Label(string state)=>state switch
     {
         "queued"=>"排队中","sending"=>"正在投递","sent"=>"已投递","started"=>"已接单","uncertain"=>"回执待确认",
-        "complete" or "done"=>"已交付","running"=>"已领取","blocked"=>"被阻塞","awaiting_join"=>"等待加入",_=>state
+        "complete" or "done"=>"已交付","running"=>"已领取","blocked"=>"被阻塞","settings_blocked"=>"等待匹配设置","awaiting_join"=>"等待加入",
+        "start_denied"=>"接单权限被拒",_=>state
     };
     private static string Time(DateTimeOffset t)=>t.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz");
+    internal static string StateScriptPath(string htmlPath)=>Path.ChangeExtension(htmlPath,".state.js");
 
-    internal static void Write(PlanProgress p)
+    private static CanonicalState BuildCanonical(PlanProgress p,bool finished,long eventRevision,long catalogRevision)
     {
         var d=p.Display!;
-        var now=DateTimeOffset.Now;
-        var rows=new StringBuilder();
+        var tasks=new List<TaskRowView>();
         foreach (var task in p.Tasks??[])
         {
             var t=task.Task;
@@ -28,28 +45,81 @@ internal static class ProgressPage
             string? host=receipt?.SubmittedFrom??p.Activity?.Members.FirstOrDefault(m=>m.Name==t.Assignee)?.Host;
             string evidence=completion is {} n?$"事件 {n} · {host??t.Assignee}":"";
             static string Stamp(WorkMoment? moment) => moment is null?"—":(moment.Time?.ToLocalTime().ToString("HH:mm:ss.fff")+" #"+moment.Event).Trim();
-            rows.Append($"<tr><th scope='row'>{H(t.Id)}</th><td>{H(t.Assignee)}</td><td>{H(state)}</td><td>{H(Stamp(task.Timing?.Ready))} → {H(Stamp(task.Timing?.Claimed))}</td><td>{H(evidence)}</td></tr>");
+            tasks.Add(new(t.Id,t.Assignee,state,$"{Stamp(task.Timing?.Ready)} → {Stamp(task.Timing?.Claimed)}",evidence));
         }
-        var peers=new StringBuilder();
+        var peers=new List<PeerView>();
         foreach (var peer in p.Deliveries)
         {
             string who=peer.Agent==peer.Host?peer.Host:peer.Agent+" · "+peer.Host;
-            peers.Append($"<p><b>{H(who)}</b> · {H(Label(peer.State))} · 投递尝试 {peer.Attempts} 次");
-            if (peer.Host=="codex" && p.CodexProjectUrl is {} projectUrl) peers.Append($" · <a href='{H(projectUrl)}'>打开 Codex 工程</a>");
-            if (peer.CodexChatUrl is {} chatUrl) peers.Append($" · <a href='{H(chatUrl)}'>查看原 Codex 聊天</a>");
-            peers.Append("</p>");
-            if (peer.Host=="codex") peers.Append($"<p>Codex 思考深度 · 计划 {H(p.ReasoningEffort??"沿用原聊天")} · 宿主回执 {H(peer.ReportedEffort??"尚未取得")}</p>");
-            if (peer.Desktop?.Issue is {} issue) peers.Append($"<p class='problem'>{H(issue)}</p>");
+            string? chatReference=peer.Host=="antigravity"
+                ? string.Join(" · ",new[]{peer.CreatedTitle is {} title?"派工标题 "+title:null,
+                    peer.ConversationId is {} chat?"对话 ID "+chat:null}.OfType<string>()) : null;
+            peers.Add(new(who,peer.StartDenied is null?Label(peer.State):Label(peer.State)+" · 接单权限被拒",peer.Attempts,
+                peer.Host=="codex"?p.CodexProjectUrl:null,peer.CodexChatUrl,
+                peer.Host=="codex",p.ReasoningEffort??"沿用原聊天",peer.ReportedEffort??"尚未取得",peer.Desktop?.Issue,chatReference));
         }
-        var events=new StringBuilder();
+        var history=new List<HistoryRowView>();
         foreach (var e in d.History)
-            events.Append($"<li><time>{H(Time(e.Time))}</time><span>{H(e.Agent)} · {H(Label(e.State))}{(e.Detail is null?"":" · "+H(e.Detail))}</span></li>");
-        var problem=d.Problem is null?"":$"<p class='problem'>{H(d.Problem)}</p>";
-        var timeline=events.Length==0?"":"<section><h2>最近的投递记录</h2><ol>"+events+"</ol></section>";
-        bool finished=p.State=="complete";
-        int refreshSeconds=finished?15:6;
+            history.Add(new(Time(e.Time),$"{e.Agent} · {Label(e.State)}{(e.Detail is null?"":" · "+e.Detail)}"));
+        return new(p.DraftId,p.Project,p.Workspace,p.State,finished,eventRevision,catalogRevision,
+            d.Stage,d.Headline,d.Problem,d.Next,d.WorkspaceAccess,d.AntigravityWorkspace,peers,tasks,history);
+    }
+
+    internal static string Fingerprint(PlanProgress p,bool finished,long eventRevision,long catalogRevision)
+    {
+        var canonical=BuildCanonical(p,finished,eventRevision,catalogRevision);
+        byte[] bytes=JsonSerializer.SerializeToUtf8Bytes(canonical,JsonOptions);
+        return Convert.ToHexStringLower(SHA256.HashData(bytes));
+    }
+
+    internal static void Write(PlanProgress p)
+    {
+        bool finished=DispatchCatalog.IsEffectivelyComplete(p);
+        long eventRev=p.Display?.EventRevision??0;
+        long catalogRev=p.Display?.CatalogRevision??0;
+        Write(p,1,eventRev,catalogRev,Fingerprint(p,finished,eventRev,catalogRev),finished);
+    }
+
+    internal static void Write(PlanProgress p,long generation,long eventRevision,long catalogRevision,string fingerprint,bool finished)
+    {
+        var d=p.Display!;
+        var now=DateTimeOffset.Now;
+        var canonical=BuildCanonical(p,finished,eventRevision,catalogRevision);
+        var snapshot=new LiveSnapshot(canonical.DraftId,canonical.Project,canonical.Workspace,canonical.State,canonical.Finished,
+            generation,eventRevision,catalogRevision,fingerprint,now.ToUnixTimeMilliseconds(),Time(now),
+            canonical.Stage,canonical.Headline,canonical.Problem,canonical.Next,canonical.WorkspaceAccess,canonical.AntigravityWorkspace,
+            canonical.Peers,canonical.Tasks,canonical.History);
+
+        var rows=new StringBuilder();
+        foreach (var row in canonical.Tasks)
+            rows.Append($"<tr><th scope='row'>{H(row.Id)}</th><td>{H(row.Assignee)}</td><td>{H(row.State)}</td><td>{H(row.Timing)}</td><td>{H(row.Evidence)}</td></tr>");
+
+        var peers=new StringBuilder();
+        foreach (var peer in canonical.Peers)
+        {
+            peers.Append($"<p><b>{H(peer.Who)}</b> · {H(peer.StateLabel)} · 投递尝试 {peer.Attempts} 次");
+            if (peer.ProjectUrl is {} projectUrl) peers.Append($" · <a href='{H(projectUrl)}'>打开 Codex 工程</a>");
+            if (peer.ChatUrl is {} chatUrl) peers.Append($" · <a href='{H(chatUrl)}'>查看原 Codex 聊天</a>");
+            peers.Append("</p>");
+            if (peer.AntigravityChat is {Length:>0} reference) peers.Append($"<p class='path'>{H(reference)}</p>");
+            if (peer.IsCodex) peers.Append($"<p>Codex 思考深度 · 计划 {H(peer.PlannedEffort)} · 宿主回执 {H(peer.ReportedEffort)}</p>");
+            if (peer.DesktopIssue is {} issue) peers.Append($"<p class='problem'>{H(issue)}</p>");
+        }
+
+        var events=new StringBuilder();
+        foreach (var e in canonical.History)
+            events.Append($"<li><time>{H(e.Time)}</time><span>{H(e.Summary)}</span></li>");
+
+        var problem=canonical.Problem is null?"":$"<p id='problem' class='problem'>{H(canonical.Problem)}</p>";
+        string refreshNote=finished?" · 按事件实时刷新（无脚本兜底：每 15 秒检查追加任务）":" · 按事件实时刷新（无脚本兜底：每 6 秒自动刷新）";
+        int noscriptRefresh=finished?15:6;
+        string stateFileName=Path.GetFileName(StateScriptPath(d.Page));
+        string stateJson=JsonSerializer.Serialize(snapshot,JsonOptions).Replace("<","\\u003c",StringComparison.Ordinal);
+        string stateScript="window.__hbProgress&&window.__hbProgress("+stateJson+");\n";
+        string stateFileJson=JsonSerializer.Serialize(stateFileName,JsonOptions);
+
         string html=$$"""
-            <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv='refresh' content='{{refreshSeconds}}'>
+            <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><noscript><meta http-equiv='refresh' content='{{noscriptRefresh}}'></noscript>
             <title>{{H(p.Project)}} · 派工进度</title>
             <style>
             :root{color-scheme:light;--ink:#152d3d;--sub:#4a6070;--line:#cedbe0;--sea:#006f66;--issue:#973c20}*{box-sizing:border-box}
@@ -60,19 +130,135 @@ internal static class ProgressPage
             section{margin:24px 0}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{border-bottom:1px solid var(--line);padding:9px;vertical-align:top}
             thead{background:#f2f6f7}th{font-weight:600}time,footer{color:var(--sub);font-size:13px}ol{padding:0;list-style:none}li{display:grid;grid-template-columns:210px 1fr;gap:12px;padding:7px 0;border-top:1px solid var(--line)}a{color:#005d75}a:focus-visible{outline:3px solid var(--sea)}
             #stale{color:var(--issue);font-weight:700}footer{border-top:1px solid var(--line);padding-top:13px}@media(max-width:620px){main{margin:0}li{grid-template-columns:1fr;gap:2px}th,td{padding:7px 5px} }
-            </style><main><h1>{{H(p.Project)}}</h1><p class="path">{{H(p.Workspace)}}</p>
-            <div class="state {{H(d.Stage)}}"><h2>{{H(d.Headline)}}</h2>{{problem}}<p>{{H(d.Next)}}</p></div>
-            <p id="stale" role="status"></p>{{peers}}{{(d.WorkspaceAccess is null?"":"<p>"+H(d.WorkspaceAccess)+"</p>")}}
-            {{(d.AntigravityWorkspace is null?"":"<p>"+H(d.AntigravityWorkspace)+"</p>")}}
-            <section><h2>任务与交付</h2><div class="scroll"><table><thead><tr><th>任务</th><th>负责人</th><th>最近确认的状态</th><th>解锁 → 首次领取</th><th>交付回执</th></tr></thead><tbody>{{rows}}</tbody></table></div></section>
-            {{timeline}}<footer>最近更新 <time>{{H(Time(now))}}</time>{{(finished?" · 每 15 秒检查追加任务":" · 每 6 秒自动刷新")}}</footer></main>
-            <script>if ({{(finished?"false":"true")}} && Date.now()-{{now.ToUnixTimeMilliseconds()}}>45000)
-            document.getElementById('stale').textContent='超过 45 秒未收到服务更新。这里显示最后确认的状态，当前进度待核实。';</script></html>
+            </style><main id="app" data-hb-generation="{{generation}}" data-hb-event-rev="{{eventRevision}}" data-hb-catalog-rev="{{catalogRevision}}" data-hb-fingerprint="{{H(fingerprint)}}" data-hb-stage="{{H(canonical.Stage)}}" data-hb-state="{{H(canonical.State)}}"><h1>{{H(p.Project)}}</h1><p class="path">{{H(p.Workspace)}}</p>
+            <div id="stage-box" class="state {{H(canonical.Stage)}}"><h2 id="headline">{{H(canonical.Headline)}}</h2>{{problem}}<p id="next-text">{{H(canonical.Next)}}</p></div>
+            <p id="stale" role="status"></p><div id="peers">{{peers}}</div><p id="workspace-access">{{H(canonical.WorkspaceAccess)}}</p>
+            <p id="agy-workspace">{{H(canonical.AntigravityWorkspace)}}</p>
+            <section><h2>任务与交付</h2><div class="scroll"><table><thead><tr><th>任务</th><th>负责人</th><th>最近确认的状态</th><th>解锁 → 首次领取</th><th>交付回执</th></tr></thead><tbody id="tasks-body">{{rows}}</tbody></table></div></section>
+            <section id="timeline-section"{{(events.Length==0?" hidden":"")}}><h2>最近的投递记录</h2><ol id="timeline-list">{{events}}</ol></section><footer>最近更新 <time id="updated-time">{{H(Time(now))}}</time> · 修订 #<span id="rev-num">{{eventRevision}}</span><span id="refresh-note">{{refreshNote}}</span></footer></main>
+            <script>
+            (function(){
+              var stateFile={{stateFileJson}};
+              var current={{stateJson}};
+              var seq=0,pending=null;
+              var app=document.getElementById('app');
+              var stageBox=document.getElementById('stage-box');
+              var headline=document.getElementById('headline');
+              var nextText=document.getElementById('next-text');
+              var staleEl=document.getElementById('stale');
+              var peersEl=document.getElementById('peers');
+              var accessEl=document.getElementById('workspace-access');
+              var agyEl=document.getElementById('agy-workspace');
+              var tasksBody=document.getElementById('tasks-body');
+              var timelineSec=document.getElementById('timeline-section');
+              var timelineList=document.getElementById('timeline-list');
+              var updatedEl=document.getElementById('updated-time');
+              var revEl=document.getElementById('rev-num');
+              var noteEl=document.getElementById('refresh-note');
+              function safeHref(u){return typeof u==='string'&&(u.indexOf('codex://')===0||u.indexOf('https://')===0||u.indexOf('http://')===0);}
+              function isStale(next){
+                if(!next||next.draftId!==current.draftId)return true;
+                if(next.generation<current.generation)return true;
+                if(next.generation===current.generation){
+                  if(next.eventRevision<current.eventRevision)return true;
+                  if(next.eventRevision===current.eventRevision&&next.catalogRevision<current.catalogRevision)return true;
+                }
+                return false;
+              }
+              function checkStaleBanner(){
+                if(!current.finished&&Date.now()-current.updatedAtMs>45000){
+                  staleEl.textContent='超过 45 秒未收到服务更新。这里显示最后确认的状态，当前进度待核实。';
+                }else{staleEl.textContent='';}
+              }
+              function render(next){
+                if(isStale(next))return;
+                var unchanged=next.fingerprint===current.fingerprint&&next.generation===current.generation;
+                current=next;
+                updatedEl.textContent=next.updatedAtText||'';
+                checkStaleBanner();
+                if(unchanged)return;
+                app.setAttribute('data-hb-generation',String(next.generation));
+                app.setAttribute('data-hb-event-rev',String(next.eventRevision));
+                app.setAttribute('data-hb-catalog-rev',String(next.catalogRevision));
+                app.setAttribute('data-hb-fingerprint',next.fingerprint||'');
+                app.setAttribute('data-hb-stage',next.stage||'');
+                app.setAttribute('data-hb-state',next.state||'');
+                stageBox.className='state '+(next.stage||'');
+                headline.textContent=next.headline||'';
+                var prob=document.getElementById('problem');
+                if(next.problem){
+                  if(!prob){prob=document.createElement('p');prob.id='problem';prob.className='problem';stageBox.insertBefore(prob,nextText);}
+                  prob.textContent=next.problem;
+                }else if(prob){prob.remove();}
+                nextText.textContent=next.next||'';
+                peersEl.textContent='';
+                (next.peers||[]).forEach(function(peer){
+                  var p=document.createElement('p');
+                  var b=document.createElement('b');b.textContent=peer.who;p.appendChild(b);
+                  p.appendChild(document.createTextNode(' · '+peer.stateLabel+' · 投递尝试 '+peer.attempts+' 次'));
+                  if(safeHref(peer.projectUrl)){p.appendChild(document.createTextNode(' · '));var a1=document.createElement('a');a1.href=peer.projectUrl;a1.textContent='打开 Codex 工程';p.appendChild(a1);}
+                  if(safeHref(peer.chatUrl)){p.appendChild(document.createTextNode(' · '));var a2=document.createElement('a');a2.href=peer.chatUrl;a2.textContent='查看原 Codex 聊天';p.appendChild(a2);}
+                  peersEl.appendChild(p);
+                  if(peer.antigravityChat){var chat=document.createElement('p');chat.className='path';chat.textContent=peer.antigravityChat;peersEl.appendChild(chat);}
+                  if(peer.isCodex){var pe=document.createElement('p');pe.textContent='Codex 思考深度 · 计划 '+peer.plannedEffort+' · 宿主回执 '+peer.reportedEffort;peersEl.appendChild(pe);}
+                  if(peer.desktopIssue){var pi=document.createElement('p');pi.className='problem';pi.textContent=peer.desktopIssue;peersEl.appendChild(pi);}
+                });
+                accessEl.textContent=next.workspaceAccess||'';
+                agyEl.textContent=next.antigravityWorkspace||'';
+                tasksBody.textContent='';
+                (next.tasks||[]).forEach(function(row){
+                  var tr=document.createElement('tr');
+                  var th=document.createElement('th');th.setAttribute('scope','row');th.textContent=row.id;tr.appendChild(th);
+                  [row.assignee,row.state,row.timing,row.evidence].forEach(function(v){var td=document.createElement('td');td.textContent=v||'';tr.appendChild(td);});
+                  tasksBody.appendChild(tr);
+                });
+                timelineList.textContent='';
+                var hist=next.history||[];
+                timelineSec.hidden=hist.length===0;
+                hist.forEach(function(item){
+                  var li=document.createElement('li');
+                  var tm=document.createElement('time');tm.textContent=item.time;li.appendChild(tm);
+                  var sp=document.createElement('span');sp.textContent=item.summary;li.appendChild(sp);
+                  timelineList.appendChild(li);
+                });
+                revEl.textContent=String(next.eventRevision);
+                noteEl.textContent=next.finished?' · 按事件实时刷新（无脚本兜底：每 15 秒检查追加任务）':' · 按事件实时刷新（无脚本兜底：每 6 秒自动刷新）';
+              }
+              window.__hbProgress=render;
+              function poll(){
+                if(pending)return;
+                var s=document.createElement('script');
+                s.async=true;
+                s.src=stateFile+'?r='+(++seq)+'&t='+Date.now();
+                pending=s;
+                var done=function(){if(pending===s)pending=null;s.remove();schedule();};
+                s.onload=done;s.onerror=function(){checkStaleBanner();done();};
+                document.head.appendChild(s);
+              }
+              var timer=null;
+              function schedule(){
+                if(timer)clearTimeout(timer);
+                timer=setTimeout(poll,document.hidden?1500:300);
+              }
+              document.addEventListener('visibilitychange',function(){if(!document.hidden){if(timer)clearTimeout(timer);poll();} });
+              window.addEventListener('focus',function(){if(timer)clearTimeout(timer);poll();});
+              checkStaleBanner();
+              schedule();
+            })();
+            </script></html>
             """;
+
         string dir=Path.GetDirectoryName(d.Page)!;
         Directory.CreateDirectory(dir);
-        string temporary=Path.Combine(dir,"."+p.DraftId+"-"+Guid.NewGuid().ToString("N")+".tmp");
-        try { File.WriteAllText(temporary,html,new UTF8Encoding(false)); File.Move(temporary,d.Page,true); }
+        AtomicWrite(StateScriptPath(d.Page), stateScript, p.DraftId);
+        AtomicWrite(d.Page, html, p.DraftId);
+    }
+
+    private static void AtomicWrite(string destination,string content,string draftId)
+    {
+        string dir=Path.GetDirectoryName(destination)!;
+        string temporary=Path.Combine(dir,"."+draftId+"-"+Guid.NewGuid().ToString("N")+".tmp");
+        try { File.WriteAllText(temporary,content,new UTF8Encoding(false)); File.Move(temporary,destination,true); }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 }

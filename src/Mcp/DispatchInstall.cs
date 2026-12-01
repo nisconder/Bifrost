@@ -16,18 +16,37 @@ internal static class DispatchInstall
         string settingsDir = Path.Combine(profile,".gemini","config");
         string manifest = Path.Combine(settingsDir,"sidecars","harness-bridge-dispatch","sidecar.json");
         string? oldManifest = Read(manifest);
-        if (oldManifest is not null && JsonNode.Parse(oldManifest)?["args"]?.AsArray()
-            .Any(a => (string?)a=="--antigravity-sidecar")!=true) throw new IOException("该 sidecar 名称已经被其他程序使用。");
+        var service = oldManifest is null ? new JsonObject
+        {
+            ["display_name"] = "Harness Bridge Dispatch",
+            ["description"] = "Dispatch approved tasks between project-matched Codex and Antigravity chats.",
+            ["args"] = new JsonArray("--antigravity-sidecar"),
+            ["restart_policy"] = "always"
+        } : JsonNode.Parse(oldManifest) as JsonObject;
+        if (service?["args"] is not JsonArray serviceArgs || service["builtin"] is not null)
+            throw new IOException("该 sidecar 名称已经被其他程序使用。");
+        // Older framework-dependent installs can launch through dotnet and the adapter DLL.
+        if (serviceArgs.Count>1 && string.Equals(Path.GetFileNameWithoutExtension((string?)service["command"]),"dotnet",StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Path.GetFileName((string?)serviceArgs[0]),"HarnessBridge.Mcp.dll",StringComparison.OrdinalIgnoreCase))
+            serviceArgs.RemoveAt(0);
+        if (serviceArgs.Count==0 || (string?)serviceArgs[0]!="--antigravity-sidecar")
+            throw new IOException("该 sidecar 名称已经被其他程序使用。");
+        var sidecarOptions = LaunchOptions.Parse(serviceArgs.Skip(1).Select(arg=>arg!.GetValue<string>()).ToArray());
         string configFile = Path.Combine(settingsDir,"config.json");
         string? oldConfig = Read(configFile);
         var config = string.IsNullOrWhiteSpace(oldConfig) ? new JsonObject() : JsonNode.Parse(oldConfig)!.AsObject();
         config["sidecars"] ??= new JsonObject();
         var services = config["sidecars"]!.AsObject();
         services["harness-bridge-dispatch"] ??= new JsonObject();
-        services["harness-bridge-dispatch"]!["enabled"] = true;
+        services["harness-bridge-dispatch"]!["enabled"] ??= true;
         var style = new JsonSerializerOptions { WriteIndented=true };
         string skillTarget = Path.Combine(profile,".agents","skills","harness-dispatch","SKILL.md");
         string runner = Path.Combine(Path.GetDirectoryName(skillTarget)!,"runner.json");
+        string? oldRunner = Read(runner);
+        var runnerConfig = oldRunner is null ? new JsonObject() : JsonNode.Parse(oldRunner)!.AsObject();
+        runnerConfig["command"] = adapter;
+        if (sidecarOptions.Data is { } dataRoot) runnerConfig["dataRoot"] = dataRoot;
+        else runnerConfig["dataRoot"] ??= Path.Combine(profile,"AppData","Local","HarnessBridge");
         string? oldSkill = Read(skillTarget);
         if (oldSkill is not null && !oldSkill.Split('\n').Any(l => l.TrimEnd('\r')=="name: harness-dispatch"))
             throw new IOException("同名技能目录中已有其他内容。");
@@ -39,9 +58,11 @@ internal static class DispatchInstall
         var oldPlugin=Read(Path.Combine(pluginTarget,"plugin.json"));
         if (Directory.Exists(pluginTarget) && (oldPlugin is null || (string?)JsonNode.Parse(oldPlugin)?["name"]!="harness-bridge"))
             throw new IOException("同名插件目录中已有其他内容。");
-        Write(manifest,oldManifest,JsonSerializer.Serialize(new { display_name="Harness Bridge Dispatch",
-            description="Dispatch approved tasks between project-matched Codex and Antigravity chats.", command=adapter,
-            args=new[]{"--antigravity-sidecar"},restart_policy="always",env=new { HARNESSBRIDGE_RELEASE=revision } },style));
+        // The project binding, host-approved permissions and custom routing survive an adapter upgrade.
+        service["command"] = adapter;
+        service["env"] ??= new JsonObject();
+        service["env"]!.AsObject()["HARNESSBRIDGE_RELEASE"] = revision;
+        Write(manifest,oldManifest,service.ToJsonString(style));
         Write(skillTarget,oldSkill,File.ReadAllText(skill));
         string pointer=Path.Combine(Path.GetDirectoryName(manifest)!,"adapter-path.txt");
         Write(pointer,Read(pointer),adapter+Environment.NewLine);
@@ -51,8 +72,7 @@ internal static class DispatchInstall
             string target=Path.Combine(pluginTarget,relative);
             Write(target,Read(target),File.ReadAllText(Path.Combine(pluginSource,relative)));
         }
-        Write(runner,Read(runner),JsonSerializer.Serialize(new {command=adapter,
-            dataRoot=Path.Combine(profile,"AppData","Local","HarnessBridge")},style));
+        Write(runner,oldRunner,runnerConfig.ToJsonString(style));
         // A running desktop may otherwise keep serving the old MCP process after the DLLs are upgraded.
         string mcpFile=Path.Combine(settingsDir,"mcp_config.json");
         if (Read(mcpFile) is { } oldMcp && JsonNode.Parse(oldMcp) is JsonObject mcp &&

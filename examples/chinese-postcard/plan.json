@@ -1,0 +1,28 @@
+{
+  "project": "bifrost-papertrail-135058",
+  "coordinator": "codex",
+  "collaboration": "delegated",
+  "plan": "Antigravity 制作中文明信片回执，Codex 独立校验。",
+  "tasks": [
+    {
+      "id": "postcard",
+      "assignee": "antigravity",
+      "instruction": "在本任务所属的 Antigravity 原聊天读取已挂载工程根目录的 request.txt。先核对活跃工程的实际目录，再在相同目录创建 receipt.txt。UTF-8 无 BOM、LF 换行。第一行逐字复制 request.txt 的第一行，第二行写第二行中文短句按字符逆序的结果，以一个 LF 结尾。交付时回传文件的绝对路径、SHA-256 和实际工作区。",
+      "acceptance": "同一个 AGY 工程聊天在正式任务板提交文件；文件恰有两行，首行标记和次行倒序逐字相符。",
+      "dependsOn": [],
+      "deliverable": "工程根目录下的 receipt.txt 及其 SHA-256。",
+      "kind": "produce"
+    },
+    {
+      "id": "verify",
+      "assignee": "codex",
+      "instruction": "在发起聊天从磁盘独立读取 request.txt 与 receipt.txt，检查精确字节与 SHA-256，并核对原作者和交付事件。",
+      "acceptance": "磁盘文件通过独立核验，任务板上有 Antigravity 的交付及 Codex 的验收。",
+      "dependsOn": [
+        "postcard"
+      ],
+      "deliverable": "原作者、文件散列与精确内容的核验结论。",
+      "kind": "verify"
+    }
+  ]
+}

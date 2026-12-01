@@ -9,29 +9,8 @@ internal static class CodexDispatch
 {
     internal static Uri WorkspaceLink(string folder) => new("codex://threads/new?path="+Uri.EscapeDataString(folder));
 
-    internal static async Task RunAsync(string root,CancellationToken stop,Action<Uri>? openDesktop=null)
-    {
-        var catalog=new DispatchCatalog(root,origin:"antigravity");
-        var running=new Dictionary<string,Task>(StringComparer.Ordinal);
-        try
-        {
-            while (!stop.IsCancellationRequested)
-            {
-                catalog.Beat();
-                catalog.Reconcile();
-                foreach (var ticket in running.Keys.Where(t=>running[t].IsCompleted).ToArray())
-                {
-                    await running[ticket];
-                    running.Remove(ticket);
-                }
-                var job=catalog.Claim(running.Keys);
-                if (job is not null)
-                    running.Add(job.Ticket,DeliverAsync(catalog,job,stop,openDesktop));
-                await Task.Delay(1000,stop);
-            }
-        }
-        finally { await Task.WhenAll(running.Values); }
-    }
+    internal static Task RunAsync(string root,CancellationToken stop,Action<Uri>? openDesktop=null) =>
+        DispatchPump.RunAsync(root,"antigravity",(catalog,job,ct)=>DeliverAsync(catalog,job,ct,openDesktop),stop);
 
     private static async Task DeliverAsync(DispatchCatalog catalog,WakeJob job,CancellationToken stop,Action<Uri>? openDesktop)
     {

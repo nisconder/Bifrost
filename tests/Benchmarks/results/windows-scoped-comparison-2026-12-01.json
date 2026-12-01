@@ -1,0 +1,403 @@
+{
+  "date": "2026-12-01",
+  "platform": "Windows x64",
+  "baselineCommit": "badd75d074c3b2780109e6ad8e63e0cb143bcefd",
+  "fixtureProjectJoin": {
+    "surface": "isolated-stdio-mcp",
+    "cases": {
+      "release": {
+        "coreSha256": "457b9f04c47909665fee1b88f2c006d4d9b514edcf0a3c3543dd47764a37102e",
+        "foreignManagedRejected": false,
+        "createdEmptyBoard": true,
+        "ordinaryProjectJoined": true
+      },
+      "previous": {
+        "coreSha256": "cb2de6669436c47a46ae7cd7df2d283380a71f50532e2a96bbaf6ed8cc01e7ef",
+        "foreignManagedRejected": false,
+        "createdEmptyBoard": true,
+        "ordinaryProjectJoined": true
+      },
+      "fixed": {
+        "coreSha256": "8ae2ddf58fab42a8fff65672b4fa77d50c3454e37a57cf8e31e5733992960c6a",
+        "loadedCoreModuleId": "0a2cb7b5-b8a9-463c-9594-f41eb9fa5965",
+        "foreignManagedRejected": true,
+        "createdEmptyBoard": false,
+        "ordinaryProjectJoined": true,
+        "rejectedOldOrphanMembership": true
+      }
+    }
+  },
+  "desktopQualification": {
+    "surface": "real-desktop",
+    "projectAlias": "bound-desktop",
+    "uriRepair": {
+      "recordsCorrected": 3,
+      "remainingAfterRecheck": 0,
+      "oldAntigravityChatReportedOriginalMalformedPath": true
+    },
+    "newChatsInThisFollowUp": {
+      "codex": 0,
+      "antigravity": 1
+    },
+    "requestedTarget": "one new Antigravity chat, existing Codex project chat",
+    "nativeSend": {
+      "target": "antigravity",
+      "attempts": 1,
+      "createdChatEventsMatchedToOriginalPrompt": 1,
+      "receiptUtc": "2026-12-01T08:07:01.3944669Z",
+      "serverNamedInNativePrompt": "bifrost_perf_candidate",
+      "creationUuidInInitialBridgeStatus": false
+    },
+    "creationProject": {
+      "selectedProject": "bound-desktop",
+      "projectIdPassedToNativeCreation": "candidate auxiliary service project",
+      "mountedWorkspaceMatched": true,
+      "configuredProjectIdMatchedSelectedProject": false,
+      "evidence": "The sidecar registration at creation selected the auxiliary project ID. Its registered URI matched the selected project's URI. The native creation event supplied a conversation ID and the original prompt but did not itself report a project ID.",
+      "qualificationPassed": false,
+      "additionalRealChatsCreatedToTestCorrection": 0
+    },
+    "nativeReceiptRecovery": {
+      "matchedPreviouslySentTicket": true,
+      "exactFullNativePromptMatched": true,
+      "successfulNativeCreationEventsMatched": 1,
+      "chatIdAndTitleInOriginalProgressPageAndSnapshot": true,
+      "deliveryAttemptsBeforeAndAfter": [1, 1],
+      "projectRevisionBeforeAndAfter": [3, 3],
+      "routingRevisionBeforeAndAfter": [4, 5],
+      "taskStatesBeforeAndAfter": [["queued", "queued"], ["queued", "queued"]],
+      "repeatedRecoveryNewBindings": 0,
+      "additionalNativeSends": 0
+    },
+    "nativeStartDenialRecovery": {
+      "matchedOriginalChatAndTicket": true,
+      "tool": "bifrost_perf_candidate/work_start",
+      "requestStep": 21,
+      "requestUtc": "2026-12-01T08:09:27Z",
+      "denialStep": 24,
+      "denialUtc": "2026-12-01T08:09:41Z",
+      "stageBeforeAndAfter": ["offline", "blocked"],
+      "progressHtmlAndSnapshotVerified": true,
+      "catalogRevisionBeforeAndAfter": [5, 6],
+      "taskBoardRevisionBeforeAndAfter": [3, 3],
+      "deliveryAttemptsBeforeAndAfter": [1, 1],
+      "repeatedRecoveryNewReceipts": 0,
+      "ownerClaims": 0,
+      "ownerDeliveries": 0,
+      "inChatRetry": {
+        "installedAntigravityAppVersion": "2.37.0",
+        "sameChatServerAndTicketVerified": true,
+        "requestStep": 44,
+        "requestUtc": "2026-12-01T12:38:36Z",
+        "denialStep": 46,
+        "denialUtc": "2026-12-01T12:38:42Z",
+        "userReportedMobilePromptVisible": false,
+        "hostPromptDeliveryReceipt": null,
+        "progressHtmlAndSnapshotVerified": true,
+        "denialsShownInHistory": 2,
+        "catalogRevisionBeforeAndAfter": [6, 7],
+        "taskBoardRevisionBeforeAndAfter": [3, 3],
+        "deliveryAttemptsBeforeAndAfter": [1, 1],
+        "newReceiptsOnFirstAndSecondRecovery": [1, 0],
+        "taskStates": ["queued", "queued"],
+        "desktopRoundTripsAdded": 0
+      }
+    },
+    "toolDiscovery": {
+      "antigravity": {
+        "workspaceMatched": true,
+        "baselineToolCount": 25,
+        "candidateToolCount": 25,
+        "method": "server tool list in the newly created project chat",
+        "controlBoardOwnerFinishEvent": 5
+      },
+      "codex": {
+        "baselineToolCount": 25,
+        "candidateToolCount": 25,
+        "method": "host-provided tool catalog in the pre-existing project chat",
+        "originalChatFinishEvent": 10,
+        "coordinatorRelayFinishEvent": 27
+      }
+    },
+    "permissionChecks": {
+      "origin": "new Antigravity project chat",
+      "deniedBeforeExecution": [
+        "bifrost_perf_candidate/work_start",
+        "bifrost_perf_baseline/bridge_capabilities"
+      ],
+      "additionalControlDiagnosticDenied": "harness_bridge/plan_runs",
+      "observedHostError": "user denied permission",
+      "candidateOwnerClaim": false,
+      "candidateOwnerFinish": false,
+      "candidateTaskState": "queued",
+      "nativeTransportState": "sent",
+      "toolGrantsChangedByRunner": false
+    },
+    "subsequentBenchmarkProfile": {
+      "atOriginalDeliveryCandidateCoreSha256": "8ae2ddf58fab42a8fff65672b4fa77d50c3454e37a57cf8e31e5733992960c6a",
+      "configuredCandidateCoreSha256": "c1ad16a56a991dfa3d238d044e7ad2926125e2edd64b2b1ed2e3355f18d4f0a0",
+      "baselineCoreSha256": "457b9f04c47909665fee1b88f2c006d4d9b514edcf0a3c3543dd47764a37102e",
+      "checkedEntries": ["Antigravity project MCP", "Codex project MCP", "candidate sidecar template"],
+      "originalChatsConfirmedReload": false,
+      "originalCodexCapabilityProbe": {
+        "surface": "real-original-codex-chat",
+        "workspaceMatched": true,
+        "nativeToolOutputUtc": "2026-12-01T12:06:45.482Z",
+        "tool": "bridge_capabilities",
+        "candidate": {
+          "server": "bifrost_perf_candidate",
+          "host": "codex",
+          "returnedCoreModuleId": "6b7f1f12-5dc7-414b-b8d9-ddb29dc72ad1",
+          "matchedConfiguredReleaseDll": true
+        },
+        "baseline": {
+          "server": "bifrost_perf_baseline",
+          "host": "codex",
+          "returnedCoreModuleId": null
+        },
+        "originalAntigravityReloadVerified": false,
+        "originalAntigravityDeliveriesAdded": 0,
+        "desktopRoundTripsAdded": 0
+      },
+      "newNativeSends": 0,
+      "activeBenchmarkSidecars": 0,
+      "hostGrantsChanged": false,
+      "formalSamples": 0,
+      "isolatedRegressionArchive": "windows-start-denial-2026-12-01.zip",
+      "archiveSha256": "ba5f9d21191b2c06349e17f86d03099faad7c2b8b772076c6694bb74ce0334ad"
+    },
+    "formalHotSamples": {
+      "baseline": 0,
+      "fixed": 0,
+      "nexusRelay": 0
+    },
+    "formalHotDesktopP95Ms": null
+  },
+  "followUp": {
+    "checkedCoreSha256": {
+      "release": "457b9f04c47909665fee1b88f2c006d4d9b514edcf0a3c3543dd47764a37102e",
+      "previous": "daeeebb10d423ca8b3cbd9dea595d405c49a5f3bd26875f38efdab02a9815450",
+      "fixed": "54291050667685581cd97eff58be387832815eae9e360ede444e83a06526d892"
+    },
+    "pinnedDesktopCandidateCoreSha256": "8ae2ddf58fab42a8fff65672b4fa77d50c3454e37a57cf8e31e5733992960c6a",
+    "realDesktopSamplesForShortLockBuild": 0,
+    "matchedCreationProjectGuard": {
+      "surface": "isolated-native-sidecar-fixture",
+      "matchedRegistrationAccepted": true,
+      "mismatchedRegistrationPreventedNewConversation": true,
+      "fixtureTaskRemainedQueued": true
+    },
+    "sqliteLock": {
+      "archive": "windows-sqlite-lock-2026-12-01.zip",
+      "surface": "isolated-stdio-project-write",
+      "measured": 132,
+      "warmups": 12,
+      "pooled": {
+        "old": {
+          "0": {
+            "measured": 22,
+            "p50Ms": 1.9912,
+            "p95Ms": 2.4673
+          },
+          "25": {
+            "measured": 22,
+            "p50Ms": 163.3068,
+            "p95Ms": 170.6805
+          },
+          "75": {
+            "measured": 22,
+            "p50Ms": 165.3083,
+            "p95Ms": 166.9786
+          }
+        },
+        "fixed": {
+          "0": {
+            "measured": 22,
+            "p50Ms": 2.124,
+            "p95Ms": 3.0677
+          },
+          "25": {
+            "measured": 22,
+            "p50Ms": 30.8192,
+            "p95Ms": 42.7786
+          },
+          "75": {
+            "measured": 22,
+            "p50Ms": 89.4188,
+            "p95Ms": 110.5797
+          }
+        }
+      },
+      "sha256": "e8631edaf2b072062799fe60d29da49c3a39c791f3f3f6a446f2e7c4c1a1259c"
+    },
+    "queue": {
+      "archive": "windows-queue-short-lock-2026-12-01.zip",
+      "sha256": "24358cd733f8b7839772008363a3971bd6f10254891eebaf802ffc816220d339",
+      "surface": "fixture",
+      "measured": 1800,
+      "warmups": 12,
+      "directions": {
+        "codex": {
+          "release": {
+            "measured": 300,
+            "dispatchP50Ms": 896.871,
+            "dispatchP95Ms": 942.395,
+            "hostAckP50Ms": 964.008,
+            "hostAckP95Ms": 1008.975
+          },
+          "previous": {
+            "measured": 300,
+            "dispatchP50Ms": 39.701,
+            "dispatchP95Ms": 193.82,
+            "hostAckP50Ms": 106.81,
+            "hostAckP95Ms": 266.007
+          },
+          "fixed": {
+            "measured": 300,
+            "dispatchP50Ms": 46.403,
+            "dispatchP95Ms": 84.819,
+            "hostAckP50Ms": 109.317,
+            "hostAckP95Ms": 150.683
+          }
+        },
+        "antigravity": {
+          "release": {
+            "measured": 300,
+            "dispatchP50Ms": 779.652,
+            "dispatchP95Ms": 847.889,
+            "hostAckP50Ms": 951.817,
+            "hostAckP95Ms": 1006.793
+          },
+          "previous": {
+            "measured": 300,
+            "dispatchP50Ms": 40.46,
+            "dispatchP95Ms": 203.131,
+            "hostAckP50Ms": 214.654,
+            "hostAckP95Ms": 382.129
+          },
+          "fixed": {
+            "measured": 300,
+            "dispatchP50Ms": 39.854,
+            "dispatchP95Ms": 53.527,
+            "hostAckP50Ms": 211.093,
+            "hostAckP95Ms": 227.867
+          }
+        }
+      },
+      "fixedBatchP95Ms": {
+        "codex": {
+          "A": 62.126,
+          "B": 89.073
+        },
+        "antigravity": {
+          "A": 53.127,
+          "B": 54.795
+        }
+      }
+    },
+    "protocol": {
+      "surface": "protocol",
+      "archive": "windows-protocol-2026-12-01.zip",
+      "sha256": "03cbf3845b7a4660cdc9a6a98e55060c67262da3b5be4a7283aa05b3b6952214",
+      "measured": 800,
+      "warmups": 160,
+      "verifiedFilesIncludingWarmups": 960,
+      "modelCalls": 0,
+      "nexusMode": "shared",
+      "pooledP95Ms": {
+        "baseline": {
+          "codex-to-agy": 11.7854,
+          "agy-to-codex": 12.0683
+        },
+        "candidate": {
+          "codex-to-agy": 11.395,
+          "agy-to-codex": 11.5185
+        },
+        "nexus": {
+          "codex-to-agy": 114.4495,
+          "agy-to-codex": 116.4944
+        },
+        "intercom": {
+          "codex-to-agy": 4.7572,
+          "agy-to-codex": 4.6745
+        }
+      }
+    }
+  },
+  "queue": {
+    "surface": "fixture",
+    "measured": 300,
+    "warmups": 12,
+    "directions": {
+      "codex": {
+        "release": {
+          "measured": 50,
+          "dispatchP50Ms": 885.961,
+          "dispatchP95Ms": 935.943,
+          "hostAckP50Ms": 939.485,
+          "hostAckP95Ms": 994.328
+        },
+        "previous": {
+          "measured": 50,
+          "dispatchP50Ms": 31.708,
+          "dispatchP95Ms": 193.938,
+          "hostAckP50Ms": 89.222,
+          "hostAckP95Ms": 260.743
+        },
+        "fixed": {
+          "measured": 50,
+          "dispatchP50Ms": 35.615,
+          "dispatchP95Ms": 178.666,
+          "hostAckP50Ms": 90.183,
+          "hostAckP95Ms": 234.121
+        }
+      },
+      "antigravity": {
+        "release": {
+          "measured": 50,
+          "dispatchP50Ms": 816.291,
+          "dispatchP95Ms": 889.464,
+          "hostAckP50Ms": 944.109,
+          "hostAckP95Ms": 1022.131
+        },
+        "previous": {
+          "measured": 50,
+          "dispatchP50Ms": 32.383,
+          "dispatchP95Ms": 281.874,
+          "hostAckP50Ms": 161.924,
+          "hostAckP95Ms": 407.615
+        },
+        "fixed": {
+          "measured": 50,
+          "dispatchP50Ms": 40.455,
+          "dispatchP95Ms": 220.115,
+          "hostAckP50Ms": 190.417,
+          "hostAckP95Ms": 366.049
+        }
+      }
+    },
+    "archive": "windows-queue-comparison-2026-12-01.zip",
+    "sha256": "0cbc787dca849e19f24895743555983ebbb1b282b7b7b2798cc24fd31669643a",
+    "reverseFixedP95MsByBatch": {
+      "A": 268.819,
+      "B": 210.36
+    },
+    "slowestFixedReverse": [
+      {
+        "batch": "A",
+        "index": 24,
+        "beforePublishReturnedMs": 30.821,
+        "afterPublishReturnedToObservedClaimMs": 259.023,
+        "dispatchMs": 289.8443
+      },
+      {
+        "batch": "A",
+        "index": 15,
+        "beforePublishReturnedMs": 21.948,
+        "afterPublishReturnedToObservedClaimMs": 246.871,
+        "dispatchMs": 268.8193
+      }
+    ],
+    "excludedPilot": "The first release cell completed. The previous candidate's older driver measured from after publication and omitted the publishReturnedTick field. All pilot cells were excluded and the full sequence restarted using the same clock boundaries for all three builds."
+  }
+}

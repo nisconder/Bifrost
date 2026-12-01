@@ -131,6 +131,14 @@ internal static class ReverseDispatchCheck
             var call=JsonSerializer.SerializeToElement(new {name="call_mcp_tool",args=new {ServerName="\"harness_bridge\"",ToolName="\"plan_execute\"",
                 Arguments=JsonSerializer.Serialize(new {draftId=id,revision=1})}});
             Check(reverse.ObserveExecution(call,origin) && !reverse.ObserveExecution(call,Guid.NewGuid().ToString()),"coordinator rebound to another conversation");
+            var scopedCall=JsonSerializer.SerializeToElement(new {name="call_mcp_tool",args=new {ServerName="bifrost_perf_candidate",ToolName="plan_execute",Arguments=new {draftId=id,revision=1}}});
+            string? previousName=Environment.GetEnvironmentVariable("HARNESSBRIDGE_MCP_SERVER");
+            try
+            {
+                Environment.SetEnvironmentVariable("HARNESSBRIDGE_MCP_SERVER","bifrost_perf_candidate");
+                Check(!reverse.ObserveExecution(call,origin) && reverse.ObserveExecution(scopedCall,origin),"coordinator hook accepted a different MCP namespace or missed its own");
+            }
+            finally { Environment.SetEnvironmentVariable("HARNESSBRIDGE_MCP_SERVER",previousName); }
             var agyReports=new DispatchCatalog(root);
             Check(reverse.Status(id).Display!.AntigravityWorkspace!.Contains("尚无"),"assumed an AGY workspace from the plan");
             agyReports.ObserveChat(origin,[],null);
@@ -139,6 +147,7 @@ internal static class ReverseDispatchCheck
             Check(reverse.Status(id).Display!.AntigravityWorkspace!.Contains("覆盖本工程"),"parent workspace not recognized");
             Check(reverse.ClaimReturn() is null,"active coordinator received a redundant wake");
             reverse.IdleCoordinator(origin,true);
+            Check(reverse.ClaimReturn([origin]) is null,"overlapping return to the same occupied chat");
             var notice=reverse.ClaimReturn();
             Check(notice?.Chat==origin && notice.Draft==id && reverse.ClaimReturn() is null,"missing or duplicate return for idle original conversation");
             var verification=await Lead("work_next",new {member=key,waitSeconds=0});

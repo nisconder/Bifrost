@@ -20,6 +20,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         if (run.State!="running" || !Directory.Exists(workspace) || !CodexAppServer.SameFolder(run.Content.Workspace,workspace))
             throw new ArgumentException("仅可授权正在运行的原计划所绑定的确切工程目录。");
         catalog.AllowWorkspace(id,DispatchCatalog.Folder(workspace));
+        DispatchSignal.BoardChanged(ProjectCoordinator.DataRoot(options));
     }
 
     private void RequireHost(string host)
@@ -213,6 +214,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     {
         RequirePlanner();
         catalog.Retry(draftId,agent);
+        DispatchSignal.Notify(ProjectCoordinator.DataRoot(options),DispatchSignal.ForOrigin(catalog.Origin));
         return catalog.Status(draftId);
     }
 }

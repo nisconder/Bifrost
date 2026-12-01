@@ -22,8 +22,16 @@ public static class AntigravityWorkspaceHook
         if (root.TryGetProperty("workspacePaths",out var paths) && paths.ValueKind==JsonValueKind.Array &&
             paths.EnumerateArray().All(p=>p.ValueKind==JsonValueKind.String && Path.IsPathFullyQualified(p.GetString()!)))
             folders=paths.EnumerateArray().Select(p=>p.GetString()!).ToList();
+        DispatchCatalog? forward=null;
         if (folders is not null || Field("lastUserInput") is not null)
-            new DispatchCatalog(dataRoot).ObserveChat(chat,folders,Field("lastUserInput"));
+        {
+            forward=new DispatchCatalog(dataRoot);
+            forward.ObserveChat(chat,folders,Field("lastUserInput"));
+        }
+        bool stopped=Field("terminationReason")=="model_stop" &&
+            root.TryGetProperty("fullyIdle",out var idle) && idle.ValueKind==JsonValueKind.True;
+        if (forward is not null || File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("codex"))))
+            (forward ?? new DispatchCatalog(dataRoot)).ObserveWorkerIdle(chat,stopped);
         if (root.TryGetProperty("toolCall",out var call))
         {
             if (string.IsNullOrEmpty(Field("error")) && File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("antigravity"))))
@@ -31,8 +39,7 @@ public static class AntigravityWorkspaceHook
             return;
         }
         if (File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("antigravity"))))
-            new DispatchCatalog(dataRoot,origin:"antigravity").IdleCoordinator(chat,Field("terminationReason")=="model_stop" &&
-                root.TryGetProperty("fullyIdle",out var idle) && idle.ValueKind==JsonValueKind.True);
+            new DispatchCatalog(dataRoot,origin:"antigravity").IdleCoordinator(chat,stopped);
     }
 
     // An upgrade can land after the original chat already stopped. Reconstruct its subscription from real tool calls.

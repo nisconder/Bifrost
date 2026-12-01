@@ -49,6 +49,18 @@ internal sealed partial class ProjectStore
 
 internal sealed partial class DispatchCatalog
 {
+    internal void ObserveWorkerIdle(string chat,bool idle)
+    {
+        int changed=InTransaction(tx=>idle
+            ? Execute(tx,"""
+                INSERT OR IGNORE INTO idle_chats(chat,observed)
+                SELECT $p0,$p1 WHERE EXISTS(SELECT 1 FROM wakes w JOIN drafts d ON w.draft=d.id
+                    WHERE w.chat=$p0 AND w.attempts>0 AND d.state IN ('running','complete'))
+                """,chat,Now)
+            : Execute(tx,"DELETE FROM idle_chats WHERE chat=$p0",chat));
+        if (idle && changed>0) DispatchSignal.Notify(root,DispatchSignal.ForOrigin(Origin));
+    }
+
     internal PlanProgress Resume(string id,string agent)
     {
         var draft=ReadDraft(id);
@@ -80,9 +92,10 @@ internal sealed partial class DispatchCatalog
     private void ReconcileContinuations(PlanProposal draft,ProjectStore board,string? expediteAgent=null)
     {
         var workers=InTransaction(tx=>Select(tx,"""
-            SELECT ticket,agent FROM wakes WHERE draft=$p0 AND attempts>0 AND chat NOT LIKE 'new:%'
+            SELECT ticket,agent,COALESCE((SELECT observed FROM idle_chats i WHERE i.chat=wakes.chat),0)
+            FROM wakes WHERE draft=$p0 AND attempts>0 AND chat NOT LIKE 'new:%'
               AND ($p1 IS NULL OR agent=$p1)
-            """,r=>(Ticket:r.GetString(0),Agent:r.GetString(1)),draft.DraftId,expediteAgent),true);
+            """,r=>(Ticket:r.GetString(0),Agent:r.GetString(1),IdleSince:r.GetInt64(2)),draft.DraftId,expediteAgent),true);
         foreach (var worker in workers)
         {
             var waiting=InTransaction(tx=>Select(tx,"SELECT task,signal FROM continuations WHERE ticket=$p0 AND state NOT IN ('received','permission_blocked','closed')",
@@ -107,26 +120,32 @@ internal sealed partial class DispatchCatalog
             bool codexQueue=Origin=="antigravity";
             if (board.ReadyToResume(worker.Agent,expediteAgent is not null,codexQueue) is not { } signal) continue;
             // A connected work_next receives the commit over A2A. Avoid queueing an extra model turn while it is claiming.
-            if (Origin=="antigravity" && expediteAgent is null && board.HasLiveReader(worker.Agent)) continue;
-            InTransaction(tx=>
+            bool knownIdle=worker.IdleSince>0;
+            if ((codexQueue || knownIdle) && expediteAgent is null && board.HasLiveReader(worker.Agent,worker.IdleSince)) continue;
+            bool queued=InTransaction(tx=>
             {
                 if (Scalar(tx,"SELECT 1 FROM wakes WHERE ticket=$p0 AND state='started' AND chat NOT LIKE 'new:%'",worker.Ticket) is null)
                     return false;
                 Execute(tx,"INSERT OR IGNORE INTO continuations(ticket,task,signal,due,state) VALUES($p0,$p1,$p2,$p3,'waiting')",
-                    worker.Ticket,signal.Task,signal.Sequence,Now+(Origin=="antigravity"?1000:15_000));
+                    worker.Ticket,signal.Task,signal.Sequence,Now+(codexQueue || knownIdle ? 0 : 15_000));
                 // A native queue acknowledgement is durable. More events use the same inbox, so one pending
                 // notification covers them until the original worker checks in or consumes the signal.
                 if (Execute(tx,"""
                     UPDATE continuations SET state='queued' WHERE ticket=$p0 AND task=$p1 AND signal=$p2
-                      AND ((state='waiting' AND (due<=$p3 OR $p4=1)) OR
+                      AND ((state='waiting' AND (due<=$p3 OR $p4=1 OR $p6=1)) OR
                            ($p5=0 AND state='sent' AND due<=$p3 AND (attempts<2 OR $p4=1)))
                       AND NOT EXISTS(SELECT 1 FROM continuations other WHERE other.ticket=$p0 AND
                           (other.state IN ('sending','queued') OR ($p5=1 AND other.state IN ('sent','uncertain'))))
-                    """,worker.Ticket,signal.Task,signal.Sequence,Now,expediteAgent is null?0:1,codexQueue?1:0)==0) return false;
+                    """,worker.Ticket,signal.Task,signal.Sequence,Now,expediteAgent is null?0:1,codexQueue?1:0,knownIdle?1:0)==0) return false;
                 // Reuse the existing ticket and its known UUID. This queue is also understood by a sidecar loaded before this upgrade.
                 Execute(tx,"UPDATE wakes SET state='queued',touched=$p1,detail=NULL WHERE ticket=$p0",worker.Ticket,Now);
                 return true;
             });
+            if (queued && expediteAgent is not null)
+            {
+                DispatchSignal.Notify(root,DispatchSignal.ForOrigin(Origin));
+                DispatchSignal.Notify(root,DispatchChannel.Progress);
+            }
         }
     }
 }

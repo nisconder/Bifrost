@@ -83,7 +83,9 @@ internal sealed partial class ProjectStore : SqliteStore
         Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 AND host=$p1",agent,host) is not null,true);
     internal string? MemberHost(string name)=>InTransaction(tx=>(string?)Scalar(tx,"SELECT host FROM members WHERE name=$p0",name),true);
     private static void Contact(SqliteTransaction tx,string name)=>Execute(tx,"INSERT INTO worker_contact(name,seen) VALUES($p0,$p1) ON CONFLICT(name) DO UPDATE SET seen=excluded.seen",name,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-    internal bool HasLiveReader(string name)=>InTransaction(tx=>Scalar(tx,"SELECT 1 FROM worker_contact WHERE name=$p0 AND seen>=$p1",name,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-10_000) is not null,true);
+    internal bool HasLiveReader(string name,long idleSince=0)=>InTransaction(tx=>Scalar(tx,
+        "SELECT 1 FROM worker_contact WHERE name=$p0 AND seen>=$p1 AND seen>$p2",name,
+        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-10_000,idleSince) is not null,true);
 
     private static void Attach(SqliteTransaction tx, string name, ProjectRoute route) => Execute(tx,
         "UPDATE members SET port=$p1,instance=$p2,wake_token=$p3 WHERE name=$p0", name, route.Port, route.Instance, route.Token);
