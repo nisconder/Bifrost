@@ -2,7 +2,7 @@
 
 让同一台 Windows 电脑上的 Codex 与 Antigravity 桌面对话合作。两端都能拟计划，你在发起聊天确认后，桥唤起工程对应的工作聊天，结果回到发起方。其他支持 stdio MCP 的本机宿主可以按工程加入。发布包也包含两个用于演示 A2A 收发的 WPF 窗口。
 
-下载 [Windows x64 发布包](https://github.com/nisconder/Bifrost/releases/tag/v0.1.0)。运行需要 .NET 10 Desktop 与 ASP.NET Core Runtime。从源码构建需要 .NET 10 SDK。Bifrost 的 MCP 服务名仍是 `harness_bridge`，已有配置和工程票据可继续使用。
+Windows x64 用户可以在发布页下载程序包、示例工程和 SHA-256 校验清单。运行程序需要 .NET 10 Desktop 与 ASP.NET Core Runtime，从源码构建需要 .NET 10 SDK。默认 MCP 服务名为 `harness_bridge`。[下载最新 Release](https://github.com/nisconder/Bifrost/releases/latest)
 
 ## 架构
 

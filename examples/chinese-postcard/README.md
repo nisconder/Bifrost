@@ -13,10 +13,10 @@
 
 ## 离线核验
 
-从仓库根目录运行以下命令。它只用 Python 3 标准库，逐字节重算成品，校验两个文件的 SHA-256，再核对四项任务的提交者、交接次序和第二轮回复。
+进入源码或示例压缩包中的 `chinese-postcard` 目录，运行以下命令。它只用 Python 3 标准库，逐字节重算成品，校验两个文件的 SHA-256，再核对四项任务的提交者、交接次序和第二轮回复。
 
 ```shell
-python examples/chinese-postcard/verify.py
+python verify.py
 ```
 
 ## 用自己的桌面对话复跑
