@@ -5,9 +5,14 @@ namespace HarnessBridge;
 
 public sealed record ChatTarget(string Agent,string? ConversationId=null,bool Dedicated=false,string Host="antigravity",int Slot=0);
 public sealed record DraftContent(string Project,string Coordinator,string Plan,string Context,WorkItem[] Tasks,ChatTarget[] Targets,string? Workspace=null,DivisionPreview? Division=null,string CoordinatorHost="codex",bool PublishedBoard=false,string? WorkspaceAccess=null,string? ReasoningEffort=null);
+public sealed record ExecuteDraftArguments(string DraftId,int Revision);
+public sealed record ExecuteDraftCall(string Tool,ExecuteDraftArguments Arguments);
 public sealed record PlanProposal(string DraftId,int Revision,string State,DraftContent Content)
 {
     public string RunProject => Content.PublishedBoard ? Content.Project : "HB-" + DraftId;
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ExecuteDraftCall? AfterConfirmation => State=="draft"
+        ? new(PlanDispatch.ExecuteTool,new(DraftId,Revision)) : null;
 }
 public sealed record DesktopVisibility(bool WorkspaceRequested,bool ChatRequested,string? Issue);
 public sealed record StartPermissionDenial(string Server,DateTimeOffset At,int HostStep);

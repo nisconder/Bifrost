@@ -7,6 +7,11 @@ namespace HarnessBridge;
 
 public static class AntigravitySidecar
 {
+    internal const string ProgramName = "agentapi";
+    internal static string OperationFor(bool create) => create ? "new-conversation" : "send-message";
+    private static readonly string[] ProgramFiles = OperatingSystem.IsWindows()
+        ? [ProgramName+".exe",ProgramName+".bat",ProgramName+".cmd"] : [ProgramName];
+
     internal sealed record DeliveryResult(string State,string? Detail=null,string? CreatedChat=null);
 
     internal static string? CreatedConversation(string receipt)
@@ -71,7 +76,7 @@ public static class AntigravitySidecar
         {
             string absolute = dir.Trim().Trim('"');
             if (!Path.IsPathFullyQualified(absolute)) continue;
-            foreach (string filename in OperatingSystem.IsWindows() ? new[]{"agentapi.exe","agentapi.bat","agentapi.cmd"} : new[]{"agentapi"})
+            foreach (string filename in ProgramFiles)
             {
                 string path = Path.Combine(absolute,filename);
                 if (File.Exists(path)) return path;
@@ -119,7 +124,7 @@ public static class AntigravitySidecar
             return new("settings_blocked",issue);
         string? shim = FindAgentApi();
         if (shim is null) return new("queued","等待 Antigravity sidecar 提供 agentapi。");
-        var args=new List<string>{create?"new-conversation":"send-message"};
+        var args=new List<string>{OperationFor(create)};
         args.Add(create?"--title="+DispatchCatalog.DedicatedTitle(chat):Guid.ParseExact(chat,"D").ToString("D"));
         var start = new ProcessStartInfo { FileName=shim,UseShellExecute=false,CreateNoWindow=true,
             RedirectStandardOutput=true,RedirectStandardError=true };

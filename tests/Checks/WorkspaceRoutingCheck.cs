@@ -25,6 +25,8 @@ internal static class WorkspaceRoutingCheck
         string old=Path.Combine(root,"旧工程"),other=Path.Combine(root,"另一个工程"),created=Id();
         var fresh=(TargetChoice)PlanDispatch.ReadWorkspace(data,"targets",folder,"builder");
         Check(fresh.Target.Dedicated && Directory.Exists(data)==false,"read-only preview created storage");
+        Check(fresh.AntigravityDesktop is {NativeProgram:"agentapi",PlannedOperation:"new-conversation",ModelSelection:"inherit_chat",CanVerifyModel:false,StandaloneCliFallback:false},
+            "compatibility preview gave a new desktop chat unsupported model or CLI capabilities");
         Directory.CreateDirectory(data);
         string mock=Path.Combine(root,"routing mock"),log=Path.Combine(data,"host.log");
         Directory.CreateDirectory(mock);
@@ -51,20 +53,37 @@ internal static class WorkspaceRoutingCheck
             await Observe(user,data,Id(),old,"antigravity-cli");
             var one=await Call(lead,"plan_targets",new {workspace=old},ct:ct);
             Check(one.GetProperty("target").GetProperty("conversationId").GetString()==first,"desktop-only workspace discovery failed");
+            var capabilities=await Call(lead,"bridge_capabilities",new {},ct:ct);
+            foreach (var response in new[]{capabilities,one})
+            {
+                var route=response.GetProperty("antigravityDesktop");
+                Check(route.GetProperty("nativeProgram").GetString()=="agentapi" && route.GetProperty("draftTool").GetString()=="plan_draft" &&
+                    route.GetProperty("dispatchTool").GetString()=="plan_execute" && route.GetProperty("modelSelection").GetString()=="inherit_chat" &&
+                    !route.GetProperty("canVerifyModel").GetBoolean() && !route.GetProperty("standaloneCliFallback").GetBoolean(),
+                    "the Codex coordinator or the matched desktop target advertised an unsupported route");
+            }
+            Check(one.GetProperty("antigravityDesktop").GetProperty("plannedOperation").GetString()=="send-message","existing chat preview chose the wrong native operation");
             await Observe(user,data,second,old,"antigravity");
             var multiple=await Call(lead,"plan_targets",new {workspace=old},ct:ct);
             Check(multiple.GetProperty("candidates").GetArrayLength()==2 && multiple.GetProperty("target").GetProperty("dedicated").GetBoolean(),"ambiguous chat silently selected");
             var tasks=new[]{new WorkItem("build","builder","交付网页","给出文件位置")};
-            var draft=await Call(lead,"plan_draft",new {project="网页",workspace=folder,plan="实现首页",context="验收首页标题",tasks},ct:ct);
+            var newChoice=await Call(lead,"plan_targets",new {workspace=folder},ct:ct);
+            var newRoute=newChoice.GetProperty("antigravityDesktop");
+            Check((await Call(lead,"plan_runs",new {workspace=folder},ct:ct)).GetArrayLength()==0 && !File.Exists(log),"preview created a draft or sent work");
+            var draft=await Call(lead,newRoute.GetProperty("draftTool").GetString()!,
+                new {project="网页",workspace=folder,plan="实现首页",context="偏好 Carbon Medium，按桌面设置执行",tasks},ct:ct);
             string id=draft.GetProperty("draftId").GetString()!;
             var before=await Call(lead,"plan_runs",new {workspace=folder},ct:ct);
             Check(before[0].GetProperty("state").GetString()=="draft" && !File.Exists(log),"planning created a chat or lost the draft");
-            var begun=await Call(lead,"plan_execute",new {draftId=id,revision=1},ct:ct);
+            var next=draft.GetProperty("afterConfirmation");
+            Check(next.GetProperty("arguments").GetProperty("draftId").GetString()==id && next.GetProperty("arguments").GetProperty("revision").GetInt32()==1,
+                "confirmation instructions lost the approved draft or revision");
+            var begun=await Call(lead,next.GetProperty("tool").GetString()!,next.GetProperty("arguments"),ct:ct);
             string run=begun.GetProperty("progress").GetProperty("runProject").GetString()!;
             var db=new DispatchCatalog(data);
             while (db.Status(id).Deliveries.Single().ConversationId!=created) await Task.Delay(80,ct);
             string kickoff=File.ReadAllLines(log).Single();
-            Check(kickoff.StartsWith("new-conversation --title="+fresh.CreatedTitle+" Harness Bridge dispatch "),"new chat has no searchable title or kickoff");
+            Check(kickoff.StartsWith(newRoute.GetProperty("plannedOperation").GetString()+" --title="+fresh.CreatedTitle+" Harness Bridge dispatch "),"sidecar diverged from preview or lost the title");
             string ticket=kickoff.Split("Harness Bridge dispatch ")[1][..32];
             var worker=await Call(work,"work_start",new {ticket},ct:ct);
             string member=worker.GetProperty("member").GetString()!;
@@ -111,7 +130,7 @@ internal static class WorkspaceRoutingCheck
         await RecoverNativeReceipt(root,user,folder,exe,ct);
         await CheckCreationProject(root,user,folder,exe,ct);
         await StartPermissionCheck.Run(root,ct);
-        Console.WriteLine("PASS no-ID workspace routing, native desktop hook, ambiguous/cross-workspace isolation, confirmation-only new chat, searchable title, stable binding, recover lost creation receipt, real artifact path and per-project status.");
+        Console.WriteLine("PASS desktop native program and operations match preview, confirmation call runs unchanged, model-preference dispatch receives an original artifact, desktop-only discovery, cross-workspace isolation, stable binding and creation recovery.");
     }
 
     private static async Task CheckCreationProject(string root,string user,string folder,string exe,CancellationToken ct)

@@ -45,6 +45,8 @@ internal static class DispatchCheck
             string id=Value(draft,"draftId");
             var version=await Call(lead,"plan_draft",new {project,plan="定稿",context=marker,tasks,collaboration,draftId=id,baseRevision=1},ct:ct);
             Assert(version.GetProperty("revision").GetInt32()==2,"revision missing");
+            Assert(version.GetProperty("afterConfirmation").GetProperty("arguments").GetProperty("revision").GetInt32()==2,
+                "revised draft advertised the old confirmation arguments");
             await Call(lead,"plan_execute",new {draftId=id,revision=1},true,ct);
             await Until(async()=>(await Call(lead,"plan_status",new {draftId=id},ct:ct)).GetProperty("sidecarOnline").GetBoolean(),ct);
             Assert(!File.Exists(log),"draft or stale approval sent a message");
@@ -155,6 +157,9 @@ internal static class DispatchCheck
         string id=Value(draft,"draftId");
         Assert(db.ReadDraft(id).Content.Coordinator=="lead" && db.Claim() is null,"legacy draft was not inert or ignored its default coordinator");
         db.Beat(); // Isolated test profile stands in for an online desktop service.
+        var confirmation=draft.GetProperty("afterConfirmation");
+        Assert(Value(confirmation,"tool")=="plan_execute" && Value(confirmation.GetProperty("arguments"),"draftId")==id,
+            "legacy draft did not name the same bridge tool and draft as MCP");
         var approved=await Invoke("execute",new {draftId=id.ToUpperInvariant(),revision=1});
         string run=Value(approved.GetProperty("progress"),"runProject");
         var job=db.Claim() ?? throw new InvalidOperationException("old chat did not dispatch");

@@ -5,6 +5,8 @@ public sealed record HarnessHost(string Id, bool ProjectTools, bool PlanCoordina
     public Guid CoreModuleId => typeof(HarnessHost).Module.ModuleVersionId;
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? DataRoot { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AntigravityDesktopRoute? AntigravityDesktop => Id=="codex" ? new() : null;
 
     public static HarnessHost Describe(string? id)
     {

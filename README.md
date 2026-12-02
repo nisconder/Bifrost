@@ -34,7 +34,9 @@ AGY 已用共享任务板发布过计划时，在原聊天使用 `plan_execute(p
 
 Codex 侧使用本机 App Server 的 thread/list、thread/resume、thread/start 与 turn/start。适配器从 PATH 或运行中的桌面安装目录发现 Codex，也支持用 HARNESSBRIDGE_CODEX_CLI 指定可执行文件的绝对路径。正式接单和交付记录见 plan_status.originalHandoff。宿主要求额外权限时，原任务保留以便续接。[Codex App Server](https://developers.openai.com/codex/app-server/)
 
-**一次性接入**　将 Windows 发布包解压到固定目录，按下方「接入真实会话」配置两个宿主的 `harness_bridge` MCP。在发布目录运行 `.\Install-Dispatch.ps1`，为当前用户安装 Codex 技能、本地 Antigravity 插件 **Harness Bridge** 和负责唤起对话的 sidecar。Antigravity App 可在 **Customizations → Installed** 找到插件，CLI 可在 `/plugins` 的 Installed 页或用 `agy plugin list` 查看。原对话的后台派工使用桌面 App。移动发布目录后请重跑安装并更新宿主的 MCP 路径。[Antigravity 插件文档](https://antigravity.google/docs/plugins/)
+**一次性接入**　将 Windows 发布包解压到固定目录，按下方「接入真实会话」配置两个宿主的 `harness_bridge` MCP。在发布目录运行 `.\Install-Dispatch.ps1`，为当前用户安装 Codex 技能、本地 Antigravity 插件 **Harness Bridge** 和负责唤起对话的 sidecar。在 Antigravity App 的 **Customizations → Installed** 可以找到插件。移动发布目录后请重跑安装并更新宿主的 MCP 路径。[Antigravity 插件文档](https://antigravity.google/docs/plugins/)
+
+**派给 AGY 写稿或试模型**　在 Codex 说明任务和模型偏好。`plan_targets` 返回本工程的桌面对话、该用的 MCP 工具和预定的原生操作。`plan_draft` 返回 `afterConfirmation`，其中包含当前草案的 `plan_execute` 调用及参数。确认后由桥的 sidecar 调用 `agentapi send-message` 续接已有对话，或调用 `agentapi new-conversation` 建立专用对话。AGY 沿用桌面聊天设置，当前桥无法核验其实际型号。回到 Codex 可以查看原作者的交付回执。
 
 **从需求到交付**　在工程的 Codex 聊天里可以这样提需求。
 

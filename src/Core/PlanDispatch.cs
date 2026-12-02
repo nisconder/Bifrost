@@ -5,6 +5,8 @@ public sealed record WorkOffer(string State,string? DraftId=null,ProjectMember? 
 
 public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projects)
 {
+    public const string DraftTool = "plan_draft";
+    public const string ExecuteTool = "plan_execute";
     private readonly DispatchCatalog catalog = new(ProjectCoordinator.DataRoot(options),origin:options.Side=="antigravity"?"antigravity":"codex");
 
     private void RequirePlanner()

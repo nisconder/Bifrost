@@ -88,6 +88,7 @@ internal static class ReverseDispatchCheck
             await using var worker=await Host("codex");
             async Task<JsonElement> Lead(string tool,object input)=>await Call(lead,tool,input,ct:ct);
             var choice=await Lead("plan_targets",new {workspace=folder});
+            Check(!choice.TryGetProperty("antigravityDesktop",out _),"Codex target incorrectly inherited Antigravity model restrictions");
             Check(choice.GetProperty("target").GetProperty("conversationId").GetString()==chat &&
                 choice.GetProperty("candidates").GetArrayLength()==1,"reverse discovery crossed project or client identities");
             var tasks=new[]{new WorkItem("proof","builder","return token","matches"),new WorkItem("verify","lead","verify","checked",["proof"])};

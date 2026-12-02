@@ -114,6 +114,8 @@ var server=host.Services.AddMcpServer(o => o.ServerInstructions = harness.PairMa
     "Keep the approved ownership. If the worker is blocked, arrange handoff of its own files or text and wait. "+
     "Only report collaboration acceptance after matching original owner submissions, shipped artifacts and independent tests. "+
     "Use harness_bridge MCP and its native transports for inter-agent communication and diagnosis. "+
+    "For every Antigravity task, including writing and model trials, use this MCP server's plan_targets and plan_draft. After approval call the tool and arguments in afterConfirmation. The bridge sidecar owns the agentapi delivery to the desktop chat. "+
+    "The route inherits the desktop chat's model and cannot verify its identity. Explain that when a specific model is requested. The standalone agy CLI and its model list are outside this route. "+
     "If an answered task stays queued, use plan_resume for its original agent and poll plan_status. Never use Computer Use, browser automation, or simulated input to operate the peer chat. Report host permission requests through the bridge. "+
     "After the user confirms (such as 执行), call plan_execute on the displayed revision, then work_next until complete. "+
     "A Codex or Antigravity chat receiving a dispatch ticket calls work_start, work_next and work_finish. The coordinator waits on work_next and reports the actual returned result in its original chat. "+

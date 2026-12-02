@@ -1,11 +1,19 @@
 ---
 name: harness-dispatch
-description: 用户要 Codex 和 Antigravity 或其他 MCP 宿主一起做工程、接续协作、查询任务或查找产物时，从首版计划明确分工，按工程定位工作对话，确认后派工并按原作者验收。
+description: 在 Codex 中向 Antigravity 桌面对话委派任务（包括写稿、评审、指定模型试用），或与其他 MCP 宿主协作时使用。通过 Bifrost 定位工程聊天、确认派工并查收原作者结果。
 ---
 
 # 在 Codex 安排和查收工程协作
 
-确认分工时说明执行方思考深度。Codex 工作聊天可在草案中用 reasoningEffort 指定模型原生档位。现有 AGY 聊天沿用宿主设置。
+## 委派给 Antigravity
+
+“用 Antigravity 写一段文字”“试试 Carbon Medium”等请求都派给工程的 Antigravity 桌面对话。调用本工程的 Bifrost MCP 服务（默认 `harness_bridge`），后续沿用这个服务名。
+
+1. 用 `plan_targets(workspace, agent, host="antigravity")` 定位对话，用 `plan_preview` 核对分工。这两步都只是预览。
+2. 把展示过的任务交给同一服务的 `plan_draft`。用户确认后调用草案 `afterConfirmation.tool`，原样传入 `afterConfirmation.arguments`。旧版草案返回 `draftId` 和 `revision`，使用这两个值调用同一服务的 `plan_execute`。一轮“执行”覆盖已展示的计划。
+3. 桥的 sidecar 负责调用 `agentapi`。已有桌面对话用 `send-message`，需要新建时用 `new-conversation`。Codex 使用返回的 `member` 调用 `work_next` 等待原作者，经 `plan_status.originalHandoff` 核对交付回执。未收到回执时报告原工程及当前状态。
+
+模型试用也使用上述调用。把用户偏好写进计划，按 `plan_targets.antigravityDesktop` 的 `modelSelection` 和 `canVerifyModel` 说明实际可核验的范围。当前 AGY 桌面沿用目标聊天设置，型号未核验。若型号是硬条件，在预览说明限制并保留待确认状态。独立 `agy` / `agy.exe` CLI 的帮助、版本、模型清单或无头输出均不参与本流程。诊断和续办仍查询桥的原票。反向派给 Codex 的任务可以在草案中用 `reasoningEffort` 指定原生档位。
 
 已有工作聊天通过原生接口在后台续接。若同一票据已有待消费提醒，继续从 work_next 读原任务。前序文件更新、等待时间和查看进度都无需手动引导或再发启动消息。遇到具体的宿主权限障碍，用一次 work_block 记录操作、所需范围和原任务号，在已授权范围内处理独立工作。
 
@@ -25,7 +33,7 @@ description: 用户要 Codex 和 Antigravity 或其他 MCP 宿主一起做工程
 
 ## 工程通信使用桥接口
 
-配对、派工、询问、答复、读状态和续接一律走 harness_bridge MCP、已安装的兼容命令和 Antigravity 原生 sidecar。禁止为这些操作调用 Computer Use、操作系统 UI 自动化、浏览器控制或模拟键鼠。工程所需的界面验收与操作对方聊天是两件事。
+配对、派工、询问、答复、读状态和续接走 `harness_bridge` MCP。旧清单的兼容入口仅指本技能 `runner.json.command` 指向的 Bifrost `HarnessBridge.Mcp` 及下文列出的 `--plan-*` 操作。禁止为这些操作调用 Computer Use、操作系统 UI 自动化、浏览器控制或模拟键鼠。
 
 work_answer 返回后，原工作项会从 blocked 回到 queued。remoteAcks 只表示适配器收到了信号。若同伴尚未重新领取，后台会在短暂等待后向同一个已确认聊天发续接提醒。也可在本回合调用 plan_resume(draftId, agent)，然后继续 work_next，同时用 plan_status 查看 continuations 的任务号、事件号和状态。sent 表示宿主收到提醒，received 表示工作成员实际重新领取。相同事件重复调用复用同一提醒。依赖未完成、仍有未答问题或宿主要求人工批准时，报告具体阻塞并保留原任务与权限。权限问题由相应宿主处理。无需打开对方窗口。
 

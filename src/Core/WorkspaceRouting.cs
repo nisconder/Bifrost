@@ -1,11 +1,30 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 
 namespace HarnessBridge;
 
 public sealed record WorkspaceChat(string ConversationId,DateTimeOffset LastSeen,string? Title=null,string? Model=null,string? ReasoningEffort=null);
-public sealed record TargetChoice(ChatTarget Target,string Reason,List<WorkspaceChat> Candidates,string? CreatedTitle=null,string? BusyDraft=null);
+public sealed record AntigravityDesktopRoute
+{
+    public string DraftTool => PlanDispatch.DraftTool;
+    public string DispatchTool => PlanDispatch.ExecuteTool;
+    public string Transport => "desktop_sidecar";
+    public string NativeProgram => AntigravitySidecar.ProgramName;
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? PlannedOperation { get; init; }
+    public string ModelSelection => "inherit_chat";
+    public bool CanVerifyModel => false;
+    public bool StandaloneCliFallback => false;
+}
+
+public sealed record TargetChoice(ChatTarget Target,string Reason,List<WorkspaceChat> Candidates,string? CreatedTitle=null,string? BusyDraft=null)
+{
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public AntigravityDesktopRoute? AntigravityDesktop => Target.Host=="antigravity"
+        ? new() { PlannedOperation=AntigravitySidecar.OperationFor(Target.Dedicated) } : null;
+}
 
 internal sealed partial class DispatchCatalog
 {
