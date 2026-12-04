@@ -35,8 +35,12 @@ internal sealed partial class ProjectStore : SqliteStore
                 INSERT INTO event_clock(seq,at) VALUES(new.seq,CAST(unixepoch('subsec')*1000 AS INTEGER));
             END;
             CREATE INDEX IF NOT EXISTS events_to ON events(recipient,seq);
+            CREATE INDEX IF NOT EXISTS events_by_task ON events(task,seq);
             CREATE UNIQUE INDEX IF NOT EXISTS message_keys ON events(actor,reference) WHERE kind IN ('message','note');
             CREATE TABLE IF NOT EXISTS delivery_evidence(seq INTEGER PRIMARY KEY REFERENCES events(seq),data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS task_reviews(completion INTEGER PRIMARY KEY REFERENCES events(seq),
+                task TEXT NOT NULL REFERENCES tasks(id),request INTEGER NOT NULL UNIQUE REFERENCES events(seq));
+            CREATE INDEX IF NOT EXISTS reviews_by_task ON task_reviews(task,request DESC);
             CREATE TABLE IF NOT EXISTS wake_baseline(id INTEGER PRIMARY KEY CHECK(id=1),seq INTEGER NOT NULL);
             INSERT OR IGNORE INTO wake_baseline(id,seq) SELECT 1,COALESCE(MAX(seq),0) FROM events;
             """;
@@ -201,4 +205,7 @@ internal sealed partial class ProjectStore : SqliteStore
             return item.Id;
         });
     }
+
+    internal string? CoordinatedProject(string actor)=>InTransaction(tx=>(string?)Scalar(tx,
+        "SELECT b.name FROM board_identity b JOIN plan p ON b.id=p.id WHERE p.owner=$p0",actor),true);
 }

@@ -45,21 +45,27 @@ public sealed class ProjectTools
     public static Task<ProjectChange> Assign(ProjectCoordinator coordination,string member,WorkItem task,CancellationToken ct=default)
         => Run(() => coordination.AssignAsync(member,task,ct));
 
+    [McpServerTool(Name="work_rework"),Description("原协调者按任务号把失败用例退回原负责人，沿用原工程、票据和聊天。completionEvent 取最近一次实际交付的事件号，相同反馈重试只登记一次。")]
+    public static Task<ProjectChange> Rework(ProjectCoordinator coordination,string member,string taskId,long completionEvent,string feedback,CancellationToken ct=default)
+        => Run(()=>coordination.ReworkAsync(member,taskId,completionEvent,feedback,ct));
+
     [McpServerTool(Name="work_next"), Description("领取/恢复一项本人的可做任务，同时收取定向消息。没有事件时阻塞等待。优先处理 question，用 work_answer 回答。处理完这批事件才把返回的 cursor 作为下次 after。work/resume 执行 assignment 并提交结果；events 处理后继续；timeout 续等；complete 才结束。")]
     public static Task<WorkTurn> Next(ProjectCoordinator coordination,string member,long? after=null,int waitSeconds=25,CancellationToken ct=default)
         => Run(() => coordination.NextAsync(member,after,waitSeconds,ct));
 
     [McpServerTool(Name="work_finish"), Description("按验收条件完成自己已领取的任务。result 给出实际产物、文件/提交和验证结果。自动把结果共享给项目成员并解除下游依赖。")]
-    public static Task<ProjectChange> Finish(ProjectCoordinator coordination,string member,string taskId,string result,TaskEvidence? evidence=null,CancellationToken ct=default)
-        => Run(() => coordination.FinishAsync(member,taskId,result,ct,evidence));
+    public static Task<ProjectChange> Finish(ProjectCoordinator coordination,string member,string taskId,string result,TaskEvidence? evidence=null,
+        [Description("返工时填 assignment.rework.requestEvent。")] long? reworkEvent=null,CancellationToken ct=default)
+        => Run(() => coordination.FinishAsync(member,taskId,result,ct,evidence,reworkEvent));
 
     [McpServerTool(Name="work_block"), Description("正在执行的任务需要另一成员澄清时调用。写清 question、指定 to 并给稳定的 questionId。该任务暂停，问题自动送达。继续调用 work_next 处理其他任务或等待。")]
     public static Task<ProjectChange> Block(ProjectCoordinator coordination,string member,string taskId,string questionId,string to,string question,CancellationToken ct=default)
         => Run(() => coordination.BlockAsync(member,taskId,questionId,to,question,ct));
 
-    [McpServerTool(Name="work_answer"), Description("按 questionId 回答发给自己的阻塞问题。答复会自动送回并使原任务重新可做，任务包会附上答复原文。")]
-    public static Task<ProjectChange> Answer(ProjectCoordinator coordination,string member,string questionId,string answer,CancellationToken ct=default)
-        => Run(() => coordination.AnswerAsync(member,questionId,answer,ct));
+    [McpServerTool(Name="work_answer"), Description("按 questionId 答复阻塞问题。已有可执行的答复时恢复原任务；仅确认收到、权限仍待处理时传 resolved=false，保留阻塞并通知原负责人。")]
+    public static Task<ProjectChange> Answer(ProjectCoordinator coordination,string member,string questionId,string answer,CancellationToken ct=default,
+        [Description("答复是否已提供可以继续执行的条件。")] bool resolved=true)
+        => Run(() => coordination.AnswerAsync(member,questionId,answer,ct,resolved));
 
     [McpServerTool(Name="work_defer"), Description("让自己正在执行的任务等候一个或多个已派发的子任务。全部完成后自动可领取并携带子任务结果。等待期间继续 work_next 处理独立工作。")]
     public static Task<ProjectChange> Defer(ProjectCoordinator coordination,string member,string taskId,string[] dependsOn,CancellationToken ct=default)

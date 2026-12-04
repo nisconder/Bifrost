@@ -7,6 +7,33 @@ internal sealed partial class DispatchCatalog
     private long closedCursor;
     private long nextClosedAudit;
 
+    internal Action<string> NativeReporter(PlanProposal draft,string agent)
+    {
+        ProjectStore? board=null;
+        return summary=>
+        {
+            try
+            {
+                board??=Board(draft);
+                if (board.RecordNativeAction(agent,draft.Content.Coordinator,summary))
+                    DispatchSignal.Notify(root,DispatchChannel.Progress);
+            }
+            catch (SqliteException e) when (e.SqliteErrorCode is 5 or 6 or 14)
+            { Console.Error.WriteLine("宿主动作暂未记入进度，SQLite "+e.SqliteErrorCode); }
+        };
+    }
+
+    internal PlanProgress? ProgressForProject(string project,string coordinator)
+    {
+        string? id=InTransaction(tx=>(string?)Scalar(tx,"""
+            SELECT id FROM drafts WHERE json_extract(spec,'$.Coordinator')=$p1 AND
+              ((COALESCE(json_extract(spec,'$.PublishedBoard'),0)=0 AND ('HB-' || id)=$p0)
+                OR (json_extract(spec,'$.PublishedBoard')=1 AND json_extract(spec,'$.Project')=$p0))
+            ORDER BY created DESC LIMIT 1
+            """,project,coordinator),true);
+        return id is null?null:Status(id,readOnly:true);
+    }
+
     // Called after the assignment transaction commits. Name matching also covers adopted project boards.
     internal static void AssignmentCommitted(string dataRoot,string? project)
     {

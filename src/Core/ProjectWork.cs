@@ -24,6 +24,13 @@ internal sealed partial class ProjectStore
         new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),Optional(r,5));
     private const string QuestionFields = "id,task,asker,recipient,question,answer";
 
+    private static TaskReview? LatestReview(SqliteTransaction tx,string id)
+    {
+        if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='task_reviews'") is null) return null;
+        return Select(tx,"SELECT r.completion,r.request,e.body FROM task_reviews r JOIN events e ON e.seq=r.request WHERE r.task=$p0 ORDER BY r.request DESC LIMIT 1",
+            r=>new TaskReview(r.GetInt64(0),r.GetInt64(1),r.GetString(2)),id).SingleOrDefault();
+    }
+
     private static WorkStatus? Status(SqliteTransaction tx, string id)
     {
         var row = Select(tx,"SELECT id,assignee,instruction,acceptance,creator,state,result FROM tasks WHERE id=$p0",
@@ -42,12 +49,16 @@ internal sealed partial class ProjectStore
             var time=hasTime?Scalar(tx,"SELECT at FROM event_clock WHERE seq=$p0",n):null;
             return new(n,time is long ms?DateTimeOffset.FromUnixTimeMilliseconds(ms):null);
         }
+        long since=LatestReview(tx,id)?.RequestEvent??0;
+        object? claimed=Scalar(tx,"SELECT MIN(seq) FROM events WHERE task=$p0 AND kind='claimed' AND seq>$p1",id,since);
         var ready=Scalar(tx,"""
             SELECT MAX(e.seq) FROM events e WHERE
-            ((e.kind='assigned' AND e.task=$p0) OR (e.kind='completed' AND EXISTS(SELECT 1 FROM deps d WHERE d.task=$p0 AND d.needs=e.task)))
-            AND NOT EXISTS(SELECT 1 FROM deps d JOIN tasks parent ON parent.id=d.needs WHERE d.task=$p0 AND parent.state!='done')
-            """,id);
-        var timing=new WorkTiming(Moment(ready),Moment(Scalar(tx,"SELECT MIN(seq) FROM events WHERE task=$p0 AND kind='claimed'",id)),
+            (e.seq=$p1 OR (e.kind='assigned' AND e.task=$p0) OR (e.kind IN ('completed','previous_delivery')
+                AND EXISTS(SELECT 1 FROM deps d WHERE d.task=$p0 AND d.needs=e.task)))
+            AND ($p2 IS NULL OR e.seq<$p2)
+            AND ($p2 IS NOT NULL OR NOT EXISTS(SELECT 1 FROM deps d JOIN tasks parent ON parent.id=d.needs WHERE d.task=$p0 AND parent.state!='done'))
+            """,id,since,claimed);
+        var timing=new WorkTiming(Moment(ready),Moment(claimed),
             Moment(Scalar(tx,"SELECT MAX(seq) FROM events WHERE task=$p0 AND kind='completed'",id)));
         return row with { Task = row.Task with { DependsOn = deps },Evidence=evidence,Timing=timing };
     }
@@ -62,11 +73,21 @@ internal sealed partial class ProjectStore
     private static List<ProjectEvent> Notes(SqliteTransaction tx) =>
         Select(tx,$"SELECT {EventFields},{EventEvidence} FROM events WHERE kind='note' ORDER BY seq",ReadEvent);
     private static long Revision(SqliteTransaction tx) => (long)Scalar(tx,"SELECT COALESCE(MAX(seq),0) FROM events")!;
+    internal bool RecordNativeAction(string actor,string lead,string action)=>InTransaction(tx=>
+    {
+        var running=Select(tx,"SELECT id FROM tasks WHERE state='running' AND assignee=$p0 LIMIT 2",r=>r.GetString(0),actor);
+        if (running.Count!=1) return false;
+        string task=running[0];
+        if ((string?)Scalar(tx,"SELECT CASE WHEN kind='native_action' THEN body END FROM events WHERE task=$p0 ORDER BY seq DESC LIMIT 1",task)==action)
+            return false;
+        Event(tx,"native_action",actor,lead,task,null,action);
+        return true;
+    });
     internal bool Finished() => InTransaction(tx => Scalar(tx,
         "SELECT 1 FROM plan WHERE id=1 AND NOT EXISTS(SELECT 1 FROM tasks WHERE state!='done')") is not null,true);
     internal long ReturnSignal(string owner) => InTransaction(tx=>(long)Scalar(tx,"""
         SELECT COALESCE(MAX(seq),0) FROM events WHERE actor!=$p0 AND
-        (kind='completed' OR (kind IN ('question','answer','message') AND recipient=$p0)) AND
+        (kind='completed' OR (kind IN ('question','answer','block_update','message') AND recipient=$p0)) AND
         seq>COALESCE((SELECT ack FROM members WHERE name=$p0),0) AND
         seq>COALESCE((SELECT MAX(seq) FROM events WHERE actor=$p0 AND kind='completed'),0)
         """,owner)!,true);
@@ -90,7 +111,18 @@ internal sealed partial class ProjectStore
                 byId.GetValueOrDefault(item.Id)?.State??"missing",receipt?.Actor,receipt?.Host,receipt?.Seq));
         }
         var extra=work.Select(w=>w.Task.Id).Except(approved.Tasks.Select(t=>t.Id)).ToArray();
-        return (work,new OriginalHandoff(receipts,extra),Activity(tx,approved.Coordinator,work));
+        var added=new List<OwnerSubmission>();
+        foreach (string id in extra)
+        {
+            var row=byId[id];
+            string owner=row.Task.Assignee;
+            var receipt=completed.GetValueOrDefault(id);
+            string host=owner==approved.Coordinator?approved.CoordinatorHost:
+                approved.Targets.FirstOrDefault(t=>t.Agent==owner)?.Host ??
+                (string?)Scalar(tx,"SELECT host FROM members WHERE name=$p0",owner)??"unbound";
+            added.Add(new(id,owner,host,row.State,receipt?.Actor,receipt?.Host,receipt?.Seq));
+        }
+        return (work,new OriginalHandoff(receipts,extra){AdditionalSubmissions=added},Activity(tx,approved.Coordinator,work));
     },true);
 
     internal ProjectView Snapshot(string actor) => InTransaction(tx =>
@@ -137,13 +169,43 @@ internal sealed partial class ProjectStore
         });
     }
 
-    internal string Finish(string actor, string task, string result,TaskEvidence? evidence=null)
+    internal long RequestRework(string actor,string task,long completionEvent,string feedback)
+    {
+        Body(feedback);
+        return InTransaction(tx=>
+        {
+            if (RequirePlan(tx).Owner!=actor) throw new InvalidOperationException("请由原计划协调者退回任务。");
+            CheckFileHandoff(tx,feedback);
+            var old=Select(tx,"SELECT r.task,r.request,e.body FROM task_reviews r JOIN events e ON e.seq=r.request WHERE r.completion=$p0",
+                r=>(Task:r.GetString(0),Request:r.GetInt64(1),Feedback:r.GetString(2)),completionEvent).SingleOrDefault();
+            if (old.Request!=0)
+            {
+                if (old.Task!=task || old.Feedback!=feedback) throw new InvalidOperationException("这次交付已有不同反馈，请查看最近交付。");
+                return old.Request;
+            }
+            var row=Status(tx,task)??throw new ArgumentException("未找到原任务。");
+            if (row.State!="done" || Scalar(tx,"SELECT 1 FROM events WHERE seq=$p0 AND task=$p1 AND kind='completed' AND actor=$p2",
+                completionEvent,task,row.Task.Assignee) is null)
+                throw new InvalidOperationException("请针对原负责人最近一次实际交付提交反馈。");
+            // Keep the original sequence, author, timestamp, text and evidence. Older readers expect one current completion.
+            Execute(tx,"UPDATE events SET kind='previous_delivery' WHERE seq=$p0",completionEvent);
+            Execute(tx,"UPDATE tasks SET state='queued',result=NULL WHERE id=$p0",task);
+            Event(tx,"message",actor,row.Task.Assignee,task,null,feedback);
+            long request=Revision(tx);
+            Execute(tx,"INSERT INTO task_reviews(completion,task,request) VALUES($p0,$p1,$p2)",completionEvent,task,request);
+            return request;
+        });
+    }
+
+    internal string Finish(string actor, string task, string result,TaskEvidence? evidence=null,long? reworkEvent=null)
     {
         Body(result);
         var data=EvidenceJson(evidence,true);
         return InTransaction(tx =>
         {
             var row = Owned(tx,task,actor);
+            if (LatestReview(tx,task)?.RequestEvent!=reworkEvent)
+                throw new InvalidOperationException("返工交付必须带当前 work_next.assignment.rework.requestEvent，原交付不会覆盖新一轮。");
             if (row.State == "done" && row.Result == result)
             {
                 long seq=(long)Scalar(tx,"SELECT seq FROM events WHERE kind='completed' AND task=$p0",task)!;
@@ -183,7 +245,7 @@ internal sealed partial class ProjectStore
         });
     }
 
-    internal string Answer(string actor, string id, string answer)
+    internal string Answer(string actor, string id, string answer, bool resolved=true)
     {
         Body(answer);
         return InTransaction(tx =>
@@ -191,6 +253,15 @@ internal sealed partial class ProjectStore
             var question = Select(tx,$"SELECT {QuestionFields} FROM questions WHERE id=$p0",ReadQuestion,id).SingleOrDefault()
                 ?? throw new ArgumentException("未找到此问题。");
             if (question.To != actor) throw new InvalidOperationException("此问题发给了另一位成员。");
+            if (!resolved)
+            {
+                if (Scalar(tx,"SELECT 1 FROM events WHERE task=$p0 AND reference=$p1 AND kind='block_update' AND body=$p2",question.TaskId,id,answer) is not null)
+                    return question.Answer is null ? "blocked" : "answered";
+                if (question.Answer is not null) throw new InvalidOperationException("该问题已答复。新的阻塞应由负责人在原任务上登记。");
+                CheckFileHandoff(tx,answer);
+                Event(tx,"block_update",actor,question.AskedBy,question.TaskId,id,answer);
+                return "blocked";
+            }
             if (question.Answer is not null)
             {
                 if (question.Answer != answer) throw new InvalidOperationException("此问题已有不同答复。");
@@ -256,7 +327,8 @@ internal sealed partial class ProjectStore
             }
             var row = Status(tx,id)!;
             packet = new(row,RequirePlan(tx),Notes(tx),row.Task.DependsOn!.Select(need => Status(tx,need)!).ToList(),
-                Select(tx,$"SELECT {QuestionFields} FROM questions WHERE task=$p0 ORDER BY rowid",ReadQuestion,id));
+                Select(tx,$"SELECT {QuestionFields} FROM questions WHERE task=$p0 ORDER BY rowid",ReadQuestion,id))
+                { Rework=LatestReview(tx,id) };
             high = Revision(tx);
         }
         var events = Select(tx,$"""

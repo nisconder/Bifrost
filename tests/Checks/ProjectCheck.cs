@@ -90,6 +90,12 @@ internal static class ProjectCheck
             var inbox = await Call(lead,"work_next",new { member=leadKey,waitSeconds=0 });
             Verify(Event(inbox,"question",question.question) && Empty(inbox,"assignment"),
                 "wrong recipient or dependency started too early");
+            var holding=new {member=leadKey,questionId="case",answer="已记录，等待外部确认",resolved=false};
+            await Call(lead,"work_answer",holding);
+            await Call(lead,"work_answer",holding);
+            var held=await Call(builder,"work_next",new {member=buildKey,waitSeconds=0});
+            Verify(Empty(held,"assignment") && held.GetProperty("events").EnumerateArray().Count(e=>Text(e,"kind")=="block_update")==1,
+                "a pending answer resumed the task or duplicated a notification");
             var revision = (await Call(builder,"project_context",new { member=buildKey })).GetProperty("revision").GetInt64();
             var watch = Stopwatch.StartNew();
             var sleep = Call(builder,"work_next",new { member=buildKey,after=revision,waitSeconds=12 },ct:ct);

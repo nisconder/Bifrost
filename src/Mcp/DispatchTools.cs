@@ -10,7 +10,7 @@ public sealed class DispatchTools
      Description("展示首次计划前只读核对负责人、产物、依赖和验收。joint 用于双方制作或集成，delegated 用于委派。写稿和模型试用也走同一桌面派工路径。将相同 collaboration 和 tasks 传给本服务的 plan_draft，用户确认后按 afterConfirmation 派工。")]
     public static Task<DivisionPreview> Preview(
         [Description("每项填写 id、assignee、instruction、deliverable（可核对的产物或接口）、kind（produce、integrate 或 verify）、dependsOn 和 acceptance。")] PlannedTask[] tasks,
-        string collaboration="joint",string coordinator="lead")
+        string? collaboration=null,string coordinator="lead")
         => ProjectTools.Run(() => Task.FromResult(WorkDivision.Preview(tasks,collaboration,coordinator)));
 
     [McpServerTool(Name="plan_targets",ReadOnly=true,Destructive=false,Idempotent=true),Description("按工程绝对目录、成员和宿主预览目标。AGY 的 antigravityDesktop 指明本 MCP 服务的草案和派工工具、由桥代调的原生操作及模型核验能力。此预览不会派工。其他 stdio 宿主返回 MCP 加入目标。")]

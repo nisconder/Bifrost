@@ -9,10 +9,14 @@ internal static class CodexDispatch
 {
     internal static Uri WorkspaceLink(string folder) => new("codex://threads/new?path="+Uri.EscapeDataString(folder));
 
-    internal static Task RunAsync(string root,CancellationToken stop,Action<Uri>? openDesktop=null) =>
-        DispatchPump.RunAsync(root,"antigravity",(catalog,job,ct)=>DeliverAsync(catalog,job,ct,openDesktop),stop);
+    internal static async Task RunAsync(string root,CancellationToken stop,Action<Uri>? openDesktop=null)
+    {
+        using var standby=new CodexClientStandby();
+        await DispatchPump.RunAsync(root,"antigravity",(catalog,job,ct)=>DeliverAsync(catalog,job,ct,openDesktop,standby),stop);
+    }
 
-    private static async Task DeliverAsync(DispatchCatalog catalog,WakeJob job,CancellationToken stop,Action<Uri>? openDesktop)
+    private static async Task DeliverAsync(DispatchCatalog catalog,WakeJob job,CancellationToken stop,Action<Uri>? openDesktop,
+        CodexClientStandby standby)
     {
         bool issued=false;
         bool accepted=false;
@@ -37,7 +41,7 @@ internal static class CodexDispatch
                 }
                 catalog.RecordDesktopLink(job.Ticket,"workspace",issue);
             }
-            using var client=await CodexAppServer.OpenAsync(ct,folder);
+            using var client=await standby.RentAsync(folder,ct);
             string chat;
             string? title=null;
             string? requested=draft.Content.ReasoningEffort;
@@ -137,7 +141,9 @@ internal static class CodexDispatch
                 try { await client.RequestAsync("thread/name/set",new {threadId=chat,name=title},ct); }
                 catch (IOException) { /* The durable thread ID still addresses the accepted turn. */ }
             }
-            await client.WaitTurnAsync(chat,turn,stop);
+            await client.WaitTurnAsync(chat,turn,stop,catalog.NativeReporter(draft,job.Agent));
+            // The writer exits with this delivery. Only a fresh, unattached transport may serve the next ticket.
+            if (!stop.IsCancellationRequested) standby.Prime(folder);
             var progress=catalog.Status(job.DraftId,readOnly:true);
             if (progress.State=="running" && progress.Tasks?.Any(t=>t.Task.Assignee==job.Agent && t.State=="running")==true)
                 catalog.RecordTurnError(job,"Codex 回合已经结束，仍有已领取任务尚未交付。请查看原聊天或续接原票据。");

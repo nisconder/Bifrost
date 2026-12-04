@@ -124,10 +124,13 @@ Antigravity 原生续接把“已接受提醒”和“原工作聊天已处理�
 | `project_context(member)` | 查看项目计划、共享记录、任务负责人、依赖和结果，也可找回与自己相关的提问、答复及进行中的任务。 |
 | `project_send(member, key, text, to?, taskId?)` | 填 `to` 会定向送达，省略时追加到共享上下文。相同 `key` 和正文可安全重试。 |
 | `work_assign(member, task)` | 在已有计划中增派工作。可以提前派给暂时离线的成员。 |
+| `work_rework(member, taskId, completionEvent, feedback)` | 原协调者针对最近一次交付退回失败用例。同一反馈可安全重试。首次交付、反馈和新版工件保留在同一任务的 `activity.revisions`。 |
 | `work_next(member, after?, waitSeconds?)` | 原子领取或恢复自己的一项工作，也返回本批定向事件和游标。默认阻塞 25 秒，单次上限 45 秒，可取消。 |
-| `work_block` / `work_answer` | 用 `taskId`、`questionId`、`to` 和 `question` 暂停任务并向指定成员发问。对方按 `questionId` 答复后，原任务自动恢复可领取，答复会随任务返回。 |
+| `work_block` / `work_answer` | 按 `questionId` 向指定成员提问。权限等条件仍未就绪时，用 `resolved=false` 登记进展并保持阻塞。条件满足后答复同一问题，由原负责人续办。 |
 | `work_defer(member, taskId, dependsOn)` | 已领取的任务等待指定子任务。所有依赖完成后，重新领取的任务会携带其结果。 |
 | `work_finish(member, taskId, result)` | 交付实际结果，通知同伴，让依赖完整的下游任务可以开始。 |
+
+在已绑定的 AGY 工程聊天中，确认单项委派后说「执行」。在同一聊天说「T9 现在在做什么」可以查看原负责人、目标聊天、最后一次观测到的动作及时间。交付时附文件、校验值和测试结果。在原聊天说「T9 的这个用例还失败，退回修」会把反馈挂回原任务。进度页的「动作与交付详情」保留历次产物，也提供原 Codex 聊天链接。
 
 **等待与恢复**　`work_next` 返回 `work` 或 `resume` 时执行任务，返回 `events` 时处理消息与问题。只有在处理完当前批次后才传回该 `cursor`。重复读取可能重放同一批事件，写入时沿用原任务号、消息编号或问题编号。已经领取但尚未完成的工作会带原编号恢复。`timeout` 表示本次等候期限已到，已启动的成员可立即续等。`complete` 表示计划中的全部任务都已提交结果。
 

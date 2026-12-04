@@ -8,7 +8,13 @@ public sealed record TaskEvidence(ArtifactFile[]? Files=null,bool FinishPermissi
 public sealed record HandoffEvent(long Sequence,string TaskId,string Owner,string Host,string Tool,TaskEvidence Evidence);
 public sealed record QuestionProgress(WorkQuestion Question,long QuestionEvent,long? AnswerEvent,bool AnswerAcknowledged);
 public sealed record RunActivity(List<AgentRole> Members,List<QuestionProgress> Questions,List<ProjectEvent> RecentMessages,
-    List<HandoffEvent> Handoffs,string[] AwaitingFinishPermission);
+    List<HandoffEvent> Handoffs,string[] AwaitingFinishPermission)
+{
+    public List<ObservedWork> LastActions { get; init; }=[];
+    public List<DeliveryVersion> Revisions { get; init; }=[];
+}
+public sealed record ObservedWork(string TaskId,string Actor,string Kind,long Event,DateTimeOffset? At,string Detail);
+public sealed record DeliveryVersion(string TaskId,long Event,string Owner,string Result,TaskEvidence? Evidence,TaskReview? Review);
 
 internal sealed partial class ProjectStore
 {
@@ -61,15 +67,35 @@ internal sealed partial class ProjectStore
             """,ReadEvent,lead);
         messages.Reverse();
         var evidence=new List<HandoffEvent>();
-        if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='delivery_evidence'") is not null)
+        bool hasEvidence=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='delivery_evidence'") is not null;
+        if (hasEvidence)
             evidence=Select(tx,"""
                 SELECT e.seq,e.task,e.actor,m.host,e.kind,d.data FROM delivery_evidence d JOIN events e ON e.seq=d.seq
                 JOIN members m ON m.name=e.actor
                 WHERE e.recipient IS NULL OR e.recipient=$p0 OR e.actor=$p0 ORDER BY e.seq
                 """,r=>new HandoffEvent(r.GetInt64(0),r.GetString(1),r.GetString(2),r.GetString(3),
-                    r.GetString(4)=="completed"?"work_finish":"project_send",JsonSerializer.Deserialize<TaskEvidence>(r.GetString(5))!),lead);
+                    r.GetString(4) is "completed" or "previous_delivery"?"work_finish":"project_send",JsonSerializer.Deserialize<TaskEvidence>(r.GetString(5))!),lead);
         var open=tasks.Where(t=>t.State!="done").Select(t=>t.Task.Id).ToHashSet();
-        return new(members,questions,messages,evidence,evidence.Where(e=>e.Evidence.FinishPermissionDenied && open.Contains(e.TaskId))
-            .Select(e=>e.TaskId).Distinct().ToArray());
+        bool clocks=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='event_clock'") is not null;
+        string stamp=clocks?"(SELECT at FROM event_clock WHERE seq=e.seq)":"NULL";
+        var actions=Select(tx,$"""
+            SELECT e.task,e.actor,e.kind,e.seq,{stamp},substr(e.body,1,220) FROM events e JOIN
+              (SELECT task,MAX(seq) AS seq FROM events WHERE task IS NOT NULL AND (recipient IS NULL OR recipient=$p0 OR actor=$p0
+                OR kind IN ('assigned','claimed','completed')) GROUP BY task) last ON e.seq=last.seq
+            """,r=>new ObservedWork(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt64(3),
+                r.IsDBNull(4)?null:DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4)),r.GetString(5)),lead);
+        var history=new List<DeliveryVersion>();
+        if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='task_reviews'") is not null)
+            history=Select(tx,$"""
+                SELECT e.task,e.seq,e.actor,e.body,{(hasEvidence?"(SELECT data FROM delivery_evidence WHERE seq=e.seq)":"NULL")},r.request,msg.body FROM events e
+                LEFT JOIN task_reviews r ON r.completion=e.seq
+                LEFT JOIN events msg ON msg.seq=r.request WHERE e.kind IN ('completed','previous_delivery')
+                AND EXISTS(SELECT 1 FROM task_reviews t WHERE t.task=e.task) ORDER BY e.seq
+                """,r=>new DeliveryVersion(r.GetString(0),r.GetInt64(1),r.GetString(2),r.GetString(3),
+                    r.IsDBNull(4)?null:JsonSerializer.Deserialize<TaskEvidence>(r.GetString(4)),
+                    r.IsDBNull(5)?null:new(r.GetInt64(1),r.GetInt64(5),r.GetString(6))));
+        return new RunActivity(members,questions,messages,evidence,evidence.Where(e=>e.Evidence.FinishPermissionDenied && open.Contains(e.TaskId)
+            && (LatestReview(tx,e.TaskId)?.RequestEvent??0)<e.Sequence).Select(e=>e.TaskId).Distinct().ToArray())
+            {LastActions=actions,Revisions=history};
     }
 }

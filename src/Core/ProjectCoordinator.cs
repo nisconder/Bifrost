@@ -27,6 +27,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     private readonly ConcurrentDictionary<string,Lazy<Board>> boards = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string,Participant> members = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim startup = new(1);
+    internal CodexClientStandby CodexDiscovery { get; }=new();
     private ProjectTransport? transport;
 
     private Board OpenBoard(string project) => boards.GetOrAdd(project,id =>
@@ -70,7 +71,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         return new(project,agent,key);
     }
 
-    private async Task<Participant> ResolveAsync(string key, CancellationToken ct)
+    private async Task<Participant> ResolveAsync(string key, CancellationToken ct,bool attach=true)
     {
         if (members.TryGetValue(key,out var existing)) return existing;
         if (key.Length != 81 || key[32] != '.' || !key[..32].All(Uri.IsHexDigit) || !key[33..].All(Uri.IsHexDigit))
@@ -81,6 +82,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         string name = board.Store.Identify(key[33..],options.Side!);
         if (board.Store.RegisteredName() is { } registered && ProjectScope(CheckProject(registered,name))!=scope)
             throw new InvalidOperationException("旧成员句柄的工程编号不匹配。请在原桥实例重新领取已派工的任务。");
+        if (!attach) return new Participant(scope,name,board);
         var server = await TransportAsync(ct);
         board.Store.Attach(name,server.Route);
         var participant = new Participant(scope,name,board);
@@ -93,14 +95,14 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         return p.Board.Store.Snapshot(p.Name);
     }
 
-    private async Task<ProjectChange> ChangeAsync(string member, Func<ProjectStore,string,(string State,long? Seq)> write,CancellationToken ct)
+    private async Task<ProjectChange> ChangeAsync(string member, Func<ProjectStore,string,(string State,long? Seq)> write,CancellationToken ct,bool attach=true)
     {
-        var p = await ResolveAsync(member,ct);
+        var p = await ResolveAsync(member,ct,attach);
         ct.ThrowIfCancellationRequested();
         var result = write(p.Board.Store,p.Name);
         p.Board.Wake();
         DispatchSignal.BoardChanged(DataRoot(options));
-        var server = transport!;
+        var server = await TransportAsync(ct);
         var routes = p.Board.Store.Routes().Where(r => r.Instance != server.Route.Instance);
         bool[] receipts = await Task.WhenAll(routes.Select(r => server.NotifyAsync(p.Project,r)));
         return new(result.State,receipts.Count(ok => ok),result.Seq);
@@ -135,12 +137,19 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         },ct);
     public Task<ProjectChange> SendAsync(string member,string key,string text,string? to,string? task,CancellationToken ct,TaskEvidence? evidence=null) =>
         ChangeAsync(member,(s,a) => ("sent",s.Send(a,key,text,to,task,evidence)),ct);
-    public Task<ProjectChange> FinishAsync(string member,string task,string result,CancellationToken ct,TaskEvidence? evidence=null) =>
-        ChangeAsync(member,(s,a) => (s.Finish(a,task,result,evidence),null),ct);
+    public Task<ProjectChange> FinishAsync(string member,string task,string result,CancellationToken ct,TaskEvidence? evidence=null,long? reworkEvent=null) =>
+        ChangeAsync(member,(s,a) => (s.Finish(a,task,result,evidence,reworkEvent),null),ct);
+    public Task<ProjectChange> ReworkAsync(string member,string task,long completion,string feedback,CancellationToken ct) =>
+        ChangeAsync(member,(s,a)=>
+        {
+            long seq=s.RequestRework(a,task,completion,feedback);
+            DispatchCatalog.AssignmentCommitted(DataRoot(options),s.RegisteredName());
+            return ("feedback_recorded",seq);
+        },ct,attach:false);
     public Task<ProjectChange> BlockAsync(string member,string task,string questionId,string to,string question,CancellationToken ct) =>
         ChangeAsync(member,(s,a) => (s.Block(a,task,questionId,to,question),null),ct);
-    public Task<ProjectChange> AnswerAsync(string member,string questionId,string answer,CancellationToken ct) =>
-        ChangeAsync(member,(s,a) => (s.Answer(a,questionId,answer),null),ct);
+    public Task<ProjectChange> AnswerAsync(string member,string questionId,string answer,CancellationToken ct,bool resolved=true) =>
+        ChangeAsync(member,(s,a) => (s.Answer(a,questionId,answer,resolved),null),ct);
     public Task<ProjectChange> DeferAsync(string member,string task,string[] dependsOn,CancellationToken ct) =>
         ChangeAsync(member,(s,a) => (s.Defer(a,task,dependsOn),null),ct);
 
@@ -157,9 +166,18 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
             Task signal = p.Board.Listen();
             var turn = p.Board.Store.Next(p.Name,after);
             if (turn.Status=="work") DispatchSignal.Notify(DataRoot(options),DispatchChannel.Progress);
-            if (turn.Status != "idle") return turn;
+            WorkTurn ForChat(WorkTurn reply)
+            {
+                if (options.Side is not ("codex" or "antigravity") || p.Board.Store.CoordinatedProject(p.Name) is not {} project)
+                    return reply;
+                string data=DataRoot(options);
+                if (!File.Exists(Path.Combine(data,DispatchCatalog.FileName(options.Side)))) return reply;
+                var reader=new DispatchCatalog(data,true,options.Side);
+                return reader.ProgressForProject(project,p.Name) is {} progress?reply with {Chat=progress.Chat}:reply;
+            }
+            if (turn.Status != "idle") return ForChat(turn);
             var remaining = deadline - clock.Elapsed;
-            if (remaining <= TimeSpan.Zero) return turn with { Status = "timeout" };
+            if (remaining <= TimeSpan.Zero) return ForChat(turn with { Status = "timeout" });
             // Recover the interval between a remote commit and a lost wake or a process crash.
             var interval = remaining < TimeSpan.FromSeconds(3) ? remaining : TimeSpan.FromSeconds(3);
             try { await signal.WaitAsync(interval,ct); }
@@ -169,6 +187,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        CodexDiscovery.Dispose();
         if (transport is { } server)
         {
             foreach (var board in boards.Values.Where(b => b.IsValueCreated))

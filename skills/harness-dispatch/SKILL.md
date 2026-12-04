@@ -23,6 +23,8 @@ description: 在 Codex 中向 Antigravity 桌面对话委派任务（包括写�
 
 ## 按原分工验收
 
+协调聊天收到执行回执或新的状态时，直接用 `progress.chat`、`work_next.chat` 说明任务号、负责人、目标聊天、领取状态和最近观测时间。交付时贴出文件链接及作者报告的测试结果。用户点名某项失败用例时，取该任务最近的 `completionEvent`，用本工程的 `work_rework(member,taskId,completionEvent,feedback)` 退回原作者。后续领取的 `assignment.rework.requestEvent` 随新版 `work_finish` 的 `reworkEvent` 提交，产物使用新版本路径。
+
 在 `plan_status.division` 核对批准的分工。在 `activity.questions` 找提问、答复事件号和对端消费状态，在 `activity.handoffs` 找原作者提交的文件路径、SHA-256、宿主及事件号。在最终发布路径重新计算 SHA-256，并对该版本独立测试。历史运行中未结构化的文字交接可从 `activity.recentMessages` 和任务结果查找。本人交付的文件通过 `work_finish` 或 `project_send` 的 `evidence.files` 登记。原作者遇到宿主拒绝结项时可随自己的项目消息报告 `evidence.finishPermissionDenied=true`。这会显示在 `activity.awaitingFinishPermission` 中，下游继续等待正式回执。
 
 验收时对照用户批准的任务号和负责人。原作者在获准的工程目录或约定的交付目录写入文件，通过 evidence.files 返回路径、SHA-256 或提交号及简短测试结果。写入受限时用 work_block 说明具体目录，保留原任务，等待授权或协商经用户批准的工件目录。源码和补丁始终以文件交付。Codex 可以准备接口、集成环境和独立测试，并等待负责人交付。改派需要用户决定并记录真实作者。
@@ -33,9 +35,11 @@ description: 在 Codex 中向 Antigravity 桌面对话委派任务（包括写�
 
 ## 工程通信使用桥接口
 
+工程写入已授权且原 Codex 回合实际报告只读时，把失败操作登记在原任务，再正常结束这个只读回合。原协调者在它结束后答复并续接同一票据，让新的原生回合请求获准工程的写入范围。以新宿主回执和实际文件校验确认结果。
+
 配对、派工、询问、答复、读状态和续接走 `harness_bridge` MCP。旧清单的兼容入口仅指本技能 `runner.json.command` 指向的 Bifrost `HarnessBridge.Mcp` 及下文列出的 `--plan-*` 操作。禁止为这些操作调用 Computer Use、操作系统 UI 自动化、浏览器控制或模拟键鼠。
 
-work_answer 返回后，原工作项会从 blocked 回到 queued。remoteAcks 只表示适配器收到了信号。若同伴尚未重新领取，后台会在短暂等待后向同一个已确认聊天发续接提醒。也可在本回合调用 plan_resume(draftId, agent)，然后继续 work_next，同时用 plan_status 查看 continuations 的任务号、事件号和状态。sent 表示宿主收到提醒，received 表示工作成员实际重新领取。相同事件重复调用复用同一提醒。依赖未完成、仍有未答问题或宿主要求人工批准时，报告具体阻塞并保留原任务与权限。权限问题由相应宿主处理。无需打开对方窗口。
+同伴报告阻塞时，若只是确认收到或仍在等待权限，在 work_answer 中传 resolved=false，原任务保持 blocked。获得可执行的答复后，再用同一 questionId 答复；工作项回到 queued，等待原负责人续办。remoteAcks 表示适配器收到了信号。若同伴尚未重新领取，后台会向同一聊天发续接提醒。可在 plan_status 的 continuations 查看任务号和事件号。sent 表示宿主收到提醒，received 表示原负责人实际重新领取。相同事件复用同一提醒。
 
 旧 MCP 清单没有 plan_resume 时，从 runner.json 取 command 和 dataRoot，用 --plan-file resume <UTF-8 JSON 文件> --data <dataRoot> 发送 draftId 和实际 agent。用 --plan-query status <draftId> --data <dataRoot> 只读查回执。排障从这两个入口开始。
 

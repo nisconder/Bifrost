@@ -119,6 +119,8 @@ var server=host.Services.AddMcpServer(o => o.ServerInstructions = harness.PairMa
     "If an answered task stays queued, use plan_resume for its original agent and poll plan_status. Never use Computer Use, browser automation, or simulated input to operate the peer chat. Report host permission requests through the bridge. "+
     "After the user confirms (such as 执行), call plan_execute on the displayed revision, then work_next until complete. "+
     "A Codex or Antigravity chat receiving a dispatch ticket calls work_start, work_next and work_finish. The coordinator waits on work_next and reports the actual returned result in its original chat. "+
+    "Show progress.chat or work_next.chat in the originating chat on meaningful changes: task, owner, target chat, delivery vs claim, last observed action and time, blockers, artifact links and reported tests. Keep waiting through timeouts. "+
+    "A failed test on a delivered task uses work_rework in the original project with its completionEvent. The original worker reads assignment.rework, writes a new version and supplies reworkEvent when finishing. "+
     "For an MCP-only participant use a target with agent and host, share runProject, and wait for project_join. "+
     "Owners attach evidence.files to project_send or work_finish. If finish permission is denied, report it using evidence.finishPermissionDenied, preserve the owner and wait for host authorization."
     : "Use work_listen with the actual workspace to await an approved assignment for this host. On timeout continue waiting while watching for work. A named project can also be joined with project_join. Use work_next to receive tasks, handle questions, and submit your own results with work_finish. "+

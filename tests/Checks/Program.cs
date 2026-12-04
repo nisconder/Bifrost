@@ -165,7 +165,7 @@ internal static class Program
             var tools = await client.ListToolsAsync(cancellationToken: ct);
             var names = tools.Select(tool => tool.Name).ToHashSet();
             Check(names.SetEquals(["bridge_capabilities","work_listen","connect","inbox","reply","send","project_join","project_plan","project_context","project_send",
-                "work_assign","work_next","work_finish","work_block","work_answer","work_defer","plan_targets","plan_runs","plan_preview","plan_draft","plan_execute","plan_status","plan_resume","work_start","plan_retry"]), "MCP 工具清单错误");
+                "work_assign","work_rework","work_next","work_finish","work_block","work_answer","work_defer","plan_targets","plan_runs","plan_preview","plan_draft","plan_execute","plan_status","plan_resume","work_start","plan_retry"]), "MCP 工具清单错误");
             await Call(client, "connect", new() { ["session"] = "mcp-check" });
         }
         foreach (var (source, destination) in new[] { (a,b), (b,a) })

@@ -53,6 +53,9 @@ internal sealed partial class DispatchCatalog
         if (paths.Length==0) return "AGY 原对话报告未挂载工程目录，文件操作可能需要单独授权。";
         foreach (string path in paths)
             if (CoversWorkspace(path,folder)) return "AGY 原对话的工作区覆盖本工程："+path;
+        foreach (string path in paths)
+            if (MalformedDriveUnc(path))
+                return $"AGY 原聊天报告无效工作目录 {path}。本次计划的工程 URI 为 {new Uri(folder).AbsoluteUri}。等待宿主重新挂载原聊天。";
         return "AGY 原对话的工作区不包含本工程。宿主报告的目录为 "+string.Join("、",paths);
     }
 
@@ -76,6 +79,7 @@ internal sealed partial class DispatchCatalog
             Bump(ref max, cont.EventSequence);
         if (p.Activity is { } act)
         {
+            foreach (var a in act.LastActions) Bump(ref max,a.Event);
             foreach (var q in act.Questions)
             {
                 Bump(ref max, q.QuestionEvent);
@@ -200,6 +204,9 @@ internal sealed partial class DispatchCatalog
         var current=p.Tasks?.FirstOrDefault(t=>t.State=="running");
         if (current is not null) return View("working",current.Task.Assignee+" 已领取 "+current.Task.Id,"等待原作者提交，交付后通知发起聊天。");
         var ready=p.Tasks?.FirstOrDefault(t=>t.State=="queued" && t.Timing?.Ready is not null);
+        if (ready?.Timing?.Claimed is {} claim)
+            return View("ready",ready.Task.Id+" 等待原负责人 "+ready.Task.Assignee+" 续办",
+                "首次领取事件 #"+claim.Event+"。最近动作与上一次阻塞可在本项详情中查看。");
         if (ready is not null) return View("ready",ready.Task.Id+" 已解锁，等待 "+ready.Task.Assignee+" 领取",
             "就绪事件 #"+ready.Timing!.Ready!.Event+" 已提交。其他负责人可同时领取自己的就绪任务。");
         var waitingTask=p.Tasks?.FirstOrDefault(t=>t.State=="queued");

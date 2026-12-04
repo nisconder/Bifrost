@@ -1,11 +1,42 @@
 # Peer Benchmarks (`tests/Benchmarks/peers`)
 
-These drivers measure Bifrost and two fixed upstream implementations.
+These drivers measure Bifrost and three fixed upstream implementations.
 
 1. **`pironjulien/NexusRelay` `v1.18.0`** (`2ca2a8d3a5b18aeaa728089673068957f4e76692`) — Windows desktop round-trip peer.
 2. **`iambashar/agent-intercom` `v0.2.6`** (`80979b28d6c76643212c5101653000b23c2c18fa`) provides a file mailbox and separate CLI push tooling.
+3. **`kingrichsound/agy-whip-codex` `v1.5.2`** dispatches and follows up on native Codex jobs.
 
 Original-chat traces and the initial CLI smoke test use the `tests/Checks/perf_trace.py` event schema. The paired mailbox benchmark records six monotonic ticks and each product's request ID in a `surface=protocol` sample. Routes that never started have zero attempts and undefined success rate and P95.
+
+## Native Codex dispatch on Windows
+
+Verify the 208 published receipts and recompute the pooled percentiles with Python's standard library.
+
+```powershell
+python tests/Benchmarks/peers/verify_codex_dispatch.py tests/Benchmarks/results/windows-codex-dispatch-2026-12-05.zip
+```
+
+For a fresh run, build the Release checks with the .NET 10 SDK. Set `$peer` to the extracted agy-whip-codex release directory containing `src/server.mjs` and its bundled dependencies, and `$baseline` to the extracted Bifrost v0.1.2 MCP executable. The upstream v1.5.2 ZIP SHA-256 is `319736ba8c0135f585b2d7018effbee5cda5efe827b6e5c0db9760b30f48f1f5`. Git and Node must be on PATH. Each batch gets a fresh Git workspace and data directory. Both products use the same local RPC fixture. The four calls below illustrate batch 1. For batch 2 repeat them in reverse order with new `report2-*` output directories.
+
+```powershell
+dotnet build tests/Checks/Checks.csproj -c Release
+$driver = 'tests/Benchmarks/peers/codex_dispatch_compare.py'
+$fixture = 'tests/Checks/bin/Release/net10.0-windows/HarnessBridge.Checks.exe'
+$candidate = 'src/Mcp/bin/Release/net10.0/HarnessBridge.Mcp.exe'
+$out = 'artifacts/bench/native-dispatch'
+python $driver --fixture $fixture --peer $peer --output "$out/report1-new-job"
+python $driver --fixture $fixture --peer $peer --followup --output "$out/report1-same-job"
+python $driver --fixture $fixture --bifrost $baseline --output "$out/report1-baseline"
+python $driver --fixture $fixture --bifrost $candidate --output "$out/report1-candidate"
+```
+
+After both batches run the two idle probes, then package and check the samples.
+
+```powershell
+python $driver --fixture $fixture --bifrost $candidate --count 2 --idle-seconds 36 --output "$out/report-idle-candidate"
+python $driver --fixture $fixture --peer $peer --count 2 --idle-seconds 36 --output "$out/report-idle-peer"
+python tests/Benchmarks/peers/verify_codex_dispatch.py "$out/result.zip" --pack $out
+```
 
 ## Paired mailbox and closed-board benchmarks
 

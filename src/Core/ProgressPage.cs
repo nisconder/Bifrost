@@ -7,7 +7,8 @@ namespace HarnessBridge;
 
 internal static class ProgressPage
 {
-    private sealed record TaskRowView(string Id,string Assignee,string State,string Timing,string Evidence);
+    private sealed record DetailLine(string Text,string? Url=null);
+    private sealed record TaskRowView(string Id,string Assignee,string State,string Timing,string Evidence,List<DetailLine> Details);
     private sealed record PeerView(string Who,string StateLabel,int Attempts,string? ProjectUrl,string? ChatUrl,
         bool IsCodex,string PlannedEffort,string ReportedEffort,string? DesktopIssue,string? AntigravityChat);
     private sealed record HistoryRowView(string Time,string Summary);
@@ -35,6 +36,7 @@ internal static class ProgressPage
     {
         var d=p.Display!;
         var tasks=new List<TaskRowView>();
+        var chatWork=p.Chat.Work.ToDictionary(w=>w.TaskId);
         foreach (var task in p.Tasks??[])
         {
             var t=task.Task;
@@ -45,7 +47,32 @@ internal static class ProgressPage
             string? host=receipt?.SubmittedFrom??p.Activity?.Members.FirstOrDefault(m=>m.Name==t.Assignee)?.Host;
             string evidence=completion is {} n?$"事件 {n} · {host??t.Assignee}":"";
             static string Stamp(WorkMoment? moment) => moment is null?"—":(moment.Time?.ToLocalTime().ToString("HH:mm:ss.fff")+" #"+moment.Event).Trim();
-            tasks.Add(new(t.Id,t.Assignee,state,$"{Stamp(task.Timing?.Ready)} → {Stamp(task.Timing?.Claimed)}",evidence));
+            var details=new List<DetailLine>();
+            if (chatWork.TryGetValue(t.Id,out var live))
+            {
+                if (task.State=="queued" && task.Timing?.Claimed is not null && pending.Length==0) state=live.State;
+                if (live.LastAction is {} a) details.Add(new($"{a.At?.ToLocalTime():yyyy-MM-dd HH:mm:ss} · #{a.Event} · {a.Actor} · {a.Detail}"));
+                if (live.ChatUrl is {} url) details.Add(new("查看原 Codex 回合的工具日志与 diff",url));
+                if (live.Blocker is {} issue) details.Add(new(issue));
+                if (live.PreviousBlocker is {} previous) details.Add(new("上一次阻塞 · "+previous));
+            }
+            void Files(TaskEvidence? version)
+            {
+                foreach (var f in version?.Files??[])
+                {
+                    var link=Uri.TryCreate(f.Path,UriKind.Absolute,out var u) && u.IsFile && !u.IsUnc?u.AbsoluteUri:null;
+                    details.Add(new(f.Path+" · SHA-256 "+f.Sha256,link));
+                }
+            }
+            foreach (var version in p.Activity?.Revisions.Where(v=>v.TaskId==t.Id && v.Review is not null)??[])
+            {
+                details.Add(new($"第 {version.Event} 号交付 · {version.Owner} · {version.Result}"));
+                Files(version.Evidence);
+                details.Add(new("返工反馈 · "+version.Review!.Feedback));
+            }
+            if (task.Result is {} result) details.Add(new(result));
+            Files(task.Evidence);
+            tasks.Add(new(t.Id,t.Assignee,state,$"{Stamp(task.Timing?.Ready)} → {Stamp(task.Timing?.Claimed)}",evidence,details));
         }
         var peers=new List<PeerView>();
         foreach (var peer in p.Deliveries)
@@ -92,7 +119,17 @@ internal static class ProgressPage
 
         var rows=new StringBuilder();
         foreach (var row in canonical.Tasks)
-            rows.Append($"<tr><th scope='row'>{H(row.Id)}</th><td>{H(row.Assignee)}</td><td>{H(row.State)}</td><td>{H(row.Timing)}</td><td>{H(row.Evidence)}</td></tr>");
+        {
+            rows.Append($"<tr><th scope='row'>{H(row.Id)}</th><td>{H(row.Assignee)}</td><td>{H(row.State)}</td><td>{H(row.Timing)}</td><td>{H(row.Evidence)}");
+            if (row.Details.Count>0)
+            {
+                rows.Append($"<details data-task='{H(row.Id)}'><summary>动作与交付详情</summary>");
+                foreach (var line in row.Details)
+                    rows.Append(line.Url is null?$"<p>{H(line.Text)}</p>":$"<p><a href='{H(line.Url)}'>{H(line.Text)}</a></p>");
+                rows.Append("</details>");
+            }
+            rows.Append("</td></tr>");
+        }
 
         var peers=new StringBuilder();
         foreach (var peer in canonical.Peers)
@@ -205,11 +242,24 @@ internal static class ProgressPage
                 });
                 accessEl.textContent=next.workspaceAccess||'';
                 agyEl.textContent=next.antigravityWorkspace||'';
+                var expanded=new Set(Array.from(tasksBody.querySelectorAll('details[open]')).map(function(el){return el.dataset.task;}));
                 tasksBody.textContent='';
                 (next.tasks||[]).forEach(function(row){
                   var tr=document.createElement('tr');
                   var th=document.createElement('th');th.setAttribute('scope','row');th.textContent=row.id;tr.appendChild(th);
                   [row.assignee,row.state,row.timing,row.evidence].forEach(function(v){var td=document.createElement('td');td.textContent=v||'';tr.appendChild(td);});
+                  if(row.details && row.details.length){
+                    var detail=document.createElement('details');detail.dataset.task=row.id;detail.open=expanded.has(row.id);
+                    var label=document.createElement('summary');label.textContent='动作与交付详情';detail.appendChild(label);
+                    row.details.forEach(function(line){
+                      var entry=document.createElement('p');
+                      if(safeHref(line.url)||typeof line.url==='string' && /^file:\/\/\/[A-Za-z]:\//i.test(line.url)){
+                        var link=document.createElement('a');link.href=line.url;link.textContent=line.text;entry.appendChild(link);
+                      }else{entry.textContent=line.text;}
+                      detail.appendChild(entry);
+                    });
+                    tr.lastElementChild.appendChild(detail);
+                  }
                   tasksBody.appendChild(tr);
                 });
                 timelineList.textContent='';

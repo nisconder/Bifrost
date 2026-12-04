@@ -32,6 +32,9 @@ internal static class DivisionCheck
             new("release",coordinator,"接入窗口和存储","重载后从终端和便笺读到同一段中文",["windows","storage"],"离线交付包和跨应用验证记录","integrate")
         ];
         var input = new { coordinator, collaboration="joint", tasks };
+        var one=await Call(client,"plan_preview",new {coordinator,tasks=new[]{new WorkItem("T9",peer,"修复用例","回传测试结果")}},ct:ct);
+        Check(one.GetProperty("collaboration").GetString()=="delegated" && one.GetProperty("tasks").GetArrayLength()==1,
+            "single remote task required synthetic coordinator work");
         var preview = await Call(client,"plan_preview",input,ct:ct);
         var read = preview.Deserialize<DivisionPreview>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
         Check(read.ReadyAtStart.SequenceEqual(["contract"]) && read.Handoffs.Select(h=>(h.FromTask,h.ToTask))

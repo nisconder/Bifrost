@@ -40,7 +40,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
             workspace ??= draftId is null?null:catalog.ReadDraft(draftId).Content.Workspace;
             if (workspace is null || !Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace))
                 throw new ArgumentException("从 Antigravity 派工需要已选定且存在的工程绝对目录 workspace。");
-            live=CodexAppServer.DiscoverAsync(workspace,CancellationToken.None).GetAwaiter().GetResult();
+            live=CodexAppServer.DiscoverAsync(workspace,CancellationToken.None,projects.CodexDiscovery).GetAwaiter().GetResult();
         }
         return catalog.SaveDraft(project,coordinator,plan,context,tasks,targets,draftId,baseRevision,workspace,division,live,workspaceAccess:workspaceAccess,reasoningEffort:reasoningEffort);
     }
@@ -51,7 +51,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         host ??= catalog.Peer;
         if (host==options.Side) throw new ArgumentException("请选择对端宿主。");
         if (!HarnessHost.Describe(host).NativeChatWake) return JoinedTarget(workspace,agent,host);
-        var live=host=="codex"?CodexAppServer.DiscoverAsync(workspace,CancellationToken.None).GetAwaiter().GetResult():null;
+        var live=host=="codex"?CodexAppServer.DiscoverAsync(workspace,CancellationToken.None,projects.CodexDiscovery).GetAwaiter().GetResult():null;
         return catalog.Choices(workspace,agent,live);
     }
 
@@ -152,7 +152,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         if (remote.Length!=1) throw new ArgumentException("旧任务板自动恢复需要唯一的对端角色，多宿主计划请先按原分工核对目标。");
         if (board.MemberHost(remote[0]) is {} registered && registered!="codex")
             throw new InvalidOperationException("该角色已经在 "+registered+" 加入，无法作为 Codex 的原工作者唤起。");
-        var chats=await CodexAppServer.DiscoverAsync(workspace,ct);
+        var chats=await CodexAppServer.DiscoverAsync(workspace,ct,projects.CodexDiscovery);
         var draft=catalog.SaveDraft(project,plan.Owner,plan.Plan,plan.Context,tasks,null,null,null,workspace,
             codexChats:chats,publishedBoard:true,reasoningEffort:reasoningEffort);
         return Confirm(draft.DraftId,draft.Revision);

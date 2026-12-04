@@ -8,9 +8,11 @@ public sealed record DivisionPreview(string Collaboration, string Coordinator, P
 
 public static class WorkDivision
 {
-    public static DivisionPreview Preview(PlannedTask[] tasks, string collaboration = "joint", string coordinator = "lead")
+    public static DivisionPreview Preview(PlannedTask[] tasks, string? collaboration = null, string coordinator = "lead")
     {
         coordinator = ProjectStore.Name(coordinator);
+        bool single=tasks is [{ } only] && only.Assignee!=coordinator;
+        collaboration??=single?"delegated":"joint";
         if (collaboration is not ("joint" or "delegated"))
             throw new ArgumentException("collaboration 应为 joint（共同开发）或 delegated（委派）。");
 
@@ -20,6 +22,8 @@ public static class WorkDivision
         {
             var work = validated[i];
             var source = tasks[i];
+            if (single && collaboration=="delegated")
+                source=source with {Deliverable=source.Deliverable??work.Acceptance,Kind=source.Kind??"produce"};
             if (string.IsNullOrWhiteSpace(source.Deliverable))
                 throw new ArgumentException($"任务 {work.Id} 缺少 deliverable。请写出接收人能检查的产物或接口。");
             if (source.Kind is not ("produce" or "integrate" or "verify"))
@@ -72,7 +76,7 @@ public static class WorkDivision
     {
         // Clients predating structured planning send only the five original WorkItem fields.
         division=collaboration is not null || (tasks?.Any(t => t?.Kind is not null || t?.Deliverable is not null) ?? false)
-            ? Preview(tasks!,collaboration ?? "joint",coordinator) : null;
+            ? Preview(tasks!,collaboration,coordinator) : null;
         return AsWorkItems(division?.Tasks ?? tasks);
     }
 

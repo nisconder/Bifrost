@@ -7,11 +7,12 @@ internal static class PlanFile
 {
     private sealed record DraftArgs(string Project,string Plan,string Context,PlannedTask[] Tasks,ChatTarget[]? Targets,
         string Coordinator="lead",string? DraftId=null,int? BaseRevision=null,string? Workspace=null,string? Collaboration=null,string? WorkspaceAccess=null,string? ReasoningEffort=null);
-    private sealed record PreviewArgs(PlannedTask[] Tasks,string Collaboration="joint",string Coordinator="lead");
+    private sealed record PreviewArgs(PlannedTask[] Tasks,string? Collaboration=null,string Coordinator="lead");
     private sealed record FolderArgs(string Workspace,string Agent="builder",string? Host=null);
     private sealed record ExecuteArgs(string? DraftId,int? Revision,string? Project=null,string? Workspace=null,string? ReasoningEffort=null);
     private sealed record StatusArgs(string DraftId);
     private sealed record ResumeArgs(string DraftId,string Agent);
+    private sealed record ReworkArgs(string Member,string TaskId,long CompletionEvent,string Feedback);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     internal static async Task<int> PreviewAsync()
@@ -52,7 +53,7 @@ internal static class PlanFile
         if (args.Length!=5 || args[3]!="--data" || !Path.IsPathFullyQualified(args[4])) return 2;
         try
         {
-            string input=await File.ReadAllTextAsync(args[2]);
+            string input=args[2]=="-"?await Console.In.ReadToEndAsync():await File.ReadAllTextAsync(args[2]);
             var options=new LaunchOptions(side,"default",Path.GetFullPath(args[4]),null);
             await using var projects=new ProjectCoordinator(options);
             var dispatch=new PlanDispatch(options,projects);
@@ -82,6 +83,10 @@ internal static class PlanFile
                     break;
                 case "status":
                     result=dispatch.Status(Read<StatusArgs>().DraftId);
+                    break;
+                case "rework":
+                    var review=Read<ReworkArgs>();
+                    result=await projects.ReworkAsync(review.Member,review.TaskId,review.CompletionEvent,review.Feedback,CancellationToken.None);
                     break;
                 case "resume":
                     var resume=Read<ResumeArgs>();

@@ -12,6 +12,7 @@ internal sealed partial class ProjectStore
         WITH denied(task) AS (
           SELECT e.task FROM events e JOIN delivery_evidence d ON d.seq=e.seq JOIN tasks t ON t.id=e.task AND t.state!='done'
           WHERE e.actor=$p0 AND json_extract(d.data,'$.FinishPermissionDenied')=1
+            AND e.seq>COALESCE((SELECT MAX(h.seq) FROM events h WHERE h.task=e.task AND h.kind='previous_delivery'),0)
         ), ready(task,signal,priority) AS (
         SELECT t.id,MAX(e.seq) AS signal,1
         FROM tasks t JOIN events e ON
@@ -43,7 +44,8 @@ internal sealed partial class ProjectStore
 
     internal bool FinishPermissionPending(string agent,string task) => InTransaction(tx=>Scalar(tx,"""
         SELECT 1 FROM tasks t JOIN events e ON e.task=t.id JOIN delivery_evidence d ON d.seq=e.seq
-        WHERE t.id=$p0 AND t.state!='done' AND e.actor=$p1 AND json_extract(d.data,'$.FinishPermissionDenied')=1 LIMIT 1
+        WHERE t.id=$p0 AND t.state!='done' AND e.actor=$p1 AND json_extract(d.data,'$.FinishPermissionDenied')=1
+            AND e.seq>COALESCE((SELECT MAX(h.seq) FROM events h WHERE h.task=e.task AND h.kind='previous_delivery'),0) LIMIT 1
         """,task,agent) is not null,true);
 }
 

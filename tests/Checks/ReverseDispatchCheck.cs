@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ModelContextProtocol.Client;
 using static HarnessBridge.Checks.ProjectCheck;
 
@@ -19,6 +20,13 @@ internal static class ReverseDispatchCheck
         string chat=fixture.GetProperty("chat").GetString()!;
         string dedicated=fixture.GetProperty("dedicated").GetString()!;
         string folder=fixture.GetProperty("folder").GetString()!;
+        bool benchmark=fixture.TryGetProperty("benchmark",out var mode) && mode.GetBoolean();
+        if (benchmark)
+        {
+            string instance=Environment.ProcessId+"-"+Guid.NewGuid().ToString("N");
+            File.WriteAllText(Path.Combine(data,"init-"+instance),"");
+            AppDomain.CurrentDomain.ProcessExit+=(_,_)=>File.WriteAllText(Path.Combine(data,"exit-"+instance),"");
+        }
         string? createdFolder=null;
         string effortFile=Path.Combine(data,"thread-effort");
         string Effort()=>File.Exists(effortFile)?File.ReadAllText(effortFile):"medium";
@@ -28,15 +36,30 @@ internal static class ReverseDispatchCheck
         {
             using var doc=JsonDocument.Parse(line);var rpc=doc.RootElement;
             if (!rpc.TryGetProperty("id",out var id)) continue;
-            var p=rpc.GetProperty("params");string? method=rpc.GetProperty("method").GetString();
+            rpc.TryGetProperty("params",out var p);string? method=rpc.GetProperty("method").GetString();
+            if (method=="initialize" && File.Exists(Path.Combine(data,"reject-spare")))
+            {
+                File.Delete(Path.Combine(data,"reject-spare"));
+                Write(new {id,error=new {code=-32000,message="fixture rejected speculative handshake"}});
+                continue;
+            }
+            if (method=="thread/list" && File.Exists(Path.Combine(data,"disconnect-list")))
+            {
+                File.Delete(Path.Combine(data,"disconnect-list"));
+                return 0;
+            }
             if (method=="thread/resume" && File.Exists(Path.Combine(data,"desktop-owns-chat")))
             {
                 Write(new {id,error=new {code=-32000,message="thread already has an active writer"}});
                 continue;
             }
+            if (benchmark && method=="thread/start") dedicated=Guid.NewGuid().ToString();
+            string turnId=benchmark && method=="turn/start"?Guid.NewGuid().ToString("N"):"turn1";
             object response=method switch
             {
                 "initialize" => new {},
+                "fixture/identity" => new {cwd=Environment.CurrentDirectory,pid=Environment.ProcessId},
+                "thread/list" when File.Exists(Path.Combine(data,"hide-chat")) => new {data=Array.Empty<object>(),nextCursor=(string?)null},
                 "thread/list" => new {data=new[]{Thread(chat,folder),Thread(Guid.NewGuid().ToString(),folder+"-other"),
                     Thread(Guid.NewGuid().ToString(),folder,"unrelated-client")},nextCursor=(string?)null},
                 "thread/turns/list" => new {data=new[]{new {status="completed"}}},
@@ -45,18 +68,64 @@ internal static class ReverseDispatchCheck
                 "model/list" => new {data=new[]{new {id="fixture-model",model="fixture-model",supportedReasoningEfforts=new[]{new {reasoningEffort="medium"},new {reasoningEffort="high"}}}}},
                 "thread/start" => new {thread=Thread(dedicated,createdFolder=p.GetProperty("cwd").GetString()!,"harness_bridge")},
                 "thread/name/set" when createdFolder is not null && p.GetProperty("threadId").GetString()==dedicated => new {},
-                "turn/start" when p.GetProperty("threadId").GetString()==chat || (createdFolder is not null && p.GetProperty("threadId").GetString()==dedicated) => new {turn=new {id="turn1"}},
+                "turn/start" when p.GetProperty("threadId").GetString()==chat || (createdFolder is not null && p.GetProperty("threadId").GetString()==dedicated) => new {turn=new {id=turnId}},
                 _ => throw new InvalidOperationException("Unexpected RPC: "+method)
             };
             if (method=="turn/start")
             {
                 if (p.TryGetProperty("effort",out var selected)) File.WriteAllText(effortFile,selected.GetString()!);
-                File.AppendAllText(Path.Combine(data,"turns"),p.GetProperty("input")[0].GetProperty("text").GetString()+Environment.NewLine);
+                string prompt=p.GetProperty("input")[0].GetProperty("text").GetString()!;
+                if (prompt=="fixture-observed-action")
+                {
+                    void Notify(string method,string threadId,object item)=>Write(new {method,@params=new {threadId,turnId,item}});
+                    Notify("item/started",chat,new {type="commandExecution",command="private fixture output"});
+                    Notify("item/completed",Guid.NewGuid().ToString(),new {type="commandExecution",exitCode=42});
+                    Write(new {id,result=response});
+                    Notify("item/completed",chat,new {type="commandExecution",exitCode=1});
+                    Write(new {method="turn/completed",@params=new {threadId=chat,turn=new {id=turnId,status="completed"}}});
+                    continue;
+                }
+                File.AppendAllText(Path.Combine(data,"turns"),prompt+Environment.NewLine);
+                if (benchmark)
+                {
+                    string thread=p.GetProperty("threadId").GetString()!;
+                    string mark=Regex.Match(prompt,@"HBMARK-[a-f0-9]{32}").Value;
+                    string ticket=Regex.Match(prompt,@"Harness Bridge (?:dispatch|resume) ([a-f0-9]{32})").Groups[1].Value;
+                    var receipt=new {thread,turnId,mark,ticket,tick=Stopwatch.GetTimestamp(),frequency=Stopwatch.Frequency};
+                    File.AppendAllText(Path.Combine(data,"native.jsonl"),JsonSerializer.Serialize(receipt)+"\n");
+                    Write(new {id,result=response});
+                    var item=new {type="agentMessage",id="reply",text="ACK "+mark};
+                    Write(new {method="item/completed",@params=new {threadId=thread,turnId,item}});
+                    Write(new {method="turn/completed",@params=new {threadId=thread,turn=new {id=turnId,status="completed",items=new[]{item}}}});
+                    continue;
+                }
             }
             Write(new {id,result=response});
             if (method=="turn/start") Write(new {method="turn/completed",@params=new {threadId=p.GetProperty("threadId").GetString(),turn=new {id="turn1",status="completed"}}});
         }
         return 0;
+    }
+
+    private static async Task CheckStandbyAsync(string root,string folder,string chat,CancellationToken ct)
+    {
+        using var standby=new CodexClientStandby();
+        string reject=Path.Combine(root,"reject-spare");
+        File.WriteAllText(reject,"");
+        standby.Prime(folder);
+        while (File.Exists(reject)) await Task.Delay(10,ct);
+        string other=Directory.CreateDirectory(Path.Combine(root,"other-workspace")).FullName;
+        var rentals=await Task.WhenAll(standby.RentAsync(folder,ct),standby.RentAsync(other,ct));
+        using var first=rentals[0];
+        using var second=rentals[1];
+        var identities=await Task.WhenAll(first.RequestAsync("fixture/identity",new {},ct),second.RequestAsync("fixture/identity",new {},ct));
+        Check(CodexAppServer.SameFolder(identities[0].GetProperty("cwd").GetString(),folder) &&
+            CodexAppServer.SameFolder(identities[1].GetProperty("cwd").GetString(),other) &&
+            identities[0].GetProperty("pid").GetInt32()!=identities[1].GetProperty("pid").GetInt32(),
+            "failed spare blocked a dispatch or concurrent workspaces shared a writer");
+        var turn=await first.RequestAsync("turn/start",new {threadId=chat,input=new[]{new {type="text",text="fixture-observed-action"}}},ct);
+        var actions=new List<string>();
+        await first.WaitTurnAsync(chat,turn.GetProperty("turn").GetProperty("id").GetString()!,ct,actions.Add);
+        Check(actions.SequenceEqual(["开始执行命令","命令结束，退出码 1"]),"early action dropped, wrong chat attributed or raw command leaked");
     }
 
     internal static async Task<int> RunAsync(string root,string exe)
@@ -70,6 +139,7 @@ internal static class ReverseDispatchCheck
         Environment.SetEnvironmentVariable("HARNESSBRIDGE_CODEX_CLI",Environment.ProcessPath);
         Environment.SetEnvironmentVariable("HB_TEST_CODEX",root);
         Environment.SetEnvironmentVariable("CODEX_THREAD_ID",chat);
+        await CheckStandbyAsync(root,folder,chat,ct);
         new DispatchCatalog(root).ObserveChat(Guid.NewGuid().ToString(),[folder],null);
         using var serviceStop=new CancellationTokenSource();
         var desktopLinks=new System.Collections.Concurrent.ConcurrentQueue<Uri>();
@@ -91,6 +161,13 @@ internal static class ReverseDispatchCheck
             Check(!choice.TryGetProperty("antigravityDesktop",out _),"Codex target incorrectly inherited Antigravity model restrictions");
             Check(choice.GetProperty("target").GetProperty("conversationId").GetString()==chat &&
                 choice.GetProperty("candidates").GetArrayLength()==1,"reverse discovery crossed project or client identities");
+            File.WriteAllText(Path.Combine(root,"hide-chat"),"");
+            var hidden=await Lead("plan_targets",new {workspace=folder});
+            Check(hidden.GetProperty("candidates").GetArrayLength()==0,"discovery reused a stale catalog after the chat disappeared");
+            File.Delete(Path.Combine(root,"hide-chat"));
+            File.WriteAllText(Path.Combine(root,"disconnect-list"),"");
+            var reconnected=await Lead("plan_targets",new {workspace=folder});
+            Check(reconnected.GetProperty("target").GetProperty("conversationId").GetString()==chat,"discovery lost the workspace after disconnection");
             var tasks=new[]{new WorkItem("proof","builder","return token","matches"),new WorkItem("verify","lead","verify","checked",["proof"])};
             var wrong=new[]{new ChatTarget("builder",Guid.NewGuid().ToString(),Host:"codex")};
             await Call(lead,"plan_draft",new {project="test",workspace=folder,plan="reverse",context="sample",tasks,targets=wrong},true,ct);
@@ -144,6 +221,8 @@ internal static class ReverseDispatchCheck
             Check(reverse.Status(id).Display!.AntigravityWorkspace!.Contains("尚无"),"assumed an AGY workspace from the plan");
             agyReports.ObserveChat(origin,[],null);
             Check(reverse.Status(id).Display!.AntigravityWorkspace!.Contains("未挂载"),"explicitly empty host workspace lost");
+            agyReports.ObserveChat(origin,[@"\\"+folder],null);
+            Check(reverse.Status(id).Chat.OriginWorkspace?.Contains("无效工作目录")==true,"malformed drive UNC treated as a valid project mount");
             agyReports.ObserveChat(origin,[root],null);
             Check(reverse.Status(id).Display!.AntigravityWorkspace!.Contains("覆盖本工程"),"parent workspace not recognized");
             Check(reverse.ClaimReturn() is null,"active coordinator received a redundant wake");
@@ -224,8 +303,18 @@ internal static class ReverseDispatchCheck
             await ClaimFix("T9");
             await Lead("project_send",new {member=key,key="later-handoff",to="builder",taskId="T8",text="Additional owner paths are ready."});
             Check(board.ReadyToResume("builder",codexQueue:true) is null && desktopLinks.IsEmpty,"processing an assignment triggered a redundant chat message or desktop navigation");
-            await Call(worker,"work_finish",new {member,taskId="T9",result="builder fix"},ct:ct);
+            var v1=new TaskEvidence([new ArtifactFile(Path.Combine(folder,"T9-v1"),new string('a',64))]);
+            await Call(worker,"work_finish",new {member,taskId="T9",result="builder fix",evidence=v1},ct:ct);
             await Lead("work_finish",new {member=key,taskId="T8",result="lead fix"});
+            await ClaimFix("T10");
+            await Call(worker,"work_block",new {member,taskId="T10",questionId="verify-access",to="lead",question="read_file requires workspace access"},ct:ct);
+            await Lead("work_answer",new {member=key,questionId="verify-access",answer="已登记，等待工程权限",resolved=false});
+            Check(reverse.Status(id).Chat.Work.Single(w=>w.TaskId=="T10").State=="阻塞","an acknowledgement alone cleared the blocker");
+            await Lead("work_answer",new {member=key,questionId="verify-access",answer="工程已就绪"});
+            var resume=reverse.Status(id);
+            var resumable=resume.Chat.Work.Single(w=>w.TaskId=="T10");
+            Check(resumable.State=="待原负责人续办" && resumable.PreviousBlocker?.Contains("read_file")==true &&
+                resume.Display!.Headline.Contains("续办"),"an answer turned a previously claimed task into a first claim");
             await ClaimFix("T10");
             await Call(worker,"work_finish",new {member,taskId="T10",result="regression passed"},ct:ct);
             var closedAgain=reverse.Status(id);
@@ -258,6 +347,40 @@ internal static class ReverseDispatchCheck
             await Lead("work_next",new {member=key,waitSeconds=0});
             await Lead("work_finish",new {member=key,taskId="next-round",result="checked"});
             Check(reverse.Status(id).State=="complete","second reopening failed");
+            var firstT9=reverse.Status(id).OriginalHandoff!.AdditionalSubmissions.Single(t=>t.TaskId=="T9");
+            long firstDelivery=firstT9.CompletionEvent!.Value;
+            string feedback="The second fixture case fails. Save version 2 and rerun it.";
+            var review=new {member=key,taskId="T9",completionEvent=firstDelivery,feedback};
+            await Call(worker,"work_rework",new {member,taskId="T9",completionEvent=firstDelivery,feedback},true,ct);
+            var requested=await Lead("work_rework",review);
+            long request=requested.GetProperty("sequence").GetInt64();
+            Check((await Lead("work_rework",review)).GetProperty("sequence").GetInt64()==request,"duplicate feedback reopened the work twice");
+            var pending=reverse.Status(id);
+            var waiting=pending.Chat.Work.Single(x=>x.TaskId=="T9");
+            Check(pending.State=="running" && waiting.State=="待领取" && waiting.TargetChat==chat && waiting.CompletionEvent is null
+                && pending.Activity!.Revisions.Single().Event==firstDelivery,"rework lost its first delivery or displayed a stale completion");
+            var returned=await Call(worker,"work_next",new {member,waitSeconds=0},ct:ct);
+            Check(returned.GetProperty("assignment").GetProperty("rework").GetProperty("requestEvent").GetInt64()==request,"worker received a different feedback revision");
+            Check(board.RecordNativeAction("builder","lead","命令结束，退出码 1"),"native work action was not recorded for the claimed task");
+            var live=await Lead("work_next",new {member=key,waitSeconds=0});
+            var workerRow=live.GetProperty("chat").GetProperty("work").EnumerateArray().Single(t=>t.GetProperty("taskId").GetString()=="T9");
+            Check(workerRow.GetProperty("lastAction").GetProperty("detail").GetString()=="命令结束，退出码 1" &&
+                workerRow.GetProperty("lastAction").GetProperty("at").ValueKind==JsonValueKind.String,"origin missed native action and timestamp");
+            await Call(worker,"work_finish",new {member,taskId="T9",result="builder fix",evidence=v1},true,ct);
+            var v2=new TaskEvidence([new ArtifactFile(Path.Combine(folder,"T9-v2"),new string('b',64))]);
+            await Call(worker,"work_finish",new {member,taskId="T9",result="second case passed",evidence=v2,reworkEvent=request},ct:ct);
+            var repaired=reverse.Status(id);
+            var versions=repaired.Activity!.Revisions;
+            Check(repaired.State=="complete" && versions.Count==2 && versions[0].Evidence!.Files![0]==v1.Files![0] &&
+                versions[1].Evidence!.Files![0]==v2.Files![0] && versions[0].Review?.Feedback==feedback &&
+                repaired.OriginalHandoff!.AdditionalSubmissions.Single(t=>t.TaskId=="T9").SubmittedFrom=="codex" &&
+                (await Lead("work_rework",review)).GetProperty("sequence").GetInt64()==request && reverse.Status(id).State=="complete",
+                "lost version history, original author or idempotency after redelivery");
+            reverse.SavePage(repaired);
+            var historyPage=System.Net.WebUtility.HtmlDecode(File.ReadAllText(page));
+            Check(historyPage.Contains("动作与交付详情") && historyPage.Contains("T9-v1") && historyPage.Contains("T9-v2") &&
+                historyPage.Contains(feedback) && historyPage.Contains("second case passed"),"HTML omitted versioned delivery or test evidence");
+            Console.WriteLine("PASS T9 rework on original chat: pending, author claim, live event, stale finish rejected, versioned evidence, duplicate feedback.");
             Console.WriteLine("PASS appended tasks: upgrade recovery, read-only status, original ticket wake, independent claims, owner receipts, stale-page rejection and final return.");
             var legacyTasks=new[]{new WorkItem("T1","antigravity","spec","frozen"),new WorkItem("T2","codex","implement","verified",["T1"])};
             const string old="legacy-optics";

@@ -74,8 +74,17 @@ internal sealed partial class DispatchCatalog
             """,destination,chat);
     }
 
+    private static bool MalformedDriveUnc(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        string raw=path.Replace('/','\\');
+        return raw.StartsWith(@"\\",StringComparison.Ordinal) && raw.Length>4 &&
+            char.IsAsciiLetter(raw[2]) && raw[3]==':' && raw[4]=='\\';
+    }
+
     private static bool CoversWorkspace(string mounted,string folder)
     {
+        if (MalformedDriveUnc(mounted)) return false;
         string relative=Path.GetRelativePath(mounted,folder);
         return !Path.IsPathRooted(relative) && relative!=".." && !relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal);
     }

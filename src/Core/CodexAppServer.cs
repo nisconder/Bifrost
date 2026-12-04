@@ -11,8 +11,12 @@ internal sealed class CodexAppServer : IDisposable
     private readonly Process process;
     private long requestId;
     private JsonElement? completedTurn;
+    private sealed record NativeAction(string Thread,string Turn,string Summary);
+    private readonly Queue<NativeAction> earlyActions=new();
+    private bool observingTurn;
 
     private CodexAppServer(Process child) => process = child;
+    internal bool IsAlive => !process.HasExited;
 
     internal static string Executable()
     {
@@ -98,13 +102,14 @@ internal sealed class CodexAppServer : IDisposable
 
     private async Task<JsonElement> ReadAsync(CancellationToken ct)
     {
-        string line = await process.StandardOutput.ReadLineAsync(ct) ?? throw new IOException("Codex App Server 已关闭连接。");
+        string line = await process.StandardOutput.ReadLineAsync(ct) ?? throw new EndOfStreamException("Codex App Server 已关闭连接。");
         using var doc=JsonDocument.Parse(line);
         return doc.RootElement.Clone();
     }
 
     internal async Task<JsonElement> RequestAsync(string method,object parameters,CancellationToken ct)
     {
+        if (method=="turn/start") observingTurn=true;
         long id=++requestId;
         await WriteAsync(new {id,method,@params=parameters},ct);
         while (true)
@@ -112,6 +117,11 @@ internal sealed class CodexAppServer : IDisposable
             var message=await ReadAsync(ct);
             if (message.TryGetProperty("method",out _))
             {
+                if (observingTurn && ActionFrom(message) is {} action)
+                {
+                    if (earlyActions.Count==32) earlyActions.Dequeue();
+                    earlyActions.Enqueue(action);
+                }
                 if (message.GetProperty("method").GetString()=="turn/completed") completedTurn=message;
                 await HandleServerRequestAsync(message,ct);
                 continue;
@@ -137,13 +147,39 @@ internal sealed class CodexAppServer : IDisposable
         // An unsupported client request fails that operation. Codex can still explain the blocker through the bridge.
     }
 
-    internal async Task WaitTurnAsync(string thread,string turn,CancellationToken ct)
+    private static NativeAction? ActionFrom(JsonElement message)
     {
+        string? method=StringField(message,"method");
+        if (method is not ("item/started" or "item/completed") || !message.TryGetProperty("params",out var p) ||
+            !p.TryGetProperty("item",out var item) || StringField(p,"threadId") is not {} thread ||
+            StringField(p,"turnId") is not {} turn) return null;
+        bool started=method=="item/started";
+        string? note=StringField(item,"type") switch
+        {
+            "commandExecution" when started=>"开始执行命令",
+            "commandExecution" when item.TryGetProperty("exitCode",out var code) && code.ValueKind==JsonValueKind.Number &&
+                code.TryGetInt32(out int value)=>"命令结束，退出码 "+value,
+            "commandExecution"=>"命令结束",
+            "fileChange" when started=>"开始修改工程文件",
+            "fileChange"=>"文件变更操作结束",
+            _=>null
+        };
+        return note is null?null:new(thread,turn,note);
+    }
+
+    internal async Task WaitTurnAsync(string thread,string turn,CancellationToken ct,Action<string>? observe=null)
+    {
+        void Report(NativeAction? a)
+        {
+            if (a is not null && a.Thread==thread && a.Turn==turn) observe?.Invoke(a.Summary);
+        }
+        while (earlyActions.TryDequeue(out var early)) Report(early);
         while (true)
         {
             var m=completedTurn ?? await ReadAsync(ct);
             completedTurn=null;
             if (!m.TryGetProperty("method",out var method)) continue;
+            Report(ActionFrom(m));
             await HandleServerRequestAsync(m,ct);
             if (method.GetString()!="turn/completed" || !m.TryGetProperty("params",out var p) ||
                 p.GetProperty("threadId").GetString()!=thread) continue;
@@ -204,12 +240,33 @@ internal sealed class CodexAppServer : IDisposable
         return found.Values.OrderByDescending(x=>x.LastSeen).ToList();
     }
 
-    internal static async Task<List<WorkspaceChat>> DiscoverAsync(string workspace,CancellationToken cancellation)
+    internal static async Task<List<WorkspaceChat>> DiscoverAsync(string workspace,CancellationToken cancellation,CodexClientStandby? standby=null)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(35));
-        using var client=await OpenAsync(timeout.Token);
-        return await client.WorkspaceAsync(workspace,timeout.Token);
+        if (standby is null)
+        {
+            using var single=await OpenAsync(timeout.Token);
+            return await single.WorkspaceAsync(workspace,timeout.Token);
+        }
+        var client=await standby.RentAsync(null,timeout.Token);
+        try
+        {
+            List<WorkspaceChat> chats;
+            try { chats=await client.WorkspaceAsync(workspace,timeout.Token); }
+            catch (IOException e) when ((e is EndOfStreamException || !client.IsAlive) && !timeout.IsCancellationRequested)
+            {
+                // A read-only listing is safe to repeat after a dead transport.
+                client.Dispose();
+                client=null;
+                client=await OpenAsync(timeout.Token);
+                chats=await client.WorkspaceAsync(workspace,timeout.Token);
+            }
+            standby.ReturnDiscovery(client);
+            client=null;
+            return chats;
+        }
+        finally { client?.Dispose(); }
     }
 
     public void Dispose()

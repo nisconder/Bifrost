@@ -5,6 +5,8 @@ description: 在 Antigravity 里拟定协作计划、确认后自动向工程对
 
 # 从 Antigravity 向 Codex 派工
 
+单项委派直接预览该项，用工程绑定的 Codex 聊天执行。确认后在发起聊天展示 `progress.chat`，等待时按 `work_next.chat` 的真实事件更新。给出目标聊天、负责人、待接或已领取状态、最后动作时间、文件链接及测试结果。用户说「T9 的这个用例还失败，退回修」时，从该任务最近的交付回执取 `completionEvent`，在同一工程调用 `work_rework`。原负责人核对 `assignment.rework.feedback`，用新版本文件交付，并在 `work_finish` 带上 `reworkEvent=assignment.rework.requestEvent`。
+
 计划里显示 Codex 执行方的思考深度。用户指定高强度时将 reasoningEffort="high" 写入 plan_draft 或首次 project_plan，未指定时沿用原聊天。用户在确认前调整档位时修订同一草案。工作回合的实际值以 plan_status.deliveries[].reportedEffort 为准。
 
 计划里区分文件实际保存的目录和 AGY 为原聊天挂载的工作区。优先采用本聊天已有工程。独立聊天使用 scratch 时，在首版计划里说明宿主报告的目录和已有的文件权限。执行后从 progress.display.antigravityWorkspace 核对挂载状态。已交付工程追加任务时，沿用原项目 work_assign 后直接 work_next，终结以新任务的原作者回执为准。
@@ -21,6 +23,8 @@ description: 在 Antigravity 里拟定协作计划、确认后自动向工程对
 
 # 兼容旧工具清单
 
+已加载旧清单的原协调聊天可通过 Bifrost 候选适配器的 `--plan-file rework - --data <原数据目录> --side antigravity` 从标准输入传入自己的 member、taskId、completionEvent 和 feedback。该入口校验原协调者身份。宿主明确拒绝工具或文件访问时，在原任务记录拒绝的操作和路径，使用正常授权机制恢复。
+
 升级前已打开的聊天如果在 bridge_capabilities 仍报告 planCoordinator=false，且 plan_targets 返回“应在 codex 的原聊天中调用此工具”，说明该聊天缓存了旧版适配器。从用户技能目录 .agents/skills/harness-dispatch/runner.json 取得已安装的 command 和 dataRoot。用该 command 的 --plan-query targets <workspace> builder codex --data <dataRoot> --side antigravity 预览工程目标。用 --plan-file draft <UTF-8 JSON 文件> --data <dataRoot> --side antigravity 保存相同草案，确认后用 --plan-file execute 传 draftId 和 revision。返回的 progress.runProject 和 coordinator 可用于本聊天的 project_join，然后照常 work_next 并提交验收。兼容入口同样遵从宿主权限，在正式权限拒绝时保留原任务并报告。每次兼容命令都指定真实发起方 --side antigravity。
 
 # 接收派工
@@ -33,6 +37,6 @@ description: 在 Antigravity 里拟定协作计划、确认后自动向工程对
 
 收到 Harness Bridge resume 或重复的原启动票据时，沿用原项目身份并调用 work_next。读取 assignment.clarifications、inputs 和定向消息，用原 taskId 接着工作。提问后继续 work_next 等答复，超时续等。跨聊天通信和排障只走桥接口，禁止用 Computer Use、模拟输入或浏览器控制操作 Codex 或 Antigravity 聊天。遇到宿主权限限制，用 work_block 报告具体错误，再按授权范围内可行的交付方式处理。
 
-用 work_next 读取任务、工程目录、验收条件和上游结果。需要同伴决策时用 work_block 提问并处理独立工作。用 work_finish 回传实际文件的绝对路径、验证命令及结果。若交付为文本，请明确说明并提交正文。在项目返回 complete 后告诉用户本聊天完成了哪项工作，给出可打开的产物。
+用 work_next 读取任务、工程目录、验收条件和上游结果。需要同伴决策时用 work_block 提问并处理独立工作。答复同伴时，若权限仍在等待、手头只能确认收到，传 work_answer(resolved=false) 并说明最后一次实际操作。取得可执行的答复后，再答同一 questionId 恢复任务。用 work_finish 回传实际文件的绝对路径、验证命令及结果。若交付为文本，请明确说明并提交正文。在项目返回 complete 后告诉用户本聊天完成了哪项工作，给出可打开的产物。
 
 用户询问进度时，使用本聊天已有的 member 与 project_context 核对任务及结果。若本聊天还没有收到启动消息，请说明这一点。

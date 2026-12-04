@@ -31,12 +31,15 @@ public sealed record OwnerSubmission(string TaskId,string Owner,string ExpectedH
     string? SubmittedBy,string? SubmittedFrom,long? CompletionEvent);
 public sealed record OriginalHandoff(List<OwnerSubmission> Tasks,string[] AdditionalTaskIds)
 {
-    public bool AllSubmittedByOwners => Tasks.Count>0 && Tasks.All(t=>t.State=="done" && t.CompletionEvent.HasValue &&
+    public List<OwnerSubmission> AdditionalSubmissions { get; init; }=[];
+    public bool AllSubmittedByOwners => Tasks.Count>0 && Tasks.Concat(AdditionalSubmissions).All(t=>t.State=="done" && t.CompletionEvent.HasValue &&
         t.SubmittedBy==t.Owner && t.SubmittedFrom==t.ExpectedHost);
 }
 public sealed record PlanProgress(string DraftId,int Revision,string RunProject,string State,bool SidecarOnline,List<ChatDelivery> Deliveries,DraftContent? Proposal=null,List<WorkStatus>? Tasks=null,List<ContinuationReceipt>? Continuations=null,OriginalHandoff? OriginalHandoff=null,RunActivity? Activity=null,DivisionPreview? Division=null,string? Project=null,string? Workspace=null,string? Coordinator=null)
 {
     public ProgressDisplay? Display { get; init; }
+    public string? CoordinatorConversationId { get; init; }
+    public ChatProgress Chat => ChatProgress.For(this);
     public string? ReasoningEffort { get; init; }
     public string? CodexProjectUrl => Workspace is {} folder && Path.IsPathFullyQualified(folder) &&
         (Deliveries.Any(d=>d.Host=="codex") || Proposal?.Targets.Any(t=>t.Host=="codex")==true) ? CodexDispatch.WorkspaceLink(folder).AbsoluteUri : null;
@@ -436,7 +439,9 @@ internal sealed partial class DispatchCatalog : SqliteStore
             var beat = (long?)Scalar(tx,"SELECT beat FROM sidecar WHERE id=1");
             return new PlanProgress(view.DraftId,view.Revision,view.RunProject,view.State,beat >= Now - 15000,rows,view.State=="draft"?view.Content:null,tasks,
                 ContinuationReceipts(tx,view.DraftId),handoff,activity,view.Content.Division,view.Content.Project,view.Content.Workspace,view.Content.Coordinator)
-                { ReasoningEffort=view.Content.ReasoningEffort };
+                { ReasoningEffort=view.Content.ReasoningEffort,CoordinatorConversationId=
+                    Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='coordinator_returns'") is null?null:
+                    (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",view.DraftId) };
         },true);
         if (board is null && progress.State is ("running" or "complete")) return Status(id,readOnly);
         // Older sidecars can dispatch a queued continuation but do not write its receipt table.
