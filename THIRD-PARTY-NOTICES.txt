@@ -1,5 +1,26 @@
 Third-party components distributed with Harness Bridge
 
+Product marks in the Bifrost desktop panel
+
+The following marks identify compatible products. They belong to their
+respective owners and are excluded from the project's MIT license.
+Bifrost is an independent project. No endorsement is implied.
+
+Codex — OpenAI, Codex app icon
+https://openai.com/codex/
+https://images.ctfassets.net/kftzwdyauwt9/YgXvGzKvVcDvpJGOFyroe/777616dd860276400c9c955688dce373/codex-app.png.png
+
+Antigravity — Google, full-color icon
+https://antigravity.google/press/
+https://antigravity.google/assets/image/brand/antigravity-icon__full-color.png
+
+Pi — Earendil, primary logo
+https://pi.dev/press-kit
+https://pi.dev/logo.svg
+
+Grok — xAI, Grok header mark on the Grok Build page
+https://grok.com/product/build
+
 Apache License 2.0
 A2A and A2A.AspNetCore 1.0.0-preview4 — Community Contributors
 https://github.com/a2aproject/a2a-dotnet

@@ -6,7 +6,7 @@ namespace HarnessBridge.Mcp;
 internal static class PlanFile
 {
     private sealed record DraftArgs(string Project,string Plan,string Context,PlannedTask[] Tasks,ChatTarget[]? Targets,
-        string Coordinator="lead",string? DraftId=null,int? BaseRevision=null,string? Workspace=null,string? Collaboration=null,string? WorkspaceAccess=null,string? ReasoningEffort=null);
+        string Coordinator="lead",string? DraftId=null,int? BaseRevision=null,string? Workspace=null,string? Collaboration=null,string? WorkspaceAccess=null,string? ReasoningEffort=null,string? Model=null);
     private sealed record PreviewArgs(PlannedTask[] Tasks,string? Collaboration=null,string Coordinator="lead");
     private sealed record FolderArgs(string Workspace,string Agent="builder",string? Host=null);
     private sealed record ExecuteArgs(string? DraftId,int? Revision,string? Project=null,string? Workspace=null,string? ReasoningEffort=null);
@@ -64,7 +64,7 @@ internal static class PlanFile
                 case "draft":
                     var d=Read<DraftArgs>();
                     result=dispatch.Draft(d.Project,d.Plan,d.Context,WorkDivision.ForDraft(d.Tasks,d.Collaboration,d.Coordinator,out var division),
-                        d.Targets,d.Coordinator,d.DraftId,d.BaseRevision,d.Workspace,division,d.WorkspaceAccess,d.ReasoningEffort);
+                        d.Targets,d.Coordinator,d.DraftId,d.BaseRevision,d.Workspace,division,d.WorkspaceAccess,d.ReasoningEffort,d.Model);
                     break;
                 case "targets":
                     var folder=Read<FolderArgs>();

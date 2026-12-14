@@ -29,8 +29,10 @@ internal static class ReverseDispatchCheck
         }
         string? createdFolder=null;
         string effortFile=Path.Combine(data,"thread-effort");
+        string modelFile=Path.Combine(data,"thread-model");
         string Effort()=>File.Exists(effortFile)?File.ReadAllText(effortFile):"medium";
-        object Thread(string id,string cwd,string origin="Codex Desktop") => new {id,cwd,originator=origin,updatedAt=10,name="fixture",model="fixture-model",reasoningEffort=Effort()};
+        string Model()=>File.Exists(modelFile)?File.ReadAllText(modelFile):"fixture-model";
+        object Thread(string id,string cwd,string origin="Codex Desktop") => new {id,cwd,originator=origin,updatedAt=10,name="fixture",model=Model(),reasoningEffort=Effort()};
         void Write(object message) { Console.WriteLine(JsonSerializer.Serialize(message));Console.Out.Flush(); }
         while (Console.ReadLine() is { } line)
         {
@@ -65,7 +67,7 @@ internal static class ReverseDispatchCheck
                 "thread/turns/list" => new {data=new[]{new {status="completed"}}},
                 "thread/resume" when p.GetProperty("threadId").GetString()==chat => new {thread=Thread(chat,folder),model="fixture-model",reasoningEffort=Effort()},
                 "thread/read" when p.GetProperty("threadId").GetString()==chat => new {thread=Thread(chat,folder)},
-                "model/list" => new {data=new[]{new {id="fixture-model",model="fixture-model",supportedReasoningEfforts=new[]{new {reasoningEffort="medium"},new {reasoningEffort="high"}}}}},
+                "model/list" => new {data=new[]{"fixture-model","fixture-selected"}.Select(model=>new {id=model,model,supportedReasoningEfforts=new[]{new {reasoningEffort="medium"},new {reasoningEffort="high"}}})},
                 "thread/start" => new {thread=Thread(dedicated,createdFolder=p.GetProperty("cwd").GetString()!,"harness_bridge")},
                 "thread/name/set" when createdFolder is not null && p.GetProperty("threadId").GetString()==dedicated => new {},
                 "turn/start" when p.GetProperty("threadId").GetString()==chat || (createdFolder is not null && p.GetProperty("threadId").GetString()==dedicated) => new {turn=new {id=turnId}},
@@ -74,6 +76,7 @@ internal static class ReverseDispatchCheck
             if (method=="turn/start")
             {
                 if (p.TryGetProperty("effort",out var selected)) File.WriteAllText(effortFile,selected.GetString()!);
+                if (p.TryGetProperty("model",out var selectedModel)) File.WriteAllText(modelFile,selectedModel.GetString()!);
                 string prompt=p.GetProperty("input")[0].GetProperty("text").GetString()!;
                 if (prompt=="fixture-observed-action")
                 {
@@ -171,7 +174,8 @@ internal static class ReverseDispatchCheck
             var tasks=new[]{new WorkItem("proof","builder","return token","matches"),new WorkItem("verify","lead","verify","checked",["proof"])};
             var wrong=new[]{new ChatTarget("builder",Guid.NewGuid().ToString(),Host:"codex")};
             await Call(lead,"plan_draft",new {project="test",workspace=folder,plan="reverse",context="sample",tasks,targets=wrong},true,ct);
-            var draft=await Lead("plan_draft",new {project="test",workspace=folder,plan="reverse",context="sample",tasks,workspaceAccess="workspace-write",reasoningEffort="high"});
+            new ProjectPanel(root).Save(folder,new("fixture-selected","high"));
+            var draft=await Lead("plan_draft",new {project="test",workspace=folder,plan="reverse",context="sample",tasks,workspaceAccess="workspace-write"});
             string id=draft.GetProperty("draftId").GetString()!;
             var scopeCatalog=new DispatchCatalog(root,origin:"antigravity");
             Check(!scopeCatalog.MayWrite(id,folder),"unconfirmed draft acquired workspace access");
@@ -189,6 +193,8 @@ internal static class ReverseDispatchCheck
             string ticket=File.ReadLines(calls).Single().Split(' ')[3].TrimEnd('.');
             while (scopeCatalog.Status(id).Deliveries.Single().ReportedEffort!="high") await Task.Delay(50,ct);
             Check(scopeCatalog.Status(id).ReasoningEffort=="high" && File.ReadAllText(Path.Combine(root,"thread-effort"))=="high","requested effort was not sent to the native turn or verified");
+            Check(scopeCatalog.Status(id).Deliveries.Single().ReportedModel=="fixture-selected" &&
+                File.ReadAllText(Path.Combine(root,"thread-model"))=="fixture-selected","panel model did not reach turn/start and its native receipt");
             await Call(lead,"work_start",new {ticket},true,ct);
             var joined=await Call(worker,"work_start",new {ticket},ct:ct);
             string member=joined.GetProperty("member").GetString()!;

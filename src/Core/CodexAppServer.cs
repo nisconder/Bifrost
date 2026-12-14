@@ -198,20 +198,27 @@ internal sealed class CodexAppServer : IDisposable
     internal static string? StringField(JsonElement item,string key) =>
         item.ValueKind==JsonValueKind.Object && item.TryGetProperty(key,out var field) && field.ValueKind==JsonValueKind.String ? field.GetString() : null;
 
-    internal async Task<string[]> SupportedEffortsAsync(string? model,string? provider,CancellationToken ct)
+    internal async Task<List<CodexModelChoice>> ModelsAsync(string? provider,bool includeHidden,CancellationToken ct)
     {
         var seen=new HashSet<string>(StringComparer.Ordinal);
+        var choices=new Dictionary<string,CodexModelChoice>(StringComparer.Ordinal);
         string? cursor=null;
         do
         {
-            var page=await RequestAsync("model/list",new {modelProvider=provider,includeHidden=true,limit=100,cursor},ct);
+            var page=await RequestAsync("model/list",new {modelProvider=provider,includeHidden,limit=100,cursor},ct);
             foreach (var row in page.GetProperty("data").EnumerateArray())
-                if (model is not null && (StringField(row,"model")==model || StringField(row,"id")==model))
-                    return row.GetProperty("supportedReasoningEfforts").EnumerateArray()
-                        .Select(e=>StringField(e,"reasoningEffort")).OfType<string>().ToArray();
+            {
+                string? model=StringField(row,"model")??StringField(row,"id");
+                if (string.IsNullOrEmpty(model)) continue;
+                string[] efforts=row.TryGetProperty("supportedReasoningEfforts",out var options) && options.ValueKind==JsonValueKind.Array
+                    ? options.EnumerateArray().Select(e=>StringField(e,"reasoningEffort")).OfType<string>().Distinct().ToArray() : [];
+                choices.TryAdd(model,new(StringField(row,"id")??model,model,StringField(row,"displayName")??model,efforts,
+                    row.TryGetProperty("isDefault",out var def) && def.ValueKind==JsonValueKind.True));
+            }
             cursor=StringField(page,"nextCursor");
-        } while (cursor is not null && seen.Add(cursor));
-        return [];
+            if (cursor is not null && !seen.Add(cursor)) throw new IOException("Codex 模型清单返回了重复游标。");
+        } while (cursor is not null);
+        return choices.Values.ToList();
     }
 
     internal async Task<List<WorkspaceChat>> WorkspaceAsync(string workspace,CancellationToken ct)

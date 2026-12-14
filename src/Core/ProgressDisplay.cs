@@ -44,7 +44,7 @@ internal sealed partial class DispatchCatalog
 
     private string? AntigravityWorkspace(PlanProgress p)
     {
-        if (p.Workspace is not {} folder || Origin!="antigravity") return null;
+        if (p.Workspace is not {} folder || Origin!="antigravity" || p.CoordinatorHost=="pi") return null;
         string? chat=InTransaction(tx=>Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='coordinator_returns'") is null?null:
             (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",p.DraftId),true);
         var paths=chat is not null && File.Exists(Path.Combine(root,FileName("codex")))
@@ -178,8 +178,7 @@ internal sealed partial class DispatchCatalog
         var settings=p.Deliveries.FirstOrDefault(d=>d.State=="settings_blocked");
         if (settings?.Host=="antigravity") return View("blocked",settings.Agent+" 的目标工程待核对",
             "创建聊天前已暂停。工程登记匹配后可重试原票据。",settings.Detail);
-        if (!p.SidecarOnline) return View("offline","派工服务离线","保留原票据。服务恢复后继续处理。","派工服务未报告心跳。");
-        if (settings is not null) return View("blocked",settings.Agent+" 的思考深度待匹配","原任务保留，可在设置匹配后重试原票据。",settings.Detail);
+        if (settings is not null) return View("blocked",settings.Agent+" 的模型或推理深度待匹配","原任务保留，可在设置匹配后重试原票据。",settings.Detail);
         var issue=p.Deliveries.FirstOrDefault(d=>d.State=="uncertain" || (d.State=="started" && d.TurnInterrupted));
         if (issue is not null) return View("blocked",issue.Agent+(issue.State=="started"?" 已领取，工作回合中断":" 的投递待核实"),
             "协调方核对原聊天和最后一次接单回执，排除障碍后续接同一张票据。",issue.Detail??"尚未得到目标聊天的确定回执。");
@@ -192,10 +191,42 @@ internal sealed partial class DispatchCatalog
         if (blockedTask is not null)
             return View("blocked",blockedTask.Task.Id+" 已阻塞，等待 "+blockedTask.Task.Assignee+" 处理",
                 "原任务保留，解除阻塞后由负责人续办。",blockedTask.Result);
-        var queued=p.Deliveries.FirstOrDefault(d=>d.State=="queued");
+        if (!p.SidecarOnline && p.Deliveries.Any(d=>HarnessHost.Describe(d.Host).NativeChatWake && d.State!="complete"))
+            return View("offline","派工服务离线","保留原票据。服务恢复后继续处理。","派工服务未报告心跳。");
+        // A previously closed dispatch may still be queued for reconciliation after its original
+        // worker has picked up new work. A task claim is stronger evidence than the wake queue.
+        bool IsWorking(string agent)=>p.Tasks?.Any(t=>t.Task.Assignee==agent && t.State=="running")==true;
+        var queued=p.Deliveries.FirstOrDefault(d=>d.State=="queued" && !IsWorking(d.Agent));
         if (queued is not null) return View("queued","等待向 "+queued.Agent+" 派工",
             queued.WaitingForDraft is null?"服务会自动投递并等待接单回执。":"同一目标聊天有前序运行，结束后自动投递。",queued.Detail);
-        var sending=p.Deliveries.FirstOrDefault(d=>d.State is "sent" or "sending" or "awaiting_join");
+        foreach (var d in p.Deliveries.Where(d=>d.Pi is not null))
+        {
+            var route=d.Pi!;
+            var work=p.Tasks?.FirstOrDefault(w=>w.Task.Assignee==d.Agent && w.State=="running")
+                ??p.Tasks?.FirstOrDefault(w=>w.Task.Assignee==d.Agent && w.State=="queued" && w.Timing?.Ready is not null);
+            if (work is null) continue;
+            string label=work.Task.Id+" · Pi ";
+            string chat="原会话 "+route.Chat+"。";
+            if (d.Detail is not null || route.State is "error" or "launch_timeout")
+                return View("blocked",label+"需要续接",chat+"保留原任务，排除问题后用 plan_resume 续接。",d.Detail??"启动后尚未收到 Pi 扩展的就绪回执。");
+            if (route.State=="starting") return View("queued",label+"正在启动",chat+"等待工程和工具就绪。");
+            if (!route.Online) return View("offline",label+"会话离线",chat+"已保留任务。请核对 Pi 扩展和工程目录。");
+            if (work.State=="queued" && d.SentAt is null)
+                return View("queued",label+"待领取",chat+(route.State=="busy"?"当前回合结束后自动投递。":"等待 Pi 接收派工。"));
+        }
+        var sending=p.Deliveries.FirstOrDefault(d=>!IsWorking(d.Agent) &&
+            (d.State is "sent" or "sending" || (d.State=="awaiting_join" && d.Pi is null)));
+        if (sending?.State=="awaiting_join" && sending.Host=="grok-build")
+        {
+            if(sending.GrokStandbyChat is not null || sending.GrokDesktop?.Stage is "session" or "offered" or "joined")
+                return View("waiting",sending.Agent+" 尚未接单",sending.GrokDesktop is {} seen?
+                    $"{seen.Description}（{seen.At.ToLocalTime():MM-dd HH:mm:ss}）。":"已观测到原工程聊天在桌面 stop 钩子中等待，正在等待领取回执。");
+            return View("desktop_turn_required","Grok 桌面首轮尚未启动",
+                "原任务保留。桌面宿主发起工程聊天回合，或已绑定聊天进入续办等待后，可以领取原票。",
+                "尚无可接单的桌面回合回执。此版本的桌面深链只能预填首条消息。");
+        }
+        if (sending?.State=="awaiting_join") return View("waiting",sending.Agent+" 尚未接单",
+            "任务已入队，正在等待该工程的 "+sending.Host+" 聊天接入。最近尚无领取回执。");
         if (sending?.SentAt is {} sent && DateTimeOffset.UtcNow-sent>=TimeSpan.FromMinutes(1))
             return View("overdue","已投递，超过一分钟仍未收到 "+sending.Agent+" 的接单回执",
                 "协调方核对原聊天与队列，确认尚未接单后可重试原票据。",sending.Detail);
@@ -327,8 +358,8 @@ internal sealed partial class DispatchCatalog
 
     internal (string Chat,string Key)? Alert(PlanProgress p)
     {
-        if (Origin!="antigravity" || p.Display is not { } display) return null;
-        bool blocked=display.Stage is "blocked" or "offline" or "overdue" || (display.Stage=="queued" && display.Problem is not null);
+        if (Origin!="antigravity" || p.CoordinatorHost=="pi" || p.Display is not { } display) return null;
+        bool blocked=display.Stage is "blocked" or "offline" or "overdue" or "desktop_turn_required" || (display.Stage=="queued" && display.Problem is not null);
         return InTransaction<(string,string)?>(tx=>
         {
             if (Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",p.DraftId) is not string chat) return null;

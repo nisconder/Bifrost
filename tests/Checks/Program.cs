@@ -34,6 +34,11 @@ internal static class Program
             if (args.Length < 2) throw new ArgumentException("Checks reliability DATA | mcp/project/dispatch DATA MCP_EXE | launcher/ui DATA DESKTOP_EXE");
             string root = Path.Combine(Path.GetFullPath(args[1]), Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
+            if (args[0]=="pi-terminal") return PiCheck.Terminal(root).GetAwaiter().GetResult();
+            if (args[0]=="panel") return PanelCheck.VerifyAsync(root).GetAwaiter().GetResult();
+            if (args[0]=="panel-scenarios") return PanelScenarioCheck.Run(root);
+            if (args is ["panel-browse",_,var dataRoot,var selectedId]) return PanelCheck.Browse(root,dataRoot,selectedId);
+            if (args is ["panel-view",_,var board,var workspace,var runId]) return PanelCheck.View(root,board,workspace,runId);
             if (args is ["queue-perf", _, var binary, var origin, var count])
                 return QueuePerformanceCheck.RunAsync(root, Path.GetFullPath(binary), origin, int.Parse(count)).GetAwaiter().GetResult();
             if (args is ["idle-perf", _, var sidecar, var seconds])
@@ -51,6 +56,7 @@ internal static class Program
                 "dispatch" => DispatchCheck.RunAsync(root,Path.GetFullPath(args[2])).GetAwaiter().GetResult(),
                 "reverse" => ReverseDispatchCheck.RunAsync(root,Path.GetFullPath(args[2])).GetAwaiter().GetResult(),
                 "hosts" => HostCheck.Run(root,Path.GetFullPath(args[2])).GetAwaiter().GetResult(),
+                "pi" => PiCheck.Run(root,Path.GetFullPath(args[2])).GetAwaiter().GetResult(),
                 "launcher" => LauncherCheck.RunAsync(root, port, Path.GetFullPath(args[2])).GetAwaiter().GetResult(),
                 "ui" => UiRun(root, port, Path.GetFullPath(args[2])),
                 _ => throw new ArgumentException("未知检查")
@@ -160,12 +166,14 @@ internal static class Program
             using var doc = JsonDocument.Parse(raw);
             return doc.RootElement.Clone();
         }
+        int toolCount=0;
         foreach (var client in new[] { a, b })
         {
             var tools = await client.ListToolsAsync(cancellationToken: ct);
             var names = tools.Select(tool => tool.Name).ToHashSet();
             Check(names.SetEquals(["bridge_capabilities","work_listen","connect","inbox","reply","send","project_join","project_plan","project_context","project_send",
                 "work_assign","work_rework","work_next","work_finish","work_block","work_answer","work_defer","plan_targets","plan_runs","plan_preview","plan_draft","plan_execute","plan_status","plan_resume","work_start","plan_retry"]), "MCP 工具清单错误");
+            toolCount=names.Count;
             await Call(client, "connect", new() { ["session"] = "mcp-check" });
         }
         foreach (var (source, destination) in new[] { (a,b), (b,a) })
@@ -180,7 +188,7 @@ internal static class Program
             await Call(destination, "reply", new() { ["taskId"] = id, ["text"] = "收到 " + marker });
             Check((await Call(source, "inbox")).GetProperty("replies")[0].GetProperty("reply").GetString() == "收到 " + marker, "MCP 回复不匹配");
         }
-        Console.WriteLine("PASS 2 independent MCP stdio processes, 25 discovered tools, 2 mailbox round trips, unique markers");
+        Console.WriteLine($"PASS 2 independent MCP stdio processes, {toolCount} discovered tools, 2 mailbox round trips, unique markers");
         return 0;
     }
 

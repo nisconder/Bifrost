@@ -4,7 +4,11 @@ using System.Text.Json;
 namespace HarnessBridge;
 
 public sealed record ChatTarget(string Agent,string? ConversationId=null,bool Dedicated=false,string Host="antigravity",int Slot=0);
-public sealed record DraftContent(string Project,string Coordinator,string Plan,string Context,WorkItem[] Tasks,ChatTarget[] Targets,string? Workspace=null,DivisionPreview? Division=null,string CoordinatorHost="codex",bool PublishedBoard=false,string? WorkspaceAccess=null,string? ReasoningEffort=null);
+public sealed record DraftContent(string Project,string Coordinator,string Plan,string Context,WorkItem[] Tasks,ChatTarget[] Targets,string? Workspace=null,DivisionPreview? Division=null,string CoordinatorHost="codex",bool PublishedBoard=false,string? WorkspaceAccess=null,string? ReasoningEffort=null,string? Model=null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PiCoordinatorSession { get; init; }
+}
 public sealed record ExecuteDraftArguments(string DraftId,int Revision);
 public sealed record ExecuteDraftCall(string Tool,ExecuteDraftArguments Arguments);
 public sealed record PlanProposal(string DraftId,int Revision,string State,DraftContent Content)
@@ -19,13 +23,20 @@ public sealed record StartPermissionDenial(string Server,DateTimeOffset At,int H
 public sealed record ChatDelivery(string Agent,string? ConversationId,string State,int Attempts,string? Detail,string? CreatedTitle=null,
     string Host="antigravity",string? WaitingForDraft=null)
 {
-    public string Mode => HarnessHost.Describe(Host).NativeChatWake?"native_chat":"mcp_listen";
+    public string Mode => Host=="pi" && Pi is not null ? "pi_extension" : HarnessHost.Describe(Host).NativeChatWake?"native_chat":"mcp_listen";
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PiRoute? Pi { get; init; }
     public string? CodexChatUrl => Host=="codex" && Guid.TryParse(ConversationId,out var id)?"codex://threads/"+id.ToString("D"):null;
     public bool TurnInterrupted { get; init; }
     public DateTimeOffset? SentAt { get; init; }
     public DesktopVisibility? Desktop { get; init; }
     public string? ReportedEffort { get; init; }
+    public string? ReportedModel { get; init; }
     public StartPermissionDenial? StartDenied { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public GrokDesktopObservation? GrokDesktop { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? GrokStandbyChat { get; init; }
 }
 public sealed record OwnerSubmission(string TaskId,string Owner,string ExpectedHost,string State,
     string? SubmittedBy,string? SubmittedFrom,long? CompletionEvent);
@@ -39,8 +50,10 @@ public sealed record PlanProgress(string DraftId,int Revision,string RunProject,
 {
     public ProgressDisplay? Display { get; init; }
     public string? CoordinatorConversationId { get; init; }
+    public string? CoordinatorHost { get; init; }
     public ChatProgress Chat => ChatProgress.For(this);
     public string? ReasoningEffort { get; init; }
+    public string? Model { get; init; }
     public string? CodexProjectUrl => Workspace is {} folder && Path.IsPathFullyQualified(folder) &&
         (Deliveries.Any(d=>d.Host=="codex") || Proposal?.Targets.Any(t=>t.Host=="codex")==true) ? CodexDispatch.WorkspaceLink(folder).AbsoluteUri : null;
 }
@@ -95,6 +108,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
             CREATE UNIQUE INDEX IF NOT EXISTS continuation_in_flight ON continuations(ticket) WHERE state IN ('queued','sending');
             CREATE TABLE IF NOT EXISTS codex_queue_notices(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),signal INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS codex_reasoning(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),effort TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS codex_models(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),model TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS workspace_inference(workspace TEXT PRIMARY KEY,model TEXT,effort TEXT);
             CREATE TABLE IF NOT EXISTS coordinator_returns(draft TEXT PRIMARY KEY REFERENCES drafts(id),chat TEXT NOT NULL,
                 idle INTEGER NOT NULL DEFAULT 0,signal INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'waiting',due INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS final_return_due(draft TEXT PRIMARY KEY REFERENCES drafts(id),due INTEGER NOT NULL);
@@ -137,7 +152,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
     }
 
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-    internal bool CheckManagedJoin(string id,string agent,string host) => InTransaction(tx =>
+    internal bool CheckManagedJoin(string id,string agent,string host,PiConnection? pi=null) => InTransaction(tx =>
     {
         if (Scalar(tx,"SELECT 1 FROM drafts WHERE id=$p0",id) is null) return false;
         var draft=ReadDraft(tx,id);
@@ -145,6 +160,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
         if (draft.State is "draft" or "approved") throw new InvalidOperationException("工作项尚未发布，成员需等待确认派工完成。");
         string? expected=agent==draft.Content.Coordinator ? draft.Content.CoordinatorHost : draft.Content.Targets.FirstOrDefault(t=>t.Agent==agent)?.Host;
         if (expected is not null && expected!=host) throw new InvalidOperationException("这个成员已在批准的计划中绑定到其他宿主。");
+        if (host=="pi" && !MatchesPi(draft,agent,pi))
+            throw new InvalidOperationException("请由本工程绑定的 Pi 会话处理该任务。");
         return true;
     },true);
 
@@ -194,12 +211,16 @@ internal sealed partial class DispatchCatalog : SqliteStore
         return effort;
     }
 
-    internal void ReportEffort(string ticket,string? effort) => InTransaction(tx=>effort is null
-        ? Execute(tx,"DELETE FROM codex_reasoning WHERE ticket=$p0",ticket)
-        : Execute(tx,"INSERT INTO codex_reasoning(ticket,effort) VALUES($p0,$p1) ON CONFLICT(ticket) DO UPDATE SET effort=excluded.effort",ticket,effort));
+    internal void ReportSettings(string ticket,string? model,string? effort) => InTransaction(tx=>
+    {
+        if (model is null) Execute(tx,"DELETE FROM codex_models WHERE ticket=$p0",ticket);
+        else Execute(tx,"INSERT OR REPLACE INTO codex_models(ticket,model) VALUES($p0,$p1)",ticket,model);
+        return effort is null ? Execute(tx,"DELETE FROM codex_reasoning WHERE ticket=$p0",ticket)
+            : Execute(tx,"INSERT OR REPLACE INTO codex_reasoning(ticket,effort) VALUES($p0,$p1)",ticket,effort);
+    });
 
     internal PlanProposal SaveDraft(string project,string coordinator,string plan,string context,WorkItem[] tasks,
-        ChatTarget[]? targets,string? draftId,int? baseRevision,string? workspace=null,DivisionPreview? division=null,List<WorkspaceChat>? codexChats=null,bool publishedBoard=false,string? workspaceAccess=null,string? reasoningEffort=null)
+        ChatTarget[]? targets,string? draftId,int? baseRevision,string? workspace=null,DivisionPreview? division=null,List<WorkspaceChat>? codexChats=null,bool publishedBoard=false,string? workspaceAccess=null,string? reasoningEffort=null,string? model=null,PiConnection? pi=null)
     {
         project = ProjectStore.Name(project);
         coordinator = ProjectStore.Name(coordinator);
@@ -213,11 +234,12 @@ internal sealed partial class DispatchCatalog : SqliteStore
             if (t is null || !workers.Contains(t.Agent,StringComparer.Ordinal))
                 throw new ArgumentException("每个目标必须对应计划中唯一的远端负责人。");
             var host=HarnessHost.Describe(t.Host);
-            if (host.Id==Origin) throw new ArgumentException("目标成员和发起方不能使用同一桌面宿主。");
-            if (host.NativeChatWake ? t.Dedicated == (t.ConversationId is not null) : t.Dedicated || t.ConversationId is not null)
+            if (host.Id==Origin || (pi is not null && host.Id=="pi"))
+                throw new ArgumentException("同一计划请选择一个对端桌面宿主。");
+            if (host.NativeChatWake ? t.Dedicated == (t.ConversationId is not null) : t.Dedicated || (host.Id!="pi" && t.ConversationId is not null))
                 throw new ArgumentException("原生派工需指定聊天或专用对话。仅 MCP 的成员使用 host 和 agent 加入。");
             if (t.Slot<0 || (t.Slot>0 && !t.Dedicated)) throw new ArgumentException("无效的专用对话序号。");
-            var target=t.ConversationId is null ? t : t with { ConversationId=Conversation(t.ConversationId) };
+            var target=t.ConversationId is null ? t : t with { ConversationId=host.Id=="pi"?PiSessions.ChatId(t.ConversationId):Conversation(t.ConversationId) };
             if (host.Id=="codex" && target.ConversationId is { } id && codexChats?.Any(c=>c.ConversationId==id)!=true)
                 throw new ArgumentException("指定的 Codex 聊天不属于当前工程的活动聊天。");
             if (!provided.TryAdd(t.Agent,target)) throw new ArgumentException("同一成员有多个目标。");
@@ -226,9 +248,13 @@ internal sealed partial class DispatchCatalog : SqliteStore
         return InTransaction(tx =>
         {
             var prior = draftId is null ? null : ReadDraft(tx,draftId);
+            if (prior is not null && prior.Content.PiCoordinatorSession!=pi?.Chat)
+                throw new InvalidOperationException("请在最初发起派工的会话中修订计划。");
             if (publishedBoard && Scalar(tx,"SELECT id FROM drafts WHERE json_extract(spec,'$.PublishedBoard')=1 AND json_extract(spec,'$.Project')=$p0",project) is string existing)
             {
                 var saved=ReadDraft(tx,existing);
+                if (model is not null && InferenceSettings.NormalizeModel(model)!=saved.Content.Model)
+                    throw new InvalidOperationException("已确认的派工使用原模型，重试时请沿用该设置。");
                 if (reasoningEffort is not null && NormalizeEffort(reasoningEffort)!=saved.Content.ReasoningEffort)
                     throw new InvalidOperationException("这个工程已有确认的思考深度，不能通过重复执行变更。");
                 if (!CodexAppServer.SameFolder(saved.Content.Workspace,workspace!) || saved.Content.Coordinator!=coordinator ||
@@ -240,11 +266,17 @@ internal sealed partial class DispatchCatalog : SqliteStore
             if (prior is not null && (prior.State != "draft" || prior.Content.Project != project || prior.Content.Coordinator != coordinator))
                 throw new InvalidOperationException("只有同一项目、同一负责人的待确认草案可以修订。");
             string? folder=workspace is null ? prior?.Content.Workspace : Folder(workspace);
+            if (pi is not null && !CodexAppServer.SameFolder(folder,pi.Workspace))
+                throw new ArgumentException("Pi 会话只能在当前工程目录发起协作。");
             if (prior?.Content.Workspace is { } previous && !StringComparer.OrdinalIgnoreCase.Equals(previous,folder))
                 throw new ArgumentException("这份草案已绑定到另一个工作目录。");
             var pinned = workers.Select(agent => provided.GetValueOrDefault(agent)
                 ?? prior?.Content.Targets.FirstOrDefault(t => t.Agent == agent)
-                ?? ResolveTarget(tx,project,folder,agent,workers.Length==1,codexChats).Target).ToArray();
+                ?? ResolveTarget(tx,project,folder,agent,workers.Length==1,codexChats).Target)
+                .Select(t=>t.Host!="pi"?t:Directory.Exists(folder)?PiSessions.Target(root,folder!,t.Agent,t.ConversationId).Target
+                    :throw new ArgumentException("Pi 派工需要已存在的工程绝对目录 workspace。")).ToArray();
+            if (pinned.Where(t=>t.Host=="pi").GroupBy(t=>t.ConversationId).Any(g=>g.Count()>1))
+                throw new ArgumentException("同一 Pi 会话不能兼任同一计划中的多个角色。");
             if (codexChats is not null && pinned.Any(t=>t.Host=="codex" && t.ConversationId is { } id && !codexChats.Any(c=>c.ConversationId==id)))
                 throw new ArgumentException("草案中的 Codex 聊天已归档或移出此工程，请重新预览目标。");
             if (pinned.Select(t => KnownDestination(tx,Destination(t,folder))).Distinct().Count() != pinned.Length)
@@ -261,10 +293,19 @@ internal sealed partial class DispatchCatalog : SqliteStore
             if (workspaceAccess is not (null or "host-default" or "workspace-write") ||
                 (workspaceAccess=="workspace-write" && (Origin!="antigravity" || folder is null || pinned.All(t=>t.Host!="codex"))))
                 throw new ArgumentException("workspaceAccess 可取 host-default，或给明确指定工程目录的 Codex 分工使用 workspace-write。");
-            string? effort=reasoningEffort is null?prior?.Content.ReasoningEffort:NormalizeEffort(reasoningEffort);
-            if (effort is not null && pinned.All(t=>t.Host!="codex"))
-                throw new ArgumentException("该目标的原生接口沿用原聊天的思考深度。reasoningEffort 目前支持 Codex 工作聊天。");
-            var content = new DraftContent(project,coordinator,plan,sharedContext,validated,pinned,folder,division,Origin,publishedBoard,workspaceAccess,effort);
+            bool targetsCodex=pinned.Any(t=>t.Host=="codex");
+            bool piOnly=pinned.All(t=>t.Host=="pi");
+            var defaults=prior is not null ? new InferenceSettings(prior.Content.Model,prior.Content.ReasoningEffort)
+                : targetsCodex && folder is not null ? WorkspaceSettings(tx,folder)
+                : piOnly && folder is not null ? PiSessions.Settings(root,folder) : InferenceSettings.Inherit;
+            string? effort=reasoningEffort is null?defaults.Effort:NormalizeEffort(reasoningEffort);
+            string? chosenModel=model is null?defaults.Model:InferenceSettings.NormalizeModel(model);
+            if (!targetsCodex && !piOnly && (effort is not null || chosenModel is not null))
+                throw new ArgumentException("此宿主沿用原聊天设置。模型和推理深度可指定给 Codex 或仅派给 Pi 的计划。");
+            if (piOnly && chosenModel is not null && (!chosenModel.Contains('/') || chosenModel.StartsWith('/') || chosenModel.EndsWith('/')))
+                throw new ArgumentException("Pi 模型需要提供商/模型编号，例如 provider/model。");
+            var content = new DraftContent(project,coordinator,plan,sharedContext,validated,pinned,folder,division,pi is null?Origin:"pi",publishedBoard,workspaceAccess,effort,chosenModel)
+                { PiCoordinatorSession=pi?.Chat };
             string serialized = JsonSerializer.Serialize(content);
             if (prior is not null)
             {
@@ -331,16 +372,20 @@ internal sealed partial class DispatchCatalog : SqliteStore
         });
         if (published)
         {
+            if (spec.Targets.Any(t=>t.Host=="pi")) WakePi(draft with {State="running"});
+            if (spec.PiCoordinatorSession is not null) DispatchSignal.Notify(root,DispatchChannel.Pi);
             DispatchSignal.Notify(root,DispatchSignal.ForOrigin(Origin));
             DispatchSignal.Notify(root,DispatchChannel.Progress);
         }
     }
 
-    internal void Reconcile()
+    internal void Reconcile(PiConnection? pi=null)
     {
-        AuditClosed();
-        var pending = InTransaction(tx => Select(tx,"SELECT id FROM drafts WHERE state IN ('approved','running') ORDER BY created",
-            r => r.GetString(0)),true);
+        if (pi is null) AuditClosed();
+        var pending = InTransaction(tx => Select(tx,"""
+            SELECT id FROM drafts WHERE state IN ('approved','running') AND
+            ($p0 IS NULL OR (workspace=$p0 AND json_extract(spec,'$.PiCoordinatorSession')=$p1)) ORDER BY created
+            """,r => r.GetString(0),pi is null?null:FolderKey(pi.Workspace),pi?.Chat),true);
         foreach (var id in pending)
         {
             var draft = ReadDraft(id);
@@ -399,6 +444,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
         {
             var view = ReadDraft(tx,id);
             if (view.State=="complete" && tasks?.Any(t=>t.State!="done")==true) view=view with {State="running"};
+            if (view.State=="running" && tasks is {Count:>0} && tasks.All(t=>t.State=="done") && handoff?.AllSubmittedByOwners==true)
+                view=view with {State="complete"};
             var interrupted=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='turn_interruptions'") is null?[]:
                 Select(tx,"SELECT w.agent FROM wakes w JOIN turn_interruptions i ON i.ticket=w.ticket AND i.detail=w.detail WHERE w.draft=$p0",r=>r.GetString(0),view.DraftId);
             var desktop=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='desktop_links'") is null ? [] : Select(tx,"""
@@ -414,6 +461,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
                         new(r.GetString(1),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(2)),r.GetInt32(3))),view.DraftId).ToDictionary();
             var efforts=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='codex_reasoning'") is null ? new Dictionary<string,string>() :
                 Select(tx,"SELECT w.agent,r.effort FROM codex_reasoning r JOIN wakes w ON w.ticket=r.ticket WHERE w.draft=$p0",r=>new KeyValuePair<string,string>(r.GetString(0),r.GetString(1)),view.DraftId).ToDictionary();
+            var models=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='codex_models'") is null ? new Dictionary<string,string>() :
+                Select(tx,"SELECT w.agent,r.model FROM codex_models r JOIN wakes w ON w.ticket=r.ticket WHERE w.draft=$p0",r=>new KeyValuePair<string,string>(r.GetString(0),r.GetString(1)),view.DraftId).ToDictionary();
             var rows=Select(tx,"""
                 SELECT w.agent,w.chat,w.state,w.attempts,w.detail,d.destination,
                     (SELECT prev.draft FROM wakes prev JOIN drafts p ON p.id=prev.draft
@@ -432,14 +481,15 @@ internal sealed partial class DispatchCatalog : SqliteStore
                     string? destination=IsDedicated(chat)?chat:r.IsDBNull(5)?null:r.GetString(5);
                     return new ChatDelivery(agent,!native || IsDedicated(chat)?null:chat,state,r.GetInt32(3),
                         r.IsDBNull(4)?null:r.GetString(4),destination is null?null:TargetTitle(destination,view.Content.Workspace??"",agent,host,view.Content.Targets.Single(t=>t.Agent==agent).Slot),host,
-                        r.IsDBNull(6)?null:r.GetString(6)){TurnInterrupted=interrupted.Contains(agent),Desktop=visibility.GetValueOrDefault(agent),ReportedEffort=efforts.GetValueOrDefault(agent),
+                        r.IsDBNull(6)?null:r.GetString(6)){TurnInterrupted=interrupted.Contains(agent),Desktop=visibility.GetValueOrDefault(agent),ReportedEffort=efforts.GetValueOrDefault(agent),ReportedModel=models.GetValueOrDefault(agent),
                         SentAt=state=="sent"?DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(7)):null,
                         StartDenied=activity?.Members.Any(m=>m.Name==agent && m.Host==host)==true?null:denied.GetValueOrDefault(agent)};
                 },view.DraftId);
             var beat = (long?)Scalar(tx,"SELECT beat FROM sidecar WHERE id=1");
             return new PlanProgress(view.DraftId,view.Revision,view.RunProject,view.State,beat >= Now - 15000,rows,view.State=="draft"?view.Content:null,tasks,
                 ContinuationReceipts(tx,view.DraftId),handoff,activity,view.Content.Division,view.Content.Project,view.Content.Workspace,view.Content.Coordinator)
-                { ReasoningEffort=view.Content.ReasoningEffort,CoordinatorConversationId=
+                { ReasoningEffort=view.Content.ReasoningEffort,Model=view.Content.Model,CoordinatorHost=view.Content.CoordinatorHost,
+                    CoordinatorConversationId=view.Content.PiCoordinatorSession is {} piChat?piChat:
                     Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='coordinator_returns'") is null?null:
                     (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",view.DraftId) };
         },true);
@@ -449,16 +499,32 @@ internal sealed partial class DispatchCatalog : SqliteStore
         if (board is not null && progress.Continuations is { Count:>0 } receipts)
             progress=progress with { Continuations=receipts.Select(r=>r.State!="received" &&
                 board.SignalConsumed(r.Agent,new(r.TaskId,r.EventSequence)) ? r with { State="received",Detail=null } : r).ToList() };
+        if (progress.Deliveries.Any(d=>d.Host=="grok-build"))
+        {
+            var observations=GrokDesktopIntake.ForRun(root,Origin,id);
+            GrokDesktopHook.IncludeOffers(root,Origin,progress,observations);
+            var standby=GrokDesktopHook.Active(root,progress.Workspace);
+            progress=progress with {Deliveries=progress.Deliveries.Select(d=>d.Host=="grok-build"?
+                d with { GrokDesktop=observations.GetValueOrDefault(d.Agent),GrokStandbyChat=standby.GetValueOrDefault(d.Agent) }:d).ToList()};
+        }
+        if (progress.Deliveries.Any(d=>d.Host=="pi"))
+            progress=progress with { Deliveries=progress.Deliveries.Select(d=>d.Host=="pi"?
+                PiSessions.Describe(root,Origin,draft,d,progress.Tasks,progress.State=="running"?board?.PiReady(d.Agent):null):d).ToList() };
+        if (Peer=="codex" && draft.Content.PiCoordinatorSession is {} piSession && draft.Content.Workspace is {} folder)
+            progress=progress with { SidecarOnline=progress.SidecarOnline || PiSessions.Online(root,folder,piSession) };
         return progress with { Display=DescribeProgress(progress) };
     }
 
-    internal List<WorkspaceRun> Runs(string workspace)
+    internal bool ContainsPlan(string id) => InTransaction(tx=>Scalar(tx,"SELECT 1 FROM drafts WHERE id=$p0",Id(id)) is not null,true);
+
+    internal List<WorkspaceRun> Runs(string workspace,string? piChat=null)
     {
         string key=FolderKey(Folder(workspace));
         return InTransaction(tx=>Select(tx,"""
             SELECT id,json_extract(spec,'$.Project'),revision,state,created FROM drafts
-            WHERE workspace=$p0 ORDER BY created DESC,rowid DESC LIMIT 20
+            WHERE workspace=$p0 AND (json_extract(spec,'$.PiCoordinatorSession') IS $p1)
+            ORDER BY created DESC,rowid DESC LIMIT 20
             """,r=>new WorkspaceRun(r.GetString(0),r.GetString(1),r.GetInt32(2),r.GetString(3),
-                DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4))),key),true);
+                DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4))),key,piChat),true);
     }
 }

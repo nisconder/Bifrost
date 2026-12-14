@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework><UseWPF>true</UseWPF><OutputType>WinExe</OutputType>
+    <AssemblyName>HarnessBridge.Panel</AssemblyName><RootNamespace>HarnessBridge.Panel</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup><ProjectReference Include="../Core/Core.csproj" /></ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets/Hosts/*.png;Assets/Hosts/*.svg" LogicalName="Hosts.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

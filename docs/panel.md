@@ -2,9 +2,9 @@
 
 [返回首页](../README.md) · [安装与首次派工](quickstart.md) · [接入 Pi 和 Grok](hosts.md) · [排障](troubleshooting.md)
 
-**适用版本**　本页演示本地预览构建。`v0.2.0` 使用[原聊天和 HTML 进度页](protocol.md#progress)查看进展，包中没有协作面板。
+使用 [v0.3.0 Windows x64 程序包](https://github.com/nisconder/Bifrost/releases/tag/v0.3.0)。仍在使用 `v0.2.0` 时，可以从[原聊天和 HTML 进度页](protocol.md#progress)查看进展。
 
-打开预览包里的 `Panel\HarnessBridge.Panel.exe`。先在左栏选工程和本次运行，再沿顶部箭头看派工和回传，最后点具体的任务。打开面板、切换项目和查看详情都不会触发派工。
+打开解压目录里的 `Panel\HarnessBridge.Panel.exe`。先在左栏选工程和本次运行，再沿顶部箭头看派工和回传，最后点具体的任务。打开面板、切换项目和查看详情都不会触发派工。
 
 | 想查什么 | 看哪里 |
 | --- | --- |

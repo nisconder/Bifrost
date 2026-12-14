@@ -29,8 +29,18 @@ def folder_uri_kind(uri, workspace):
     if re.match(r"^/[A-Za-z]:/", local):
         local = local[1:]
     path = Path(local)
-    if not path.is_absolute() or ".." in path.parts or path != workspace:
+    if not path.is_absolute() or ".." in path.parts:
         return None
+    if path != workspace:
+        # Windows TEMP and existing project registrations can contain an 8.3 drive path.
+        if (os.name != "nt" or not re.fullmatch(r"[A-Za-z]:", path.drive)
+                or path.drive.lower() != workspace.drive.lower() or not re.search(r"~\d", local)):
+            return None
+        try:
+            if existing_path(path) != workspace:
+                return None
+        except (OSError, ValueError, RuntimeError):
+            return None
     return "drive-in-authority" if drive_authority else "local"
 
 

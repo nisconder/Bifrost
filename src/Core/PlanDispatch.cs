@@ -7,11 +7,44 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
 {
     public const string DraftTool = "plan_draft";
     public const string ExecuteTool = "plan_execute";
-    private readonly DispatchCatalog catalog = new(ProjectCoordinator.DataRoot(options),origin:options.Side=="antigravity"?"antigravity":"codex");
+    private readonly DispatchCatalog catalog = new(ProjectCoordinator.DataRoot(options),origin:options.Side is "antigravity" or "pi"?"antigravity":"codex");
 
     private void RequirePlanner()
     {
-        if (!HarnessHost.Describe(options.Side).PlanCoordinator) throw new InvalidOperationException("此宿主未提供原生派工入口。");
+        if (!HarnessHost.For(options).PlanCoordinator) throw new InvalidOperationException("此宿主未提供原生派工入口。");
+        if (options.Pi is {} pi && !PiSessions.Owns(ProjectCoordinator.DataRoot(options),pi))
+            throw new InvalidOperationException("当前 Pi 会话还没有连接此任务板。");
+    }
+
+    // The two native queues are indexed by destination. Pi's actual identity stays in the approved plan.
+    private DispatchCatalog ForPeer(string? peer) => options.Pi is not null && peer=="antigravity"
+        ? new DispatchCatalog(ProjectCoordinator.DataRoot(options)) : catalog;
+
+    private DispatchCatalog ForPlan(string draftId) => ForPlan(draftId,out _);
+
+    private DispatchCatalog ForPlan(string draftId,out PlanProposal plan)
+    {
+        var source=catalog;
+        if (options.Pi is not null && !catalog.ContainsPlan(draftId)) source=ForPeer("antigravity");
+        plan=source.ReadDraft(draftId);
+        if (plan.Content.CoordinatorHost!=options.Side ||
+            (options.Pi is {} pi && !DispatchCatalog.MatchesPi(plan,plan.Content.Coordinator,pi)))
+            throw new InvalidOperationException("请在原发起会话处理此计划。");
+        return source;
+    }
+
+    // Validate the issuing chat's current roots again before an existing Pi plan can launch.
+    public string? PiWorkspaceFor(string draftId)
+    {
+        RequirePlanner();
+        ForPlan(draftId,out var draft);
+        return draft.Content.Targets.Any(t=>t.Host=="pi") ? draft.Content.Workspace : null;
+    }
+
+    private void CheckFolder(string workspace)
+    {
+        if (options.Pi is {} pi && !CodexAppServer.SameFolder(DispatchCatalog.Folder(workspace),pi.Workspace))
+            throw new ArgumentException("该目录与本 Pi 会话的工作区不一致。");
     }
 
     // Operator entry point. A grant is for one already approved run and its original workspace.
@@ -31,34 +64,44 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     }
 
     public PlanProposal Draft(string project,string plan,string context,WorkItem[] tasks,ChatTarget[]? targets,
-        string coordinator,string? draftId,int? baseRevision,string? workspace=null,DivisionPreview? division=null,string? workspaceAccess=null,string? reasoningEffort=null)
+        string coordinator,string? draftId,int? baseRevision,string? workspace=null,DivisionPreview? division=null,string? workspaceAccess=null,string? reasoningEffort=null,string? model=null)
     {
         RequirePlanner();
+        workspace??=options.Pi?.Workspace;
+        if (workspace is not null) CheckFolder(workspace);
+        if (draftId is null && options.Side!="pi" && coordinator!="pi" && tasks.Any(t=>t.Assignee=="pi") &&
+            targets?.Any(t=>t.Agent=="pi")!=true)
+            targets=[..targets??[],new ChatTarget("pi",Host:"pi")];
+        var queue=draftId is null ? ForPeer(targets?.FirstOrDefault(t=>t.Host=="antigravity")?.Host) : ForPlan(draftId);
         List<WorkspaceChat>? live=null;
-        if (catalog.Peer=="codex")
+        if (queue.Peer=="codex" && tasks.Any(t=>t.Assignee!=coordinator && targets?.Any(x=>x.Agent==t.Assignee && x.Host!="codex")!=true))
         {
-            workspace ??= draftId is null?null:catalog.ReadDraft(draftId).Content.Workspace;
+            workspace ??= draftId is null?null:queue.ReadDraft(draftId).Content.Workspace;
             if (workspace is null || !Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace))
-                throw new ArgumentException("从 Antigravity 派工需要已选定且存在的工程绝对目录 workspace。");
+                throw new ArgumentException("派给 Codex 需要已选定且存在的工程绝对目录 workspace。");
             live=CodexAppServer.DiscoverAsync(workspace,CancellationToken.None,projects.CodexDiscovery).GetAwaiter().GetResult();
         }
-        return catalog.SaveDraft(project,coordinator,plan,context,tasks,targets,draftId,baseRevision,workspace,division,live,workspaceAccess:workspaceAccess,reasoningEffort:reasoningEffort);
+        return queue.SaveDraft(project,coordinator,plan,context,tasks,targets,draftId,baseRevision,workspace,division,live,workspaceAccess:workspaceAccess,reasoningEffort:reasoningEffort,model:model,pi:options.Pi);
     }
 
     public TargetChoice Targets(string workspace,string agent,string? host=null)
     {
         RequirePlanner();
-        host ??= catalog.Peer;
+        CheckFolder(workspace);
+        host ??= agent=="pi" && options.Side!="pi" ? "pi":catalog.Peer;
         if (host==options.Side) throw new ArgumentException("请选择对端宿主。");
-        if (!HarnessHost.Describe(host).NativeChatWake) return JoinedTarget(workspace,agent,host);
+        if (!HarnessHost.Describe(host).NativeChatWake) return JoinedTarget(ProjectCoordinator.DataRoot(options),workspace,agent,host);
         var live=host=="codex"?CodexAppServer.DiscoverAsync(workspace,CancellationToken.None,projects.CodexDiscovery).GetAwaiter().GetResult():null;
-        return catalog.Choices(workspace,agent,live);
+        return ForPeer(host).Choices(workspace,agent,live);
     }
 
     public List<WorkspaceRun> Runs(string workspace)
     {
         RequirePlanner();
-        return catalog.Runs(workspace);
+        CheckFolder(workspace);
+        if (options.Pi is not {} pi) return catalog.Runs(workspace);
+        return catalog.Runs(workspace,pi.Chat).Concat(ForPeer("antigravity").Runs(workspace,pi.Chat))
+            .OrderByDescending(r=>r.Created).Take(20).ToList();
     }
 
     public async Task<WorkOffer> ListenAsync(string workspace,string? agent,int waitSeconds,CancellationToken ct)
@@ -74,6 +117,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
             if (File.Exists(Path.Combine(ProjectCoordinator.DataRoot(options),DispatchCatalog.FileName(catalog.Peer))))
                 catalogs.Add(new DispatchCatalog(ProjectCoordinator.DataRoot(options),true,catalog.Peer));
             var open=catalogs.SelectMany(c=>c.Offers(folder,options.Side!,agent)
+                .Where(o=>options.Side!="pi" || DispatchCatalog.MatchesPi(c.ReadDraft(o.Draft),o.Agent,options.Pi))
                 .Where(o=>!c.WorkspaceBoardFinished(o.Draft)).Select(o=>(o.Draft,o.Agent,Catalog:c))).ToArray();
             if (agent is null && open.Select(o=>o.Agent).Distinct().Skip(1).Any())
                 throw new ArgumentException("本目录有多个适合本宿主的角色，请提供 agent："+string.Join("、",open.Select(o=>o.Agent).Distinct()));
@@ -90,17 +134,22 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         }
     }
 
-    private static TargetChoice JoinedTarget(string workspace,string agent,string host)
+    private static TargetChoice JoinedTarget(string root,string workspace,string agent,string host)
     {
-        DispatchCatalog.Folder(workspace);
-        return new(new ChatTarget(ProjectStore.Name(agent),Host:host),"mcp_project_join",[]);
+        string folder=DispatchCatalog.Folder(workspace);
+        agent=ProjectStore.Name(agent);
+        if (host=="pi") return PiSessions.Target(root,folder,agent);
+        var choice=new TargetChoice(new ChatTarget(agent,Host:host),"mcp_project_join",[]);
+        if(host!="grok-build")return choice;
+        string? chat=GrokDesktopHook.Active(root,folder).GetValueOrDefault(agent);
+        return choice with {GrokDesktop=new(chat is null?"desktop_turn_required":"desktop_standby",chat)};
     }
 
     public static object ReadWorkspace(string dataRoot,string action,string workspace,string agent,string? host=null,string origin="codex")
     {
         string dbPath=Path.Combine(dataRoot,DispatchCatalog.FileName(origin));
         string peer=origin=="codex"?"antigravity":"codex";
-        host ??= peer;
+        host ??= agent=="pi"?"pi":peer;
         if (action=="status")
         {
             if (!File.Exists(dbPath)) throw new ArgumentException("找不到该发起方的计划数据库。");
@@ -108,7 +157,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         }
         string folder=DispatchCatalog.Folder(workspace);
         agent=ProjectStore.Name(agent);
-        if (action=="targets" && !HarnessHost.Describe(host).NativeChatWake) return JoinedTarget(folder,agent,host);
+        if (action=="targets" && !HarnessHost.Describe(host).NativeChatWake) return JoinedTarget(dataRoot,folder,agent,host);
         if (action=="targets" && host!=peer) throw new ArgumentException("请选择对端宿主。");
         DispatchCatalog? read=File.Exists(dbPath)?new(dataRoot,true,origin):null;
         bool indexed=read?.HasWorkspaceIndex()==true;
@@ -126,14 +175,15 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     public QueuedPlan Confirm(string draftId,int revision,string? reasoningEffort=null)
     {
         RequirePlanner();
-        if (reasoningEffort is not null && DispatchCatalog.NormalizeEffort(reasoningEffort)!=catalog.ReadDraft(draftId).Content.ReasoningEffort)
+        var queue=ForPlan(draftId);
+        if (reasoningEffort is not null && DispatchCatalog.NormalizeEffort(reasoningEffort)!=queue.ReadDraft(draftId).Content.ReasoningEffort)
             throw new ArgumentException("请先在草案中修改思考深度，再确认对应版本。");
-        var approved = catalog.Approve(draftId,revision);
-        catalog.PublishApproved(approved);
-        var progress = catalog.Status(approved.DraftId);
-        try { catalog.SavePage(progress); }
+        var approved = queue.Approve(draftId,revision);
+        queue.PublishApproved(approved);
+        var progress = queue.Status(approved.DraftId);
+        try { queue.SavePage(progress); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("本次进度页暂时无法写入 "+e.GetType().Name); }
-        return new(approved.Content.Coordinator,progress,EnsureQueuedDesktop(progress));
+        return new(approved.Content.Coordinator,progress,EnsureQueuedDesktop(queue,progress));
     }
 
     public async Task<QueuedPlan> ConfirmPublishedAsync(string project,string workspace,CancellationToken ct,string? reasoningEffort=null)
@@ -180,23 +230,27 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     public PlanProgress Status(string draftId)
     {
         RequirePlanner();
-        var progress=catalog.Status(draftId);
+        var queue=ForPlan(draftId);
+        var progress=queue.Status(draftId);
+        queue.SavePiPage(progress);
         // The desktop may have exited immediately after a fresh heartbeat at confirmation time.
-        EnsureQueuedDesktop(progress);
+        EnsureQueuedDesktop(queue,progress);
         return progress;
     }
 
     public PlanProgress Resume(string draftId,string agent)
     {
         RequirePlanner();
-        var progress=catalog.Resume(draftId,ProjectStore.Name(agent));
-        EnsureQueuedDesktop(progress);
+        var queue=ForPlan(draftId);
+        var progress=queue.Resume(draftId,ProjectStore.Name(agent));
+        queue.SavePiPage(progress);
+        EnsureQueuedDesktop(queue,progress);
         return progress;
     }
 
-    private string? EnsureQueuedDesktop(PlanProgress progress) =>
-        progress.State=="running" && !progress.SidecarOnline && progress.Deliveries.Any(d => d.State=="queued")
-            && catalog.ClaimDesktopStart() ? AntigravitySidecar.StartDesktop() : null;
+    private string? EnsureQueuedDesktop(DispatchCatalog queue,PlanProgress progress) =>
+        !(options.Pi is not null && queue.Peer=="codex") && progress.State=="running" && !progress.SidecarOnline && progress.Deliveries.Any(d => d.State=="queued" && HarnessHost.Describe(d.Host).NativeChatWake)
+            && queue.ClaimDesktopStart() ? AntigravitySidecar.StartDesktop() : null;
 
     public async Task<ProjectMember> StartAsync(string ticket,CancellationToken ct)
     {
@@ -215,8 +269,11 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     public PlanProgress Retry(string draftId,string agent)
     {
         RequirePlanner();
-        catalog.Retry(draftId,agent);
-        DispatchSignal.Notify(ProjectCoordinator.DataRoot(options),DispatchSignal.ForOrigin(catalog.Origin));
-        return catalog.Status(draftId);
+        var queue=ForPlan(draftId);
+        if (queue.ReadDraft(draftId).Content.Targets.Any(t=>t.Host=="pi" && t.Agent==agent))
+            return Resume(draftId,agent);
+        queue.Retry(draftId,agent);
+        DispatchSignal.Notify(ProjectCoordinator.DataRoot(options),DispatchSignal.ForOrigin(queue.Origin));
+        return queue.Status(draftId);
     }
 }

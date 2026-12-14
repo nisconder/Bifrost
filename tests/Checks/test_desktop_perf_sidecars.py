@@ -21,8 +21,9 @@ class DesktopWorkspaceTests(unittest.TestCase):
         self.workspace = self.config / "空 白 #1"
         self.workspace.mkdir()
         (self.config / "projects").mkdir()
-        self.canonical = self.workspace.as_uri()
-        self.legacy = self.canonical.replace("file:///", "file://", 1)
+        # The incoming registration can still have the short name provided by TEMP.
+        self.canonical = self.workspace.resolve(strict=True).as_uri()
+        self.legacy = self.workspace.as_uri().replace("file:///", "file://", 1)
         self.source = self.record(self.project, self.legacy)
         self.child = self.record(self.service, self.legacy, f"bifrost-perf-{self.project}-candidate")
 

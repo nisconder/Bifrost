@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [其他宿主](hosts.md) · [排查卡点](troubleshooting.md)
 
-本页演示 `v0.2.0` 中 Codex 与 Antigravity 的双向派工。使用本地预览版、只派给 Pi 时，请先看[接入 Pi](hosts.md#pi)，按本页第 1 至 3 步准备运行时和发起方的 MCP 即可。
+本页演示 Codex 与 Antigravity 的双向派工。只派给 Pi 时，请先看[接入 Pi](hosts.md#pi)，按本页第 1 至 3 步准备运行时和发起方的 MCP 即可。
 
 先发一条无需写文件的小任务。验收时只看两件事，**目标聊天是否亲自领取，原聊天是否收到它的交付**。如果只想体验两个窗口互发文字，可以跳到[双窗口演示](mailbox.md)。
 
@@ -16,9 +16,11 @@ dotnet --list-runtimes
 
 确认列表里有 `Microsoft.WindowsDesktop.App 10.*` 和 `Microsoft.AspNetCore.App 10.*`。缺少哪一项，就从 [.NET 10 下载页](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) 安装相应的 x64 运行时。只运行程序无需安装 SDK。
 
-从 [Releases](https://github.com/nisconder/Bifrost/releases) 下载文件名以 `-win-x64.zip` 结尾的程序包。示例压缩包和 GitHub 自动生成的源码包另有用途。发布页附带校验清单时，可用 `Get-FileHash -Algorithm SHA256` 核对下载文件。
+下载 [Bifrost v0.3.0 Windows x64 程序包](https://github.com/nisconder/Bifrost/releases/download/v0.3.0/Bifrost-v0.3.0-win-x64.zip)。用 `Get-FileHash -Algorithm SHA256` 将下载文件与同一版的[校验清单](https://github.com/nisconder/Bifrost/releases/download/v0.3.0/SHA256SUMS.txt)核对。示例包和 GitHub 自动生成的源码包另有用途。
 
-把整个 `HarnessBridge-Windows` 文件夹解压到准备长期使用的位置。**后面的 PowerShell 命令都在这个文件夹里执行**，里面应能同时看到 `Mcp`、`Desktop` 和 `Install-Dispatch.ps1`。从源码构建时，默认目录是 `artifacts\HarnessBridge-Windows`。
+把整个 `HarnessBridge-Windows` 文件夹解压到准备长期使用的位置。**后面的 PowerShell 命令都在这个文件夹里执行**，里面应能同时看到 `Mcp`、`Desktop`、`Panel`、`Pi` 和两个安装脚本。从源码构建时，默认目录是 `artifacts\HarnessBridge-Windows`。
+
+**从旧版升级**　将新包解压到独立目录，保留原任务库和自定义设置。以下步骤会重新生成 MCP 配置示例。核对宿主实际使用的 `command` 指向新目录，保留原来的 `--data` 等自定义参数。在宿主重新加载服务后按第 4 步核对构建编号。已安装 Pi 的用户还需按[原安装选项](hosts.md#pi)重新运行 `Install-Pi.ps1`，再用 `/reload` 和 `/bifrost` 接入当前工程。
 
 ## 2. 安装派工组件
 
@@ -83,4 +85,4 @@ Codex 示例还为 `work_start`、`work_next`、`work_block`、`work_answer`、`
 
 普通工程协作无需先调用 `connect`。Bifrost 会按工程、派工方向和角色查找绑定。明确要求某条旧聊天时，先核对其工作区。存在多个候选且没有指定聊天时，计划可能建议新建专用聊天。
 
-[查看进度与产物](protocol.md#progress) · [预览版面板](panel.md) · [接入 Pi 或 Grok 桌面](hosts.md) · [已投递却没接单](troubleshooting.md)
+[查看进度与产物](protocol.md#progress) · [协作面板](panel.md) · [接入 Pi 或 Grok 桌面](hosts.md) · [已投递却没接单](troubleshooting.md)

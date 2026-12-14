@@ -41,6 +41,7 @@ internal sealed partial class DispatchCatalog
             foreach (var id in plans)
             {
                 var d=ReadDraft(tx,id);
+                if (d.Content.CoordinatorHost!="antigravity") continue;
                 bool match=name switch
                 {
                     "plan_execute" when requested is not null => id==requested && args.TryGetProperty("revision",out var rev) && rev.TryGetInt32(out var n) && n==d.Revision,

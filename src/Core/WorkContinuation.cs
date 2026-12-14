@@ -74,6 +74,11 @@ internal sealed partial class DispatchCatalog
         }
         if (draft.State!="running" || !draft.Content.Targets.Any(t=>t.Agent==agent))
             throw new InvalidOperationException("续接需要已确认运行的计划和该计划的远端成员。");
+        if (draft.Content.Targets.Single(t=>t.Agent==agent).Host=="pi")
+        {
+            WakePi(draft,agent,true);
+            return Status(id);
+        }
         if (!HarnessHost.Describe(draft.Content.Targets.Single(t=>t.Agent==agent).Host).NativeChatWake)
             throw new InvalidOperationException("该宿主通过 MCP project_join 和 work_next 等待任务，尚无原生对话唤醒接口。");
         ReconcileContinuations(draft,Board(draft),agent);

@@ -7,6 +7,15 @@ public sealed record HarnessHost(string Id, bool ProjectTools, bool PlanCoordina
     public string? DataRoot { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AntigravityDesktopRoute? AntigravityDesktop => Id=="codex" ? new() : null;
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PiSession { get; init; }
+    public string PiTransport => "pi_extension";
+    public static HarnessHost For(LaunchOptions options)
+    {
+        var host=Describe(options.Side);
+        return host.Id=="pi" && options.Pi is {} pi
+            ? host with { PlanCoordinator=true,NativeChatWake=true,PiSession=pi.Chat } : host;
+    }
 
     public static HarnessHost Describe(string? id)
     {

@@ -170,14 +170,20 @@
       "HarnessBridge.Desktop": {
         "type": "Project",
         "dependencies": {
-          "HarnessBridge.Core": "[1.0.0, )"
+          "HarnessBridge.Core": "[0.2.0, )"
         }
       },
       "HarnessBridge.Mcp": {
         "type": "Project",
         "dependencies": {
-          "HarnessBridge.Core": "[1.0.0, )",
+          "HarnessBridge.Core": "[0.2.0, )",
           "ModelContextProtocol": "[2.4.0, )"
+        }
+      },
+      "HarnessBridge.Panel": {
+        "type": "Project",
+        "dependencies": {
+          "HarnessBridge.Core": "[0.2.0, )"
         }
       }
     }

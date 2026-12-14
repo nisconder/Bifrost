@@ -3,7 +3,7 @@ using System.Text;
 
 namespace HarnessBridge;
 
-internal enum DispatchChannel { ToAntigravity, ToCodex, Returns, Progress }
+internal enum DispatchChannel { ToAntigravity, ToCodex, Returns, Progress, Grok, Pi }
 
 // Pulses are only hints. The queue, ownership and receipts remain durable in SQLite.
 internal sealed class DispatchSignal : IDisposable
@@ -53,6 +53,8 @@ internal sealed class DispatchSignal : IDisposable
         Notify(root, DispatchChannel.ToAntigravity);
         Notify(root, DispatchChannel.Returns);
         Notify(root, DispatchChannel.Progress);
+        Notify(root, DispatchChannel.Grok);
+        Notify(root, DispatchChannel.Pi);
     }
 
     internal void Set() => pulse.Set();
@@ -78,7 +80,7 @@ internal static class DispatchPump
     internal const int Capacity = 4;
 
     internal static async Task RunAsync(string root, string origin,
-        Func<DispatchCatalog,WakeJob,CancellationToken,Task> deliver, CancellationToken stop)
+        Func<DispatchCatalog,WakeJob,CancellationToken,Task> deliver, CancellationToken stop,PiConnection? pi=null)
     {
         var catalog = new DispatchCatalog(root, origin: origin);
         using var signal = new DispatchSignal(root, DispatchSignal.ForOrigin(origin));
@@ -93,7 +95,7 @@ internal static class DispatchPump
         {
             while (!stop.IsCancellationRequested)
             {
-                if (Environment.TickCount64 >= nextBeat)
+                if (pi is null && Environment.TickCount64 >= nextBeat)
                 {
                     catalog.Beat();
                     nextBeat = Environment.TickCount64 + 3000;
@@ -103,9 +105,9 @@ internal static class DispatchPump
                     await active[ticket];
                     active.Remove(ticket);
                 }
-                catalog.Reconcile();
+                catalog.Reconcile(pi);
                 // Claim serializes tickets for the same chat across all sidecars.
-                while (active.Count < Capacity && catalog.Claim(active.Keys) is {} job)
+                while (active.Count < Capacity && catalog.Claim(active.Keys,pi) is {} job)
                     active.Add(job.Ticket, Deliver(job));
                 await signal.WaitAsync(TimeSpan.FromSeconds(2), stop);
             }

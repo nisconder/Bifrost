@@ -10,7 +10,7 @@ internal static class ProgressPage
     private sealed record DetailLine(string Text,string? Url=null);
     private sealed record TaskRowView(string Id,string Assignee,string State,string Timing,string Evidence,List<DetailLine> Details);
     private sealed record PeerView(string Who,string StateLabel,int Attempts,string? ProjectUrl,string? ChatUrl,
-        bool IsCodex,string PlannedEffort,string ReportedEffort,string? DesktopIssue,string? AntigravityChat);
+        bool IsCodex,string PlannedEffort,string ReportedEffort,string? DesktopIssue,string? AntigravityChat,string PlannedModel,string ReportedModel);
     private sealed record HistoryRowView(string Time,string Summary);
     private sealed record CanonicalState(string DraftId,string? Project,string? Workspace,string State,bool Finished,
         long EventRevision,long CatalogRevision,string Stage,string Headline,string? Problem,string Next,
@@ -50,9 +50,18 @@ internal static class ProgressPage
             var details=new List<DetailLine>();
             if (chatWork.TryGetValue(t.Id,out var live))
             {
-                if (task.State=="queued" && task.Timing?.Claimed is not null && pending.Length==0) state=live.State;
+                if (live.State=="阻塞" || (task.State=="queued" && task.Timing?.Claimed is not null && pending.Length==0)) state=live.State;
                 if (live.LastAction is {} a) details.Add(new($"{a.At?.ToLocalTime():yyyy-MM-dd HH:mm:ss} · #{a.Event} · {a.Actor} · {a.Detail}"));
                 if (live.ChatUrl is {} url) details.Add(new("查看原 Codex 回合的工具日志与 diff",url));
+                if (live.Host=="pi" && live.TargetChat is {} piChat)
+                {
+                    details.Add(new("Pi 会话 "+piChat));
+                    if (live.PiWorkspace is {} cwd) details.Add(new("Pi 工作目录 · "+cwd));
+                    var receiptPi=p.Deliveries.FirstOrDefault(peer=>peer.Agent==t.Assignee)?.Pi?.Receipts?.GetValueOrDefault(t.Id);
+                    if (receiptPi?.FirstAt is {} first) details.Add(new($"Pi 已接收派工 · {first.ToLocalTime():yyyy-MM-dd HH:mm:ss}"));
+                    if (live.DeliveryAt is {} at) details.Add(new((receiptPi?.FirstAt is null?"Pi 已接收派工":"Pi 已接收续办通知")+
+                        $" · {at.ToLocalTime():yyyy-MM-dd HH:mm:ss}"));
+                }
                 if (live.Blocker is {} issue) details.Add(new(issue));
                 if (live.PreviousBlocker is {} previous) details.Add(new("上一次阻塞 · "+previous));
             }
@@ -80,10 +89,12 @@ internal static class ProgressPage
             string who=peer.Agent==peer.Host?peer.Host:peer.Agent+" · "+peer.Host;
             string? chatReference=peer.Host=="antigravity"
                 ? string.Join(" · ",new[]{peer.CreatedTitle is {} title?"派工标题 "+title:null,
-                    peer.ConversationId is {} chat?"对话 ID "+chat:null}.OfType<string>()) : null;
+                    peer.ConversationId is {} chat?"对话 ID "+chat:null}.OfType<string>()) :
+                peer.Pi is {} pi ? $"Pi · {pi.Chat} · {pi.State} · {peer.ReportedModel??pi.Model} / {peer.ReportedEffort??pi.Effort}" : null;
             peers.Add(new(who,peer.StartDenied is null?Label(peer.State):Label(peer.State)+" · 接单权限被拒",peer.Attempts,
                 peer.Host=="codex"?p.CodexProjectUrl:null,peer.CodexChatUrl,
-                peer.Host=="codex",p.ReasoningEffort??"沿用原聊天",peer.ReportedEffort??"尚未取得",peer.Desktop?.Issue,chatReference));
+                peer.Host=="codex",p.ReasoningEffort??"沿用原聊天",peer.ReportedEffort??"尚未取得",peer.Desktop?.Issue,chatReference,
+                p.Model??"沿用原聊天",peer.ReportedModel??"尚未取得"));
         }
         var history=new List<HistoryRowView>();
         foreach (var e in d.History)
@@ -139,7 +150,7 @@ internal static class ProgressPage
             if (peer.ChatUrl is {} chatUrl) peers.Append($" · <a href='{H(chatUrl)}'>查看原 Codex 聊天</a>");
             peers.Append("</p>");
             if (peer.AntigravityChat is {Length:>0} reference) peers.Append($"<p class='path'>{H(reference)}</p>");
-            if (peer.IsCodex) peers.Append($"<p>Codex 思考深度 · 计划 {H(peer.PlannedEffort)} · 宿主回执 {H(peer.ReportedEffort)}</p>");
+            if (peer.IsCodex) peers.Append($"<p>Codex 模型 · 计划 {H(peer.PlannedModel)} · 宿主回执 {H(peer.ReportedModel)}</p><p>Codex 思考深度 · 计划 {H(peer.PlannedEffort)} · 宿主回执 {H(peer.ReportedEffort)}</p>");
             if (peer.DesktopIssue is {} issue) peers.Append($"<p class='problem'>{H(issue)}</p>");
         }
 
@@ -237,7 +248,7 @@ internal static class ProgressPage
                   if(safeHref(peer.chatUrl)){p.appendChild(document.createTextNode(' · '));var a2=document.createElement('a');a2.href=peer.chatUrl;a2.textContent='查看原 Codex 聊天';p.appendChild(a2);}
                   peersEl.appendChild(p);
                   if(peer.antigravityChat){var chat=document.createElement('p');chat.className='path';chat.textContent=peer.antigravityChat;peersEl.appendChild(chat);}
-                  if(peer.isCodex){var pe=document.createElement('p');pe.textContent='Codex 思考深度 · 计划 '+peer.plannedEffort+' · 宿主回执 '+peer.reportedEffort;peersEl.appendChild(pe);}
+                  if(peer.isCodex){var pm=document.createElement('p');pm.textContent='Codex 模型 · 计划 '+peer.plannedModel+' · 宿主回执 '+peer.reportedModel;peersEl.appendChild(pm);var pe=document.createElement('p');pe.textContent='Codex 思考深度 · 计划 '+peer.plannedEffort+' · 宿主回执 '+peer.reportedEffort;peersEl.appendChild(pe);}
                   if(peer.desktopIssue){var pi=document.createElement('p');pi.className='problem';pi.textContent=peer.desktopIssue;peersEl.appendChild(pi);}
                 });
                 accessEl.textContent=next.workspaceAccess||'';

@@ -12,16 +12,23 @@ internal sealed partial class DispatchCatalog
         return Execute(tx,"UPDATE sidecar SET last_launch=$p0 WHERE id=1 AND beat<$p1 AND last_launch<$p1",Now,Now-15_000)==1;
     });
 
-    internal WakeJob? Claim(IReadOnlyCollection<string>? activeTickets=null) => InTransaction(tx =>
+    internal WakeJob? Claim(IReadOnlyCollection<string>? activeTickets=null,PiConnection? pi=null) => InTransaction(tx =>
     {
         Execute(tx,"""
             UPDATE wakes SET state='uncertain',detail='上次发送进程退出，等待目标聊天确认。'
-            WHERE state='sending' AND touched<$p0
-            """,Now-60_000);
-        Execute(tx,"UPDATE continuations SET state='uncertain',detail='等待原聊天领取。' WHERE state='sending' AND ticket IN (SELECT ticket FROM wakes WHERE state='uncertain')");
+            WHERE state='sending' AND touched<$p0 AND ($p1 IS NULL OR draft IN
+                (SELECT id FROM drafts WHERE workspace=$p1 AND json_extract(spec,'$.PiCoordinatorSession')=$p2))
+            """,Now-60_000,pi is null?null:FolderKey(pi.Workspace),pi?.Chat);
+        Execute(tx,"""
+            UPDATE continuations SET state='uncertain',detail='等待原聊天领取。' WHERE state='sending' AND ticket IN
+            (SELECT w.ticket FROM wakes w JOIN drafts d ON d.id=w.draft WHERE w.state='uncertain' AND
+                ($p0 IS NULL OR (d.workspace=$p0 AND json_extract(d.spec,'$.PiCoordinatorSession')=$p1)))
+            """,pi is null?null:FolderKey(pi.Workspace),pi?.Chat);
         var job = Select(tx,"""
             SELECT w.ticket,w.draft,w.agent,w.chat FROM wakes w JOIN drafts d ON d.id=w.draft
             WHERE w.state='queued' AND w.touched<=$p0 AND d.state='running'
+              AND w.chat NOT LIKE 'mcp:%'
+              AND ($p2 IS NULL OR (d.workspace=$p2 AND json_extract(d.spec,'$.PiCoordinatorSession')=$p3))
               AND w.ticket NOT IN (SELECT value FROM json_each($p1))
               AND NOT EXISTS(SELECT 1 FROM wakes previous JOIN drafts p ON p.id=previous.draft
                 WHERE previous.chat=w.chat AND previous.rowid<w.rowid AND
@@ -29,7 +36,8 @@ internal sealed partial class DispatchCatalog
                    OR (w.chat LIKE 'new:%' AND previous.attempts>0)))
             ORDER BY w.rowid LIMIT 1
             """,r => new WakeJob(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),Now,
-            activeTickets is {Count:>0}?System.Text.Json.JsonSerializer.Serialize(activeTickets):"[]").SingleOrDefault();
+            activeTickets is {Count:>0}?System.Text.Json.JsonSerializer.Serialize(activeTickets):"[]",
+            pi is null?null:FolderKey(pi.Workspace),pi?.Chat).SingleOrDefault();
         if (job is not null)
         {
             Execute(tx,"UPDATE wakes SET state='sending',touched=$p1,attempts=attempts+1,detail=NULL WHERE ticket=$p0",job.Ticket,Now);

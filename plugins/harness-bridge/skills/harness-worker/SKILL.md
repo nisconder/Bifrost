@@ -1,7 +1,13 @@
 ---
 name: harness-worker
-description: 在 Antigravity 里拟定协作计划、确认后自动向工程对应的 Codex 聊天派工并等候结果，也可在原工作对话接下 Codex 的派工。
+description: 在 Antigravity 里向同工程的 Codex 或 Pi 派工并等候交付，也可在原工作对话接单。
 ---
+
+# 从 Antigravity 向 Pi 派工
+
+用户指定 Pi 时，使用发起聊天实际挂载的本地工程根目录。Pi 和发起方必须打开同一个文件夹，即使产物写到子目录，也不切换到子目录、scratch 或另一份工作树。调用 `plan_targets(workspace,agent="pi",host="pi")`，核对 `pi.workspace`，向用户展示路径与目标。用 `plan_preview` 核对分工，`plan_draft` 保留原目录和返回的 target。确认后按 afterConfirmation 调用 `plan_execute`。不手动启动终端。用 `work_next` 等待，`plan_status.chat.work` 中的 `piWorkspace` 记录本轮实际目录。若未收到目录回执，如实说明。核对原负责人提交和测试结果后回传。
+
+单独派给 Pi 时，在展示计划前核对 `pi.preferences`。`pi.model` 和 `pi.effort` 是会话观测值，不能当成用户选择。如果没有工程偏好，且用户既未指定模型也未明确要求沿用，先让用户在 Bifrost 面板的「模型与推理 → Pi Agent」选择并保存。可用 `Panel/HarnessBridge.Panel.exe --workspace "<当前工程绝对目录>" --settings pi` 打开，使用自定义任务库时同时传 `--data`。保存后重新调用 `plan_targets`，展示工程、模型和深度。未保存时不要自行挑选。使用工程偏好时，新草案省略 `model` 和 `reasoningEffort`，执行前核对草案与偏好，回传后核对本次模型回执。
 
 # 从 Antigravity 向 Codex 派工
 

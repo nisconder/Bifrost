@@ -1,9 +1,21 @@
 ---
 name: harness-dispatch
-description: 在 Codex 中向 Antigravity 桌面对话委派任务（包括写稿、评审、指定模型试用），或与其他 MCP 宿主协作时使用。通过 Bifrost 定位工程聊天、确认派工并查收原作者结果。
+description: 在 Codex 中向 Pi Coding Agent、Antigravity 桌面对话委派任务（包括写稿、评审、指定模型试用），或与其他 MCP 宿主协作时使用。通过 Bifrost 定位工程聊天、确认派工并查收原作者结果。
 ---
 
 # 在 Codex 安排和查收工程协作
+
+## 委派给 Pi Coding Agent
+
+Pi 和发起聊天必须打开同一个文件夹。以本聊天实际打开的工程根目录为 workspace，保留当前工作树。即使交付在 outputs 或子目录中，仍用发起工程根目录启动 Pi。不得另建临时工程、切到父目录或按文件夹名猜测。预览时展示 pi.workspace 和目标会话。确认前目录改变时重新预览。接单后从 plan_status.chat.work 的 piWorkspace 核实本轮 Pi 目录。缺少回执时明确说明尚未核实。
+
+用户点名 Pi、Pi Agent 或 Pi Coding Agent 时，使用同一 Bifrost 服务的 `plan_targets(workspace,agent="pi",host="pi")`。草案保留返回的 target，并将对应任务分给 `pi`。用 `plan_preview` 核对展示的分工，用户确认后按 `plan_draft` 的 afterConfirmation 调用 `plan_execute`。桥通过 Pi 扩展定位当前工程，空闲时自动接单。无需用户输入会话 ID，勿自行运行 Pi、其他代理或模拟按键。
+
+单独派给 Pi 时，在展示计划前核对 `pi.preferences`。`pi.model` 和 `pi.effort` 是会话观测值，不能当成用户选择。如果没有工程偏好，且用户既未指定模型也未明确要求沿用，先让用户在 Bifrost 面板的「模型与推理 → Pi Agent」选择并保存。可用 `Panel/HarnessBridge.Panel.exe --workspace "<当前工程绝对目录>" --settings pi` 打开，使用自定义任务库时同时传 `--data`。保存后重新调用 `plan_targets`，展示工程、模型和深度。未保存时不要自行挑选。使用工程偏好时，新草案省略 `model` 和 `reasoningEffort`，执行前核对草案与偏好，回传后核对本次模型回执。
+
+用 `work_next` 等待，用 `plan_status` 核对真实领取、提问和交付。Pi 通过 `work_block` 提问时，向原任务 `work_answer`，等待同一 Pi 会话续办。用 `originalHandoff` 验证原作者和宿主 pi，核对产物后交付。区分 Pi 当前模型与单次回执的模型。仅在原回合明确中断时用 `plan_resume`，不重复发起。失败用例使用原交付事件和 `work_rework`。
+
+老版本 `plan_targets` 未返回 `pi` 对象时，先用本技能 runner.json 指定的适配器执行 `--plan-query targets <工作目录> pi pi --data <dataRoot>`。后续用同一版本的 `--plan-file draft`、`--plan-file execute`、`--plan-query status`。用执行回执的 progress.runProject 和 coordinator 在同一任务库中 project_join，再通过 work_next 查收。只展示任务与回执，勿展示 member。
 
 ## 委派给 Antigravity
 

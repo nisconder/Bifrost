@@ -52,6 +52,8 @@ internal sealed partial class DispatchCatalog
             var catalog=new DispatchCatalog(dataRoot,origin:origin);
             var draft=catalog.ReadDraft(id);
             catalog.ReopenPending(draft,catalog.Board(draft,true));
+            if (draft.Content.PiCoordinatorSession is not null || draft.Content.Targets.Any(t=>t.Host=="pi"))
+                catalog.PiChanged(id);
         }
     }
 
@@ -79,9 +81,9 @@ internal sealed partial class DispatchCatalog
                 Execute(tx,"""
                     UPDATE wakes SET state=CASE WHEN chat LIKE 'mcp:%' THEN 'awaiting_join' WHEN attempts>0 THEN 'started' ELSE 'queued' END,
                         touched=$p2,detail=NULL WHERE draft=$p0 AND agent=$p1 AND state='complete'
-                    AND NOT EXISTS(SELECT 1 FROM wakes other JOIN drafts d ON d.id=other.draft
+                    AND (chat LIKE 'mcp:pi:%' OR NOT EXISTS(SELECT 1 FROM wakes other JOIN drafts d ON d.id=other.draft
                         WHERE other.draft!=wakes.draft AND other.chat=wakes.chat AND d.state='running'
-                        AND other.state IN ('sending','sent','started','uncertain'))
+                        AND other.state IN ('sending','sent','started','uncertain')))
                     """,draft.DraftId,owner,Now);
             }
             return true;

@@ -9,10 +9,10 @@ internal static class CodexDispatch
 {
     internal static Uri WorkspaceLink(string folder) => new("codex://threads/new?path="+Uri.EscapeDataString(folder));
 
-    internal static async Task RunAsync(string root,CancellationToken stop,Action<Uri>? openDesktop=null)
+    internal static async Task RunAsync(string root,CancellationToken stop,Action<Uri>? openDesktop=null,PiConnection? pi=null)
     {
         using var standby=new CodexClientStandby();
-        await DispatchPump.RunAsync(root,"antigravity",(catalog,job,ct)=>DeliverAsync(catalog,job,ct,openDesktop,standby),stop);
+        await DispatchPump.RunAsync(root,"antigravity",(catalog,job,ct)=>DeliverAsync(catalog,job,ct,openDesktop,standby),stop,pi);
     }
 
     private static async Task DeliverAsync(DispatchCatalog catalog,WakeJob job,CancellationToken stop,Action<Uri>? openDesktop,
@@ -45,6 +45,7 @@ internal static class CodexDispatch
             string chat;
             string? title=null;
             string? requested=draft.Content.ReasoningEffort;
+            string? requestedModel=draft.Content.Model;
             JsonElement settings;
             if (DispatchCatalog.IsDedicated(job.Chat))
             {
@@ -79,18 +80,20 @@ internal static class CodexDispatch
                 catch (IOException error) when (error.Message.Contains("already has an active writer",StringComparison.OrdinalIgnoreCase))
                 {
                     // The desktop can keep its writer even for an idle chat. Route input to that owner.
-                    string? ownerEffort=candidates.Single(c=>c.ConversationId==chat).ReasoningEffort;
-                    if (requested is not null)
+                    var candidate=candidates.Single(c=>c.ConversationId==chat);
+                    string? ownerEffort=candidate.ReasoningEffort,ownerModel=candidate.Model;
+                    if (requested is not null || requestedModel is not null)
                     {
                         var read=await client.RequestAsync("thread/read",new {threadId=chat,includeTurns=false},ct);
                         var owner=read.GetProperty("thread");
                         if (VerifyThread(owner,folder)!=chat) throw new InvalidOperationException("工作聊天回执不匹配。");
                         ownerEffort=CodexAppServer.StringField(owner,"reasoningEffort");
+                        ownerModel=CodexAppServer.StringField(owner,"model");
                     }
-                    catalog.ReportEffort(job.Ticket,ownerEffort);
-                    if (requested is not null && ownerEffort!=requested)
+                    catalog.ReportSettings(job.Ticket,ownerModel,ownerEffort);
+                    if ((requested is not null && ownerEffort!=requested) || (requestedModel is not null && ownerModel!=requestedModel))
                     {
-                        catalog.MarkSend(job,"settings_blocked",$"Codex 桌面持有原聊天，原生队列沿用它的设置。计划要求 {requested}，宿主报告 {ownerEffort??"未知"}。可在原聊天调整后重试这张票据。");
+                        catalog.MarkSend(job,"settings_blocked",$"桌面持有原聊天。计划模型 {requestedModel??"沿用"}、深度 {requested??"沿用"}；宿主报告 {ownerModel??"未知"}、{ownerEffort??"未知"}。在原聊天调整后可重试原票。");
                         return;
                     }
                     issued=true;
@@ -105,33 +108,43 @@ internal static class CodexDispatch
                 catalog.SandboxReceipt(job.DraftId,chat,resumed);
                 settings=resumed;
             }
-            string? previous=CodexAppServer.StringField(settings,"reasoningEffort");
-            catalog.ReportEffort(job.Ticket,previous);
-            if (requested is not null)
+            var previousThread=settings.GetProperty("thread");
+            string? previous=CodexAppServer.StringField(settings,"reasoningEffort")??CodexAppServer.StringField(previousThread,"reasoningEffort");
+            string? previousModel=CodexAppServer.StringField(settings,"model")??CodexAppServer.StringField(previousThread,"model");
+            catalog.ReportSettings(job.Ticket,previousModel,previous);
+            if (requested is not null || requestedModel is not null)
             {
-                string? model=CodexAppServer.StringField(settings,"model");
-                var options=await client.SupportedEffortsAsync(model,CodexAppServer.StringField(settings,"modelProvider"),ct);
-                if (!options.Contains(requested,StringComparer.Ordinal))
+                string? model=requestedModel??previousModel;
+                var models=await client.ModelsAsync(CodexAppServer.StringField(settings,"modelProvider"),true,ct);
+                var choice=models.FirstOrDefault(m=>m.Matches(model));
+                if (choice is null)
                 {
-                    catalog.MarkSend(job,"settings_blocked",$"模型 {model??"未知"} 没有公布 {requested} 档位。可用档位：{string.Join("、",options)}。");
+                    catalog.MarkSend(job,"settings_blocked",$"当前 Codex 宿主未提供模型 {model??"未知"}。");
                     return;
                 }
+                if (requested is not null && !choice.Efforts.Contains(requested,StringComparer.Ordinal))
+                {
+                    catalog.MarkSend(job,"settings_blocked",$"模型 {model} 没有公布 {requested} 档位。可用档位为 {string.Join("、",choice.Efforts)}。");
+                    return;
+                }
+                if (requestedModel is not null) requestedModel=choice.Model;
             }
             issued=true;
             var turnParams=new Dictionary<string,object>{{"threadId",chat},{"clientUserMessageId",MessageId(job)},{"input",new[]{new {type="text",text=prompt}}}};
             if (requested is not null) turnParams["effort"]=requested;
+            if (requestedModel is not null) turnParams["model"]=requestedModel;
             var result=await client.RequestAsync("turn/start",turnParams,ct);
             string turn=result.GetProperty("turn").GetProperty("id").GetString()!;
             catalog.MarkSend(job,"sent",null);
             accepted=true;
-            if (requested is not null)
+            if (requested is not null || requestedModel is not null)
             {
-                catalog.ReportEffort(job.Ticket,null);
+                catalog.ReportSettings(job.Ticket,null,null);
                 try
                 {
                     var read=await client.RequestAsync("thread/read",new {threadId=chat,includeTurns=false},ct);
                     var owned=read.GetProperty("thread");
-                    if (VerifyThread(owned,folder)==chat) catalog.ReportEffort(job.Ticket,CodexAppServer.StringField(owned,"reasoningEffort"));
+                    if (VerifyThread(owned,folder)==chat) catalog.ReportSettings(job.Ticket,CodexAppServer.StringField(owned,"model"),CodexAppServer.StringField(owned,"reasoningEffort"));
                 }
                 catch (IOException) { /* The accepted turn has a durable receipt even if its settings cannot be read. */ }
             }

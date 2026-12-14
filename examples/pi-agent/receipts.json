@@ -1,0 +1,62 @@
+{
+  "piVersion": "1.8.0",
+  "model": "openrouter/moonshotai/kimi-k2.7-code",
+  "effort": "medium",
+  "rework": [
+    {
+      "task": "T1",
+      "session": "A",
+      "host": "pi",
+      "ready": 2,
+      "claimed": 4,
+      "completed": 7,
+      "input": [
+        "PI-0f677943d92b4d",
+        "23:46-00:19",
+        "08:20-08:20"
+      ],
+      "result": "PI-0f677943d92b4d 33"
+    },
+    {
+      "task": "T3",
+      "session": "A",
+      "host": "pi",
+      "ready": 10,
+      "claimed": 11,
+      "completed": 14,
+      "input": [
+        "PI-4a772d5572a17a",
+        "22:57-00:22",
+        "08:17-09:35"
+      ],
+      "result": "PI-4a772d5572a17a 163"
+    },
+    {
+      "task": "T3",
+      "session": "A",
+      "host": "pi",
+      "ready": 15,
+      "claimed": 16,
+      "completed": 19,
+      "input": [
+        "PI-9db2e0fe348a5c",
+        "19:59-00:03",
+        "07:41-10:00"
+      ],
+      "result": "PI-9db2e0fe348a5c 383"
+    }
+  ],
+  "workday": {
+    "session": "B",
+    "host": "pi",
+    "claimed": 4,
+    "question": 7,
+    "answer": 8,
+    "answerRead": true,
+    "breakMinutes": 23,
+    "completed": 13,
+    "verifiedBy": "codex",
+    "verified": 15,
+    "sha256": "a4225dbbf2af4bf452a1d6b725e2ee69a334c3dd21a6f5ee7ac52db91d08e64c"
+  }
+}

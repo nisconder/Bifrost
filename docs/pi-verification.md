@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [接入 Pi](hosts.md#pi) · [面板选模](panel.md#pi-settings) · [回执字段](protocol.md#pi-preferences)
 
-2026 年 12 月 14 日，Windows x64 本地预览构建。`v0.2.0` 未包含 Pi 扩展和协作面板。发起方是原 Codex 工程聊天，接单方是同一工程绑定的 Pi 专用会话。第二轮由用户在面板选定 `openrouter/~deepseek/deepseek-flash-latest` 和 `high`，Pi 在工程根目录完成计算，Codex 在发起聊天复核了结果。
+2026 年 12 月 14 日，使用 Windows x64 的 v0.3.0 发布前构建完成真机验收。发起方是原 Codex 工程聊天，接单方是同一工程绑定的 Pi 专用会话。第二轮由用户在面板选定 `openrouter/~deepseek/deepseek-flash-latest` 和 `high`，Pi 在工程根目录完成计算，Codex 在发起聊天复核了结果。
 
 ## 两次派工的区别
 
@@ -38,5 +38,7 @@ Pi 计算的 8 个刷新样本均值为 224.50 毫秒，按最近秩计算的 P9
 > 新建一份仅派给 Pi 的计划，按本工程已保存的偏好执行。T1 由 Pi 在发起工程根目录用相对路径读取刚创建的 request.json，计算文件的 SHA-256，把随机标记和散列写到同目录的新文件 result.json 并提交。T2 由你在原聊天独立复核。先展示目录、目标、模型、推理深度和分工，等我确认。
 
 4. 在原聊天查 T1 的实际目录、任务模型回执、领取和交付事件。用 `Get-FileHash -Algorithm SHA256` 独立核对输入文件和交付文件，再对照文件中的标记。只有投递记录或没有本人提交事件时，保留未验收状态。
+
+[Pi 工时示例](https://github.com/nisconder/Bifrost/tree/v0.3.0/examples/pi-agent)另附一组可离线复算的交付记录。
 
 本文只公开脱敏结果。原始聊天、工程绝对路径、票据和任务数据库留在本机。

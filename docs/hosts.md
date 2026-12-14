@@ -2,7 +2,7 @@
 
 [返回首页](../README.md) · [首次接入 Codex 和 Antigravity](quickstart.md) · [协作面板](panel.md)
 
-**版本范围**　Pi 扩展与 Grok 桌面续办属于本地预览功能。`v0.2.0` 用户可直接查看[其他 stdio MCP 工作者](#stdio)。
+Pi 扩展和 Grok 桌面续办从 [v0.3.0](https://github.com/nisconder/Bifrost/releases/tag/v0.3.0) 起随 Windows 程序包分发。只接入普通 MCP 聊天可直接查看[其他 stdio MCP 工作者](#stdio)。
 
 选择你要接入的宿主即可。所有参与者应使用同一份 Bifrost 构建，指向同一个 `dataRoot`。每次计划还要指定这次协作的工程目录 `workspace`。
 

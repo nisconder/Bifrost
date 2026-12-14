@@ -19,8 +19,17 @@ public sealed record AntigravityDesktopRoute
     public bool StandaloneCliFallback => false;
 }
 
+public sealed record GrokDesktopRoute(string State,string? StandbyChat)
+{
+    public bool CanStartIdleChat=>false;
+    public bool StandaloneCliFallback=>false;
+}
 public sealed record TargetChoice(ChatTarget Target,string Reason,List<WorkspaceChat> Candidates,string? CreatedTitle=null,string? BusyDraft=null)
 {
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public PiRoute? Pi { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public GrokDesktopRoute? GrokDesktop {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public AntigravityDesktopRoute? AntigravityDesktop => Target.Host=="antigravity"
         ? new() { PlannedOperation=AntigravitySidecar.OperationFor(Target.Dedicated) } : null;

@@ -1,17 +1,14 @@
 # Bifrost
 
-**在一个聊天里分工、跟进和验收。** 用 Bifrost 协调同一台 Windows 电脑上的 Codex 和 Antigravity。你在发起聊天确认计划，原负责人在工程里完成任务，交付记录和测试结果回到发起方。
+**在一个聊天里分工、跟进和验收。** 用 Bifrost 协调同一台 Windows 电脑上的 Codex、Antigravity 和 Pi。你在发起聊天确认计划，原负责人在工程里完成任务，交付记录和测试结果回到发起方。
 
-[下载 Windows 版](https://github.com/nisconder/Bifrost/releases) · [首次安装](docs/quickstart.md) · [查看示例](https://github.com/nisconder/Bifrost/tree/main/examples) · [排查卡点](docs/troubleshooting.md) · [性能实测](https://github.com/nisconder/Bifrost/blob/main/docs/benchmark-results.md)
+[下载 v0.3.0 · Windows x64](https://github.com/nisconder/Bifrost/releases/download/v0.3.0/Bifrost-v0.3.0-win-x64.zip) · [首次安装与升级](docs/quickstart.md) · [示例工程](https://github.com/nisconder/Bifrost/tree/v0.3.0/examples) · [排查卡点](docs/troubleshooting.md) · [发布说明和校验清单](https://github.com/nisconder/Bifrost/releases/tag/v0.3.0)
 
-| 版本 | 可以做什么 |
-| --- | --- |
-| [v0.2.0](https://github.com/nisconder/Bifrost/releases/tag/v0.2.0) | Codex 与 Antigravity 双向派工，原聊天问答和返工，本地 HTML 进度页，其他 stdio MCP 宿主手动接入 |
-| 本地预览 | [协作面板](docs/panel.md)、[Pi 同目录派工与工程选模](docs/hosts.md#pi)、[Grok 桌面续办](docs/hosts.md#grok)。本次公开使用说明和[Pi 实测](docs/pi-verification.md)，预览功能的实现仍在本地 |
+**v0.3.0 新增** [协作面板](docs/panel.md)、[Pi 同目录派工和工程选模](docs/hosts.md#pi)、[Grok 桌面续办](docs/hosts.md#grok)。已有的 Codex 与 Antigravity 双向派工、原聊天返工和 HTML 进度页继续可用。
 
 ![Bifrost 协作面板。Antigravity 发起，Codex 已领取 T9，T10 正在等待 T9。](docs/panel-working.png)
 
-*预览版面板，画面来自隔离测试工程。右上角的 1 / 3 表示只有 T1 已交付。T9 已领取，T10 仍在等它。*
+*面板画面来自隔离测试工程。右上角的 1 / 3 表示只有 T1 已交付。T9 已领取，T10 仍在等它。*
 
 ## Codex 和 Antigravity 互相派工
 
@@ -21,7 +18,7 @@
 
 核对工程目录、目标聊天和分工，回复 **执行**。已有绑定会优先复用。需要新建专用聊天时，先在计划里确认去向。宿主可能要求首次授权。一般无需填写会话 ID，也无需手动转发启动消息。
 
-## 从当前聊天派给 Pi（本地预览）
+## 从当前聊天派给 Pi
 
 1. [接入 Pi 扩展](docs/hosts.md#pi)。只需配置发起方的 MCP 和 Pi 扩展，Codex 或 Antigravity 均可发起。
 2. 在[协作面板](docs/panel.md#pi-settings)选中当前工程，打开「模型与推理 → Pi Agent」。点「请选择模型」，搜索并选好型号，再选推理深度，点「保存工程默认值」。
@@ -33,9 +30,9 @@
 
 ## 做到哪了
 
-在原聊天直接问，或让它给出本次运行的 [HTML 进度页](docs/protocol.md#progress)。预览版还可以打开 `Panel\HarnessBridge.Panel.exe`。
+在原聊天直接问，或让它给出本次运行的 [HTML 进度页](docs/protocol.md#progress)。也可以直接打开 `Panel\HarnessBridge.Panel.exe`。
 
-| 你想知道 | 在原聊天里说 | 在预览版面板里看 |
+| 你想知道 | 在原聊天里说 | 在面板里看 |
 | --- | --- | --- |
 | 谁接单了 | T9 谁在做？给我原聊天、最近动作和时间。 | 「任务进度」里的负责人、领取记录与活动时间线 |
 | 为什么停了 | 哪一步在等谁？列出已经确认的阻塞原因。 | 「需处理」和「问答」 |
@@ -48,12 +45,12 @@
 
 | 宿主 | 接单方式 | 模型和推理深度 |
 | --- | --- | --- |
-| Codex | 按工程复用聊天，或创建专用聊天 | 草案可指定推理深度，实际设置以宿主回执为准。预览版面板可设工程默认值 |
+| Codex | 按工程复用聊天，或创建专用聊天 | 草案可指定推理深度，实际设置以宿主回执为准。面板可设工程默认值 |
 | Antigravity 桌面 | 由桌面后台服务唤起工作聊天 | 在目标聊天里选择 |
-| Pi Coding Agent（预览） | 扩展连接当前会话，或按配置启动专用会话 | 面板读取 Pi 的模型清单，可为单独派给 Pi 的计划设默认值 |
-| Grok Build 桌面（预览） | 工程聊天先接入，已待机的聊天可续办。仅打开预填消息仍待领取 | 在目标聊天里选择 |
+| Pi Coding Agent | 扩展连接当前会话，或按配置启动专用会话 | 面板读取 Pi 的模型清单，可为单独派给 Pi 的计划设默认值 |
+| Grok Build 桌面 | 工程聊天先接入，已待机的聊天可续办。仅打开预填消息仍待领取 | 在目标聊天里选择 |
 | 其他 stdio MCP 宿主 | 已运行的工作聊天通过 `work_listen` 等待 | 由宿主决定 |
 
 Bifrost 用本机 MCP 适配器、SQLite 任务板和 A2A 通知协调工作。源码留在获准的工程目录，桥上传递文件路径、SHA-256 和简短测试结果。宿主各自管理登录、模型调用和文件权限。
 
-[在线图文手册](https://github.com/nisconder/Bifrost/tree/main/docs) · [架构和工具索引](docs/protocol.md) · [双窗口收发演示](docs/mailbox.md) · [构建、示例和性能验收](docs/development.md) · [MIT 许可](LICENSE) · [第三方说明](THIRD-PARTY-NOTICES.txt)
+[历史性能报告](https://github.com/nisconder/Bifrost/blob/v0.3.0/docs/benchmark-results.md) · [架构和工具索引](docs/protocol.md) · [双窗口收发演示](docs/mailbox.md) · [构建、示例和性能验收](docs/development.md) · [MIT 许可](LICENSE) · [第三方说明](THIRD-PARTY-NOTICES.txt)

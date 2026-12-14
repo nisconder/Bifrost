@@ -19,7 +19,7 @@ function Add-MemberFile([string]$name, [string]$base) {
 
 # Take runtime assets from the build manifest. Personal settings and field-test records
 # can live beside an installed release and are outside this distribution manifest.
-foreach ($component in @('Desktop','Mcp')) {
+foreach ($component in @('Desktop','Mcp','Panel')) {
     $assembly = "HarnessBridge.$component"
     foreach ($suffix in @('.exe','.deps.json','.runtimeconfig.json')) {
         Add-MemberFile "$component/$assembly$suffix" $package
@@ -38,12 +38,16 @@ foreach ($component in @('Desktop','Mcp')) {
     }
 }
 foreach ($asset in @(
-    'README.md','docs/architecture.png','LICENSE','THIRD-PARTY-NOTICES.txt','Write-HostExamples.ps1','Install-Dispatch.ps1',
+    'README.md','LICENSE','THIRD-PARTY-NOTICES.txt','Write-HostExamples.ps1','Install-Dispatch.ps1','Install-Pi.ps1',
     'configs/codex.toml','configs/antigravity.json','configs/claude-code.json','configs/gemini-cli.json',
     'skills/harness-dispatch/SKILL.md','plugins/harness-bridge/plugin.json','plugins/harness-bridge/hooks.json',
     'plugins/harness-bridge/scripts/observe.cmd','plugins/harness-bridge/skills/harness-worker/SKILL.md'
 )) { Add-MemberFile $asset $PSScriptRoot }
 
+foreach ($document in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'docs/portable.txt'))) {
+    Add-MemberFile "docs/$document" $PSScriptRoot
+}
+Add-MemberFile 'Pi/index.ts' $package
 try {
     $zip = [IO.Compression.ZipFile]::Open($temporary,[IO.Compression.ZipArchiveMode]::Create)
     try {

@@ -8,7 +8,7 @@ Bifrost 把分工、领取和交付写入同一台电脑的工程任务板。两
 
 ![Codex 和 Antigravity 分别经 stdio 连接本机适配器，适配器共用任务板，后台派工服务唤醒目标聊天](architecture.png)
 
-图中是已发布的 Codex 与 Antigravity 桌面路径。下文涉及的 Pi 扩展、协作面板与 Grok 桌面续办属于本地预览构建，详见[宿主接入说明](hosts.md)。
+图中展示 Codex 与 Antigravity 的桌面路径。Pi 使用扩展接收派工，Grok 桌面通过工程聊天监听或续办。详见[宿主接入说明](hosts.md)。
 
 | 环节 | 由谁负责 | 有什么证据 |
 | --- | --- | --- |
