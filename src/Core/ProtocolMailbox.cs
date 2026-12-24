@@ -40,20 +40,17 @@ internal sealed class ProtocolMailbox(MailStore store, Action<BridgeMessage> cha
         if (size is < 1 or > 100 || request.HistoryLength < 0 ||
             (!string.IsNullOrEmpty(request.PageToken) && (!int.TryParse(request.PageToken, out offset) || offset < 0)))
             throw new A2AException("分页参数无效。", A2AErrorCode.InvalidParams);
-        var tasks = store.History().Where(row => row.Incoming)
-            .Select(row => ToTask(row, request.HistoryLength))
-            .Where(t => (request.ContextId is null || t.ContextId == request.ContextId)
-                && (request.Status is null || t.Status.State == request.Status)
-                && (request.StatusTimestampAfter is null || t.Status.Timestamp > request.StatusTimestampAfter))
-            .OrderByDescending(t => t.Status.Timestamp).ThenBy(t => t.Id).ToList();
-        var page = tasks.Skip(offset).Take(size).ToList();
-        if (request.IncludeArtifacts != true) foreach (var task in page) task.Artifacts = null;
+        if (request.Status is not (null or TaskState.Submitted or TaskState.Completed))
+            return Task.FromResult(new ListTasksResponse { Tasks = [], PageSize = size, TotalSize = 0, NextPageToken = "" });
+        bool? replied = request.Status is null ? null : request.Status == TaskState.Completed;
+        var (rows, total) = store.IncomingPage(request.ContextId, replied, request.StatusTimestampAfter, offset, size);
+        var page = rows.Select(row => ToTask(row, request.HistoryLength, request.IncludeArtifacts == true)).ToList();
         var next = offset + (long)page.Count;
-        return Task.FromResult(new ListTasksResponse { Tasks = page, PageSize = size, TotalSize = tasks.Count,
-            NextPageToken = next < tasks.Count ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : "" });
+        return Task.FromResult(new ListTasksResponse { Tasks = page, PageSize = size, TotalSize = total,
+            NextPageToken = next < total ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : "" });
     }
 
-    private static AgentTask ToTask(BridgeMessage record, int? historyLength)
+    private static AgentTask ToTask(BridgeMessage record, int? historyLength, bool includeArtifacts = true)
     {
         var task = new AgentTask
         {
@@ -64,7 +61,7 @@ internal sealed class ProtocolMailbox(MailStore store, Action<BridgeMessage> cha
         if (historyLength != 0)
             task.History = [new Message { MessageId = record.MessageId, TaskId = task.Id, ContextId = task.ContextId,
                 Role = Role.User, Parts = [Part.FromText(record.Body)] }];
-        if (record.Reply is not null)
+        if (includeArtifacts && record.Reply is not null)
             task.Artifacts = [new Artifact { ArtifactId = task.Id + "-reply", Name = "reply", Parts = [Part.FromText(record.Reply)] }];
         return task;
     }
