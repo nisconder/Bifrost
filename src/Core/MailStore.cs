@@ -21,6 +21,7 @@ public sealed class MailStore
                 PRIMARY KEY(incoming, message_id), UNIQUE(incoming, task_id)
             );
             CREATE INDEX IF NOT EXISTS mail_state ON mail(incoming, state, seen);
+            CREATE INDEX IF NOT EXISTS mail_updated ON mail(updated DESC, task_id) WHERE incoming=1;
             """;
         create.ExecuteNonQuery();
     }
@@ -152,5 +153,29 @@ public sealed class MailStore
         using var db = Open();
         using var cmd = Command(db, null, $"SELECT {Fields} FROM mail ORDER BY created DESC, message_id DESC");
         return Rows(cmd);
+    }
+
+    internal (List<BridgeMessage> Rows, int Total) IncomingPage(
+        string? contextId, bool? replied, DateTimeOffset? after, int offset, int size)
+    {
+        // Register and Reply store UTC round-trip timestamps. Compare in the same format and
+        // keep the total and page on one snapshot, even when the offset is past the last row.
+        const string filter = """
+            FROM mail WHERE incoming=1
+                AND ($context IS NULL OR context_id=$context)
+                AND ($replied IS NULL OR (reply IS NOT NULL)=$replied)
+                AND ($after IS NULL OR updated>$after)
+            """;
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: true);
+        using var cmd = Command(db, tx, $"SELECT COUNT(*) {filter}", ("$context", contextId),
+            ("$replied", replied), ("$after", after?.ToUniversalTime().ToString("O")));
+        int total = Convert.ToInt32(cmd.ExecuteScalar());
+        cmd.CommandText = $"SELECT {Fields} {filter} ORDER BY updated DESC, task_id LIMIT $limit OFFSET $offset";
+        cmd.Parameters.AddWithValue("$limit", size);
+        cmd.Parameters.AddWithValue("$offset", offset);
+        var rows = Rows(cmd);
+        tx.Commit();
+        return (rows, total);
     }
 }

@@ -93,8 +93,55 @@ internal static class Program
         }
     }
 
+    private static async Task CheckTaskPages(string root)
+    {
+        var path = Path.Combine(root, "pages.sqlite");
+        var store = new MailStore(path);
+        var mailbox = new ProtocolMailbox(store, _ => { });
+        var open = store.Register(true, "a", "question", "topic");
+        var done = store.Register(true, "b", "request", "topic");
+        store.Register(false, "c", "outgoing", "topic");
+        var other = store.Register(true, "d", "other", "other");
+        store.Reply(done.TaskId!, "answer");
+        // Exercise timestamp ties and a one-tick boundary without relying on the system clock.
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = path }.ToString()))
+        {
+            db.Open();
+            using var setup = db.CreateCommand();
+            setup.CommandText = """
+                UPDATE mail SET updated = CASE WHEN message_id='b' THEN '2026-01-01T00:00:00.0000001+00:00'
+                    ELSE '2026-01-01T00:00:00.0000000+00:00' END
+                """;
+            setup.ExecuteNonQuery();
+        }
+
+        var first = await mailbox.ListTasksAsync(new() { ContextId = "topic", PageSize = 1, HistoryLength = 0 }, null);
+        Check(first.TotalSize == 2 && first.NextPageToken == "1" && first.Tasks.Single().Id == done.TaskId
+            && first.Tasks[0].History is null && first.Tasks[0].Artifacts is null, "首屏任务范围或内容错误");
+        var next = await mailbox.ListTasksAsync(new() { ContextId = "topic", PageToken = first.NextPageToken }, null);
+        Check(next.TotalSize == 2 && next.NextPageToken == "" && next.Tasks.Single().Id == open.TaskId
+            && next.Tasks[0].History!.Single().Parts.Single().Text == "question", "第二屏任务错误");
+        var completed = await mailbox.ListTasksAsync(new() { Status = A2A.TaskState.Completed, IncludeArtifacts = true }, null);
+        Check(completed.TotalSize == 1 && completed.Tasks.Single().Artifacts!.Single().Parts.Single().Text == "answer",
+            "已回复任务筛选错误");
+        var after = await mailbox.ListTasksAsync(new() { StatusTimestampAfter = first.Tasks[0].Status.Timestamp }, null);
+        Check(after.TotalSize == 0, "更新时间下界应为开区间");
+        var recent = await mailbox.ListTasksAsync(new() { StatusTimestampAfter =
+            new DateTimeOffset(2026, 1, 1, 8, 0, 0, TimeSpan.FromHours(8)) }, null);
+        Check(recent.TotalSize == 1 && recent.Tasks.Single().Id == done.TaskId, "时间筛选的偏移或精度错误");
+        var pending = await mailbox.ListTasksAsync(new() { Status = A2A.TaskState.Submitted }, null);
+        Check(pending.Tasks.Select(t => t.Id).SequenceEqual(new[] { open.TaskId, other.TaskId }.Order()),
+            "相同更新时间的任务顺序错误");
+        var empty = await mailbox.ListTasksAsync(new() { PageToken = "2147483647" }, null);
+        Check(empty.TotalSize == 3 && empty.Tasks.Count == 0 && empty.NextPageToken == "", "超出分页范围时丢失总数");
+        var absent = await mailbox.ListTasksAsync(new() { Status = A2A.TaskState.Working }, null);
+        Check(absent.TotalSize == 0, "未匹配状态不应返回任务");
+    }
+
     private static async Task<int> Reliability(string root, int port)
     {
+        await CheckTaskPages(root);
         var a = Pair.Create("codex", "test", true, root, port);
         var b = Pair.Create("antigravity", "test", true, root, port);
         var loss = new LoseAck();
@@ -142,7 +189,7 @@ internal static class Program
             second = await Endpoint.OpenAsync(Pair.Create("antigravity", "different-pair", true, root, port));
             var wrong = await first.SendAsync("不得投递到另一对话");
             Check(wrong.State == Delivery.Rejected && second.Store.History().Count == 0, "错误配对接收了消息");
-            Console.WriteLine("PASS simultaneous-bidirectional, reverse-replies, multiline, consumed-replies, peer-offline, durable-lost-ack, restart-dedup, concurrent-dedup, authentication, pair-isolation");
+            Console.WriteLine("PASS task-pagination, simultaneous-bidirectional, reverse-replies, multiline, consumed-replies, peer-offline, durable-lost-ack, restart-dedup, concurrent-dedup, authentication, pair-isolation");
             return 0;
         }
         finally { if (second is not null) await second.DisposeAsync(); }
