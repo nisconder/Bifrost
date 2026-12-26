@@ -323,6 +323,25 @@ internal static class ReverseDispatchCheck
         Console.WriteLine("PASS published transcript recovery, frozen tasks, tool identity and original chat.");
     }
 
+    private static async Task CheckQueueProcess(string root,string folder,CancellationToken ct)
+    {
+        Task<string> Queue(string mode,CancellationToken token) =>
+            CodexAppServer.QueueOnOwnerAsync("queue-diagnostics",folder,mode,token);
+        Check((await Queue("split",ct)).Contains("CLI 未确认唤起"),"stderr warning was lost");
+        Check(!(await Queue("ok",ct)).Contains("CLI 未确认唤起"),"resume warning was fabricated");
+        try { await Queue("fail",ct);throw new InvalidOperationException("queue failed without an exit code"); }
+        catch (IOException e) when (e.Message.Contains("17")) { }
+        using var cancel=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var holding=Queue("hold",cancel.Token);
+        string pid=Path.Combine(root,"holding.pid");
+        while (!File.Exists(pid) && !holding.IsCompleted) await Task.Delay(10,ct);
+        using var child=Process.GetProcessById(int.Parse(File.ReadAllText(pid)));
+        cancel.Cancel();
+        try { await holding;throw new InvalidOperationException("queue ignored cancellation"); }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        await child.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(4),ct);
+    }
+
     internal static async Task<int> RunAsync(string root,string exe)
     {
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(75));
@@ -334,6 +353,7 @@ internal static class ReverseDispatchCheck
         Environment.SetEnvironmentVariable("HARNESSBRIDGE_CODEX_CLI",Environment.ProcessPath);
         Environment.SetEnvironmentVariable("HB_TEST_CODEX",root);
         Environment.SetEnvironmentVariable("CODEX_THREAD_ID",chat);
+        await CheckQueueProcess(root,folder,ct);
         CheckCoordinatorLookup(folder);
         await CheckPublishedTranscript(Path.Combine(root,"published"),folder);
         await CheckStandbyAsync(root,folder,chat,ct);

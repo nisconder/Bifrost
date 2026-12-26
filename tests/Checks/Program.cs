@@ -27,6 +27,19 @@ internal static class Program
             if (args is ["queue","--thread",var chat,"--message",var message,"--resume","--cd",var cwd] &&
                 Environment.GetEnvironmentVariable("HB_TEST_CODEX") is {} fixture)
             {
+                if (chat=="queue-diagnostics")
+                {
+                    if (message=="hold")
+                    {
+                        File.WriteAllText(Path.Combine(fixture,"holding.tmp"),Environment.ProcessId.ToString());
+                        File.Move(Path.Combine(fixture,"holding.tmp"),Path.Combine(fixture,"holding.pid"));
+                        Thread.Sleep(15_000);
+                        return 9;
+                    }
+                    Console.Out.Write(new string('x',256*1024)+"WARN");
+                    Console.Error.Write(new string('y',256*1024)+(message=="split"?"RESUME":"ok"));
+                    return message=="fail"?17:0;
+                }
                 File.AppendAllText(Path.Combine(fixture,"owner-queue"),JsonSerializer.Serialize(new {chat,message,cwd})+Environment.NewLine);
                 Console.WriteLine("warning: resume pending on desktop");
                 return 0;
