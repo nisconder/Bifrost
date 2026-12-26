@@ -6,8 +6,7 @@ internal sealed class CodexAppServer(Process process) : IDisposable
     private long requestId;
     private JsonElement? completedTurn;
     private sealed record NativeAction(string Thread,string Turn,string Summary);
-    private readonly Queue<NativeAction> earlyActions=new();
-    private bool observingTurn;
+    private Queue<NativeAction>? earlyActions;
 
     internal bool IsAlive => !process.HasExited;
     internal static bool TransportFailure(Exception e) => e is IOException or Win32Exception or OperationCanceledException
@@ -91,48 +90,48 @@ internal sealed class CodexAppServer(Process process) : IDisposable
         await process.StandardInput.FlushAsync(ct);
     }
 
-    private async Task<JsonElement> ReadAsync(CancellationToken ct) =>
-        JsonElement.Parse(await process.StandardOutput.ReadLineAsync(ct)
-            ?? throw new EndOfStreamException("Codex App Server 已关闭连接。"));
-
     internal async Task<JsonElement> RequestAsync(string method,object parameters,CancellationToken ct)
     {
-        if (method=="turn/start") observingTurn=true;
+        if (method=="turn/start") earlyActions??=new();
         long id=++requestId;
         await WriteAsync(new {id,method,@params=parameters},ct);
-        while (true)
-        {
-            var message=await ReadAsync(ct);
-            if (message.TryGetProperty("method",out _))
-            {
-                if (observingTurn && ActionFrom(message) is {} action)
-                {
-                    if (earlyActions.Count==32) earlyActions.Dequeue();
-                    earlyActions.Enqueue(action);
-                }
-                if (message.GetProperty("method").GetString()=="turn/completed") completedTurn=message;
-                await HandleServerRequestAsync(message,ct);
-                continue;
-            }
-            if (!message.TryGetProperty("id",out var response) || !response.TryGetInt64(out long received) || received!=id) continue;
-            if (message.TryGetProperty("error",out var error))
-                throw new IOException($"Codex {method}: {error.GetProperty("message").GetString()}");
-            return message.GetProperty("result");
-        }
+        var response=await ReceiveAsync(ct,id);
+        if (response.TryGetProperty("error",out var error))
+            throw new IOException($"Codex {method}: {error.GetProperty("message").GetString()}");
+        return response.GetProperty("result");
     }
 
-    private async Task HandleServerRequestAsync(JsonElement message,CancellationToken ct)
+    // A server request or a turn event can arrive while waiting for any RPC reply.
+    private async Task<JsonElement> ReceiveAsync(CancellationToken ct,long? request=null,Action<NativeAction>? report=null)
     {
-        if (!message.TryGetProperty("id",out var id)) return;
-        // Human approvals belong to the host. This transport has no authority to answer on the user's behalf.
-        string method=message.GetProperty("method").GetString()!;
-        if (method=="mcpServer/elicitation/request")
+        while (true)
         {
-            await WriteAsync(new {id,result=new {action="decline"}},ct);
-            return; // A tool may be optional. Let the original worker handle the declined request.
+            var m=JsonElement.Parse(await process.StandardOutput.ReadLineAsync(ct)
+                ?? throw new EndOfStreamException("Codex App Server 已关闭连接。"));
+            bool hasId=m.TryGetProperty("id",out var id);
+            if (!m.TryGetProperty("method",out var name))
+            {
+                if (request.HasValue && hasId && id.TryGetInt64(out var n) && n==request) return m;
+                continue;
+            }
+            if ((earlyActions is not null || report is not null) && ActionFrom(m) is {} action)
+            {
+                if (report is not null) report(action);
+                else if (earlyActions is {} pending)
+                {
+                    if (pending.Count==32) pending.Dequeue();
+                    pending.Enqueue(action);
+                }
+            }
+            string? method=name.GetString();
+            // Interactive decisions stay with the human in the host.
+            if (hasId) await WriteAsync(method=="mcpServer/elicitation/request"
+                ? new {id,result=new {action="decline"}}
+                : new {id,error=new {code=-32601,message="Harness Bridge cannot provide interactive approval: "+method}},ct);
+            if (method!="turn/completed") continue;
+            if (request is null) return m;
+            completedTurn=m;
         }
-        await WriteAsync(new {id,error=new {code=-32601,message="Harness Bridge cannot provide interactive approval: "+method}},ct);
-        // An unsupported client request fails that operation. Codex can still explain the blocker through the bridge.
     }
 
     private static NativeAction? ActionFrom(JsonElement message)
@@ -157,20 +156,16 @@ internal sealed class CodexAppServer(Process process) : IDisposable
 
     internal async Task WaitTurnAsync(string thread,string turn,CancellationToken ct,Action<string>? observe=null)
     {
-        void Report(NativeAction? a)
+        void Report(NativeAction a)
         {
-            if (a is not null && a.Thread==thread && a.Turn==turn) observe?.Invoke(a.Summary);
+            if (a.Thread==thread && a.Turn==turn) observe?.Invoke(a.Summary);
         }
-        while (earlyActions.TryDequeue(out var early)) Report(early);
+        while (earlyActions?.TryDequeue(out var early)==true) Report(early);
         while (true)
         {
-            var m=completedTurn ?? await ReadAsync(ct);
+            var m=completedTurn ?? await ReceiveAsync(ct,report:Report);
             completedTurn=null;
-            if (!m.TryGetProperty("method",out var method)) continue;
-            Report(ActionFrom(m));
-            await HandleServerRequestAsync(m,ct);
-            if (method.GetString()!="turn/completed" || !m.TryGetProperty("params",out var p) ||
-                p.GetProperty("threadId").GetString()!=thread) continue;
+            if (!m.TryGetProperty("params",out var p) || p.GetProperty("threadId").GetString()!=thread) continue;
             var result=p.GetProperty("turn");
             if (result.GetProperty("id").GetString()!=turn) continue;
             if (result.GetProperty("status").GetString()!="completed")
