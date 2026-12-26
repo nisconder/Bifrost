@@ -21,7 +21,7 @@ public static class AntigravitySidecar
     }
 
     private static bool ValidServerName(string name) => name.Length is >=1 and <=64 && char.IsAsciiLetter(name[0]) &&
-        name.All(c=>char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+        name.All(IsTokenChar);
 
     internal static string ConfiguredServerName => Environment.GetEnvironmentVariable("HARNESSBRIDGE_MCP_SERVER") ?? "harness_bridge";
 
@@ -43,7 +43,7 @@ public static class AntigravitySidecar
         string safe = BridgeId.Ticket(job.Ticket);
         string run = publishedProject is null ? "HB-" + BridgeId.Ticket(job.DraftId) : Escape(publishedProject);
         // Encode all non-identifier characters as JSON UTF-16 escapes. Even the batch shim only sees shell-safe ASCII.
-        static string Escape(string value) => string.Concat(value.Select(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'
+        static string Escape(string value) => string.Concat(value.Select(c => IsTokenChar(c)
             ? c.ToString() : "\\u"+((int)c).ToString("X4")));
         string alias=Escape(job.Agent);
         string join=server=="harness_bridge" ? ". If this chat has only the previous tool set use project_join with project " :
@@ -137,7 +137,7 @@ public static class AntigravitySidecar
 
     public static (int Bound, int Remaining) RecoverCreatedChat(string root,string draftId,string sidecarId,string profile)
     {
-        RejectInputIf(sidecarId.Length is <1 or >128 || !sidecarId.All(c=>char.IsAsciiLetterOrDigit(c) || c is '-' or '_'),
+        RejectInputIf(sidecarId.Length is <1 or >128 || !sidecarId.All(IsTokenChar),
             "需要 Antigravity 登记的 sidecar 名称。");
         var read = new DispatchCatalog(root,readOnly:true);
         string id = read.ReadDraft(draftId).DraftId;

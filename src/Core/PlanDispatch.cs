@@ -36,11 +36,8 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     }
 
     // Validate the issuing chat's current roots again before an existing Pi plan can launch.
-    public string? PiWorkspaceFor(string draftId)
-    {
-        var (_,draft)=ForPlan(draftId);
-        return draft.Content.Targets.Any(t=>t.Host=="pi") ? draft.Content.Workspace : null;
-    }
+    public string? PiWorkspaceFor(string draftId) =>
+        ForPlan(draftId).Draft.Content is {HasPiTarget:true} plan ? plan.Workspace : null;
 
     // Operator entry point. A grant is for one already approved run and its original workspace.
     public void AllowWorkspace(string id,string workspace)

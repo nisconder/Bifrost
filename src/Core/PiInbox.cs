@@ -72,7 +72,7 @@ public static class PiInbox
     private sealed record Response(string Type,string? Key=null,string? Model=null,string? Effort=null,bool Busy=false,
         string? Tool=null,string? Reason=null,PiModel[]? Models=null,string? Workspace=null);
     private static string Label(string? raw,int size) =>
-        string.Concat((raw??"").Where(c=>char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_' or '/' or ':' or '+' or '@').Take(size));
+        string.Concat((raw??"").Where(c=>IsTokenChar(c) || c is '.' or '/' or ':' or '+' or '@').Take(size));
 
     public static async Task RunAsync(string root,PiConnection link,CancellationToken ct)
     {

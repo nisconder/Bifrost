@@ -39,18 +39,12 @@ internal sealed partial class ProjectStore : SqliteStore
             """);
     }
 
-    internal static string Name(string? value)
-    {
-        RejectInputIf(string.IsNullOrWhiteSpace(value) || value.Length > 120 || value.Trim() != value || value.Any(char.IsControl),
-            "项目、成员和任务标识需要 1 至 120 个字符，首尾不能有空白。");
-        return value.Normalize();
-    }
+    internal static string Name(string? value) =>
+        value is {Length: >0 and <=120} && value.Trim()==value && !value.Any(char.IsControl)
+            ? value.Normalize() : throw new ArgumentException("项目、成员和任务标识需要 1 至 120 个字符，首尾不能有空白。");
 
-    internal static string Body(string? value)
-    {
-        RejectInputIf(string.IsNullOrWhiteSpace(value) || value.Length > 100_000, "请提供非空文本，每项最多十万个字符。");
-        return value;
-    }
+    internal static string Body(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length<=100_000
+        ? value : throw new ArgumentException("请提供非空文本，每项最多十万个字符。");
 
     // Prepare normalized input before acquiring the write lock, including on retries.
     private T WriteValidated<TInput,T>(TInput input,Func<SqliteTransaction,TInput,T> change) => Write(tx=>change(tx,input));

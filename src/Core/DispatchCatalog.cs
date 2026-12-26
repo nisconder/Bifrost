@@ -5,7 +5,8 @@ public sealed record DraftContent(string Project,string Coordinator,string Plan,
 {
     [JsonIgnore(Condition=WhenWritingNull)]
     public string? PiCoordinatorSession { get; init; }
-    internal bool IncludesPi => PiCoordinatorSession is not null || Targets.Any(t=>t.Host=="pi");
+    internal bool HasPiTarget => Targets.Any(t=>t.Host=="pi");
+    internal bool IncludesPi => PiCoordinatorSession is not null || HasPiTarget;
     internal ChatTarget Target(string agent) => Targets.Single(t=>t.Agent==agent);
 }
 public sealed record ExecuteDraftArguments(string DraftId,int Revision);
@@ -181,11 +182,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
     internal static string Conversation(string value)
     {
         string candidate = value.Trim();
-        if (Uri.TryCreate(candidate,UriKind.Absolute,out var uri) && (uri.Scheme == "https" || uri.Scheme == "http"))
-        {
-            var path = uri.AbsolutePath.Trim('/').Split('/');
-            if (path.Length == 2 && path[0] == "c") candidate = path[1];
-        }
+        if (Uri.TryCreate(candidate,UriKind.Absolute,out var uri) && uri.Scheme is "https" or "http" &&
+            uri.AbsolutePath.Trim('/').Split('/') is ["c",var chat]) candidate=chat;
         else if (uri?.Scheme=="codex" && uri.Host=="threads") candidate=uri.AbsolutePath.Trim('/');
         return BridgeId.Chat(candidate) ?? throw new ArgumentException("请提供目标聊天的完整 UUID 或宿主聊天链接。");
     }
@@ -200,14 +198,12 @@ internal sealed partial class DispatchCatalog : SqliteStore
     internal PlanProposal ReadDraft(string id) => Read(tx => ReadDraft(tx,id));
     internal PlanProposal? FindDraft(string id) => Read(tx => FindDraft(tx,id));
 
-    internal static string? NormalizeEffort(string value)
+    internal static string? NormalizeEffort(string value) => value.Trim().ToLowerInvariant() switch
     {
-        string effort=value.Trim().ToLowerInvariant();
-        if (effort=="inherit") return null;
-        RejectInputIf(effort.Length is 0 or >64 || !effort.All(c=>char.IsAsciiLetterOrDigit(c) || c is '-' or '_'),
-            "请填写模型提供的思考深度档位，或使用 inherit。");
-        return effort;
-    }
+        "inherit" => null,
+        {Length: >0 and <=64} effort when effort.All(IsTokenChar) => effort,
+        _ => throw new ArgumentException("请填写模型提供的思考深度档位，或使用 inherit。")
+    };
 
     internal void ReportSettings(string ticket,InferenceSettings settings) => Write(tx=>
     {
@@ -353,7 +349,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
             return true;
         });
         if (!published) return;
-        if (spec.Targets.Any(t=>t.Host=="pi")) WakePi(draft with {State="running"});
+        if (spec.HasPiTarget) WakePi(draft with {State="running"});
         if (spec.PiCoordinatorSession is not null) DispatchSignal.Notify(root,DispatchChannel.Pi);
         SignalQueue();
     }
@@ -505,13 +501,9 @@ internal sealed partial class DispatchCatalog : SqliteStore
         DispatchSignal.Notify(root, DispatchChannel.Progress);
     }
 
-    internal List<WorkspaceRun> Runs(string workspace,string? piChat=null)
-    {
-        string key=FolderKey(Folder(workspace));
-        return ReadRows("""
-            SELECT id,json_extract(spec,'$.Project'),revision,state,created FROM drafts
-            WHERE workspace=$p0 AND (json_extract(spec,'$.PiCoordinatorSession') IS $p1)
-            ORDER BY created DESC,rowid DESC LIMIT 20
-            """,r=>new WorkspaceRun(r.GetString(0),r.GetString(1),r.GetInt32(2),r.GetString(3),Timestamp(r,4)),key,piChat);
-    }
+    internal List<WorkspaceRun> Runs(string workspace,string? piChat=null) => ReadRows("""
+        SELECT id,json_extract(spec,'$.Project'),revision,state,created FROM drafts
+        WHERE workspace=$p0 AND (json_extract(spec,'$.PiCoordinatorSession') IS $p1)
+        ORDER BY created DESC,rowid DESC LIMIT 20
+        """,r=>new WorkspaceRun(r.GetString(0),r.GetString(1),r.GetInt32(2),r.GetString(3),Timestamp(r,4)),FolderKey(Folder(workspace)),piChat);
 }

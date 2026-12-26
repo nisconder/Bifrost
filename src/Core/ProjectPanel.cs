@@ -4,13 +4,12 @@ public sealed record InferenceSettings(string? Model,string? Effort)
 {
     public static readonly InferenceSettings Inherit = new(null,null);
 
-    internal static string? NormalizeModel(string value)
+    internal static string? NormalizeModel(string value) => value.Trim() switch
     {
-        string model=value.Trim();
-        if (model=="inherit") return null;
-        RejectInputIf(model.Length is 0 or >200 || model.Any(char.IsControl), "模型标识需为 1 至 200 个可显示字符。");
-        return model;
-    }
+        "inherit" => null,
+        {Length: >0 and <=200} model when !model.Any(char.IsControl) => model,
+        _ => throw new ArgumentException("模型标识需为 1 至 200 个可显示字符。")
+    };
 }
 
 // The two databases keep their original table and key names. Only a panel choice persists.
@@ -77,11 +76,8 @@ public sealed class ProjectPanel(string dataRoot)
         ProjectCoordinator.BoardPath(DataRoot,progress.RunProject);
 
     // Keep tool arguments, private messages and task source out of the panel's activity stream.
-    public List<ObservedWork> Timeline(PlanProgress progress)
-    {
-        if (progress.Tasks is not {Count:>0} || progress.Coordinator is not {} lead) return [];
-        return new ProjectStore(BoardDirectory(progress),true).PanelEvents(lead);
-    }
+    public List<ObservedWork> Timeline(PlanProgress progress) =>
+        progress is { Tasks.Count: >0,Coordinator: {} lead } ? new ProjectStore(BoardDirectory(progress),true).PanelEvents(lead) : [];
 
     public string Details(PanelRun run)
     {
@@ -161,9 +157,7 @@ internal sealed partial class DispatchCatalog
 internal sealed partial class ProjectStore
 {
     internal List<ObservedWork> PanelEvents(string lead) => Read(tx=>
-    {
-        if (!HasSchema(tx,"event_clock")) return [];
-        return Select(tx,"""
+        !HasSchema(tx,"event_clock") ? [] : Select(tx,"""
             WITH activity AS (
               SELECT e.task,e.actor,e.kind,e.seq,c.at,
                 CASE WHEN e.kind IN ('native_action','question','answer','block_update') THEN substr(e.body,1,220) ELSE '' END AS detail,
@@ -174,6 +168,5 @@ internal sealed partial class ProjectStore
                       (e.recipient=$p0 OR e.actor=$p0 OR e.recipient IS NULL)))
             )
             SELECT task,actor,kind,seq,at,detail FROM activity WHERE n<=16 ORDER BY seq DESC
-            """,ReadAction,lead);
-    });
+            """,ReadAction,lead));
 }
