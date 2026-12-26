@@ -57,3 +57,44 @@ class DispatchInstallTests(unittest.TestCase):
             manifest.write_text(json.dumps(legacy), encoding="utf-8")
             subprocess.run(args, check=True, capture_output=True)
             self.assertEqual(json.loads(manifest.read_bytes()), spec)
+
+    def test_foreign_registrations_are_never_replaced(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for source, dest in ((MCP, "Mcp"), (REPO / "skills/harness-dispatch", "skills/harness-dispatch"),
+                                 (REPO / "plugins/harness-bridge", "plugins/harness-bridge")):
+                shutil.copytree(source, root / dest)
+            command = [root / "Mcp/HarnessBridge.Mcp.exe", "--install-dispatch", "--user-dir"]
+            config = Path(".gemini/config")
+            sidecar = config / "sidecars/harness-bridge-dispatch/sidecar.json"
+            cases = [
+                (sidecar, '{"args":["--foreign"]}'),
+                (sidecar, '{"args":["--antigravity-sidecar"],"builtin":true}'),
+                (config / "plugins/harness-bridge/plugin.json", '{"name":"other"}'),
+                (config / "plugins/harness-bridge/private.txt", "local files only"),
+                (Path(".agents/skills/harness-dispatch/SKILL.md"), "name: different-skill"),
+            ]
+            for i, (relative, content) in enumerate(cases):
+                with self.subTest(relative=relative, case=i):
+                    profile = root / f"用户 {i}"
+                    target = profile / relative
+                    target.parent.mkdir(parents=True)
+                    target.write_text(content, encoding="utf-8")
+                    result = subprocess.run([*command, profile], capture_output=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual([p for p in profile.rglob("*") if p.is_file()], [target])
+                    self.assertEqual(target.read_text(encoding="utf-8"), content)
+
+            profile = root / "custom MCP"
+            base = profile / config
+            base.mkdir(parents=True)
+            original = base / "config.json"
+            original.write_bytes(b'{"unchanged": true}')
+            unrelated = base / "mcp_config.json"
+            contents = b'{"mcpServers": {"harness_bridge": {"command": "other-package"}}}'
+            unrelated.write_bytes(contents)
+            for _ in range(2):
+                subprocess.run([*command, profile], check=True, capture_output=True)
+                self.assertEqual(unrelated.read_bytes(), contents)
+                self.assertEqual((base / "config.json.before-harness-dispatch.bak").read_bytes(), b'{"unchanged": true}')
+                self.assertFalse(list(profile.rglob("*.tmp")))
