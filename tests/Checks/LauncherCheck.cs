@@ -10,7 +10,9 @@ internal static class LauncherCheck
     public static async Task<int> RunAsync(string root, int port, string exe)
     {
         var session = "launcher-" + Guid.NewGuid().ToString("N");
-        var owned = new HashSet<int>();
+        // Keep the processes verified by both the executable path and this run's unique window title.
+        // A window may disappear from the final enumeration before its process has released its DLLs.
+        var owned = new Dictionary<int,Process>();
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(1) };
         Process Launch()
         {
@@ -27,7 +29,10 @@ internal static class LauncherCheck
                 {
                     if (p.MainWindowTitle.EndsWith(" · " + session, StringComparison.Ordinal) &&
                         string.Equals(p.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase))
-                    { owned.Add(p.Id); result.Add(p); continue; }
+                    {
+                        if (owned.TryAdd(p.Id,p)) { result.Add(p); continue; }
+                        result.Add(owned[p.Id]);
+                    }
                 }
                 catch (InvalidOperationException) { }
                 p.Dispose();
@@ -56,7 +61,6 @@ internal static class LauncherCheck
                     }
                     catch (HttpRequestException) { }
                 }
-                foreach (var p in windows) p.Dispose();
                 await Task.Delay(75, deadline.Token);
             }
         }
@@ -73,17 +77,17 @@ internal static class LauncherCheck
             using (var again = Launch()) await again.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(8));
             var restarted = await WaitForPair();
             if (!restarted.Any(p => p.Id == a.Id) || restarted.Any(p => p.Id == b.Id)) throw new InvalidOperationException("重启了错误的窗口。");
-            foreach (var p in restarted.Concat(windows)) p.Dispose();
             Console.WriteLine(JsonSerializer.Serialize(new { launcher_to_two_ready_ms = Math.Round(ms, 2), reopened_only_closed_side = true }));
             return 0;
         }
         finally
         {
-            foreach (var p in Windows())
+            _ = Windows();
+            foreach (var p in owned.Values)
             {
                 using (p)
                 {
-                    if (!owned.Contains(p.Id) || p.HasExited) continue;
+                    if (p.HasExited) continue;
                     p.CloseMainWindow();
                     if (!p.WaitForExit(4000)) { p.Kill(); p.WaitForExit(); }
                 }
