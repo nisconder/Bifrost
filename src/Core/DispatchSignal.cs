@@ -11,30 +11,32 @@ internal sealed class DispatchSignal : IDisposable
         origin == "codex" ? DispatchChannel.ToAntigravity : DispatchChannel.ToCodex;
 
     // A different account can own the named handle. Both sides then rely on the normal polling fallback.
-    private static EventWaitHandle? ListenOrNotify(string root,DispatchChannel channel,bool listen)
+    private static EventWaitHandle? ListenOrNotify(string root,bool listen,params ReadOnlySpan<DispatchChannel> channels)
     {
         if (!OperatingSystem.IsWindows()) return null;
-        try
-        {
-            string folder=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)).ToUpperInvariant();
-            string name=@"Local\HarnessBridge-"+BridgeId.Key(folder)+"-"+channel;
-            if (listen) return new EventWaitHandle(false,EventResetMode.AutoReset,name);
-            if (EventWaitHandle.TryOpenExisting(name,out var signal))
-                using (signal) signal.Set();
-        }
-        catch (Exception e) when (e is UnauthorizedAccessException or IOException) { }
+        string? prefix=null;
+        foreach (var channel in channels)
+            try
+            {
+                prefix??=@"Local\HarnessBridge-"+BridgeId.Key(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)).ToUpperInvariant())+"-";
+                string name=prefix+channel;
+                if (listen) return new EventWaitHandle(false,EventResetMode.AutoReset,name);
+                if (EventWaitHandle.TryOpenExisting(name,out var signal))
+                    using (signal) signal.Set();
+            }
+            catch (Exception e) when (e is UnauthorizedAccessException or IOException) { }
         return null;
     }
 
     internal DispatchSignal(string root,DispatchChannel channel) =>
-        pulse=ListenOrNotify(root,channel,listen:true) ?? new EventWaitHandle(false,EventResetMode.AutoReset);
+        pulse=ListenOrNotify(root,true,channel) ?? new EventWaitHandle(false,EventResetMode.AutoReset);
 
-    internal static void Notify(string root,DispatchChannel channel) => ListenOrNotify(root,channel,listen:false);
-
-    internal static void BoardChanged(string root)
-    {
-        foreach (var channel in Enum.GetValues<DispatchChannel>()) Notify(root,channel);
-    }
+    private static readonly DispatchChannel[] All=Enum.GetValues<DispatchChannel>();
+    internal static void BoardChanged(string root) => ListenOrNotify(root,false,All);
+    internal static void QueueChanged(string root,string origin,bool completed=false) => ListenOrNotify(root,false,
+        completed && origin=="antigravity" ? [DispatchChannel.ToCodex,DispatchChannel.Progress,DispatchChannel.Returns]
+                                           : [ForOrigin(origin),DispatchChannel.Progress]);
+    internal static void Notify(string root,DispatchChannel channel) => ListenOrNotify(root,false,channel);
 
     internal void Set() => pulse.Set();
 

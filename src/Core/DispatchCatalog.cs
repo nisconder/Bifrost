@@ -341,7 +341,7 @@ internal sealed partial class DispatchCatalog(string dataRoot,bool readOnly=fals
         if (!published) return;
         if (spec.HasPiTarget) WakePi(draft with {State="running"});
         if (spec.PiCoordinatorSession is not null) DispatchSignal.Notify(root,DispatchChannel.Pi);
-        SignalQueue();
+        DispatchSignal.QueueChanged(root,Origin);
     }
 
     internal void Reconcile(PiConnection? pi=null)
@@ -377,11 +377,7 @@ internal sealed partial class DispatchCatalog(string dataRoot,bool readOnly=fals
             Execute(tx,"UPDATE wakes SET state='complete',detail=NULL WHERE draft=$p0 AND state NOT IN ('complete','abandoned')",id);
             return true;
         });
-        if (closed)
-        {
-            SignalQueue();
-            if (Origin=="antigravity") DispatchSignal.Notify(root,DispatchChannel.Returns);
-        }
+        if (closed) DispatchSignal.QueueChanged(root,Origin,completed:true);
     }
 
     // Read-only views keep the draft, deliveries and page history in one catalog snapshot.
@@ -471,12 +467,6 @@ internal sealed partial class DispatchCatalog(string dataRoot,bool readOnly=fals
         if (Peer=="codex" && draft.Content.PiCoordinatorSession is {} piSession && draft.Content.Workspace is {} folder)
             progress=progress with { SidecarOnline=progress.SidecarOnline || PiSessions.Online(root,folder,piSession) };
         return progress with { Display=DescribeProgress(progress,snapshot,byOwner) };
-    }
-
-    internal void SignalQueue()
-    {
-        DispatchSignal.Notify(root, DispatchSignal.ForOrigin(Origin));
-        DispatchSignal.Notify(root, DispatchChannel.Progress);
     }
 
     internal List<WorkspaceRun> Runs(string workspace,string? piChat=null) => ReadRows("""

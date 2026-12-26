@@ -147,7 +147,7 @@ internal sealed partial class DispatchCatalog
                           (other.state IN ('sending','queued') OR ($p5 AND other.state IN ('sent','uncertain'))));
                     UPDATE wakes SET state='queued',touched=$p3,detail=NULL WHERE ticket=$p0 AND changes()=1 RETURNING 1
                     """,worker.Ticket,signal.Task,signal.Sequence,Now,expediteAgent!=null,codexQueue,knownIdle,codexQueue || knownIdle ? 0 : 15_000));
-            if (queued && expediteAgent is not null) SignalQueue();
+            if (queued && expediteAgent is not null) DispatchSignal.QueueChanged(root,Origin);
         }
     }
 }
