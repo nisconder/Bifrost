@@ -58,6 +58,7 @@ internal static class Program
                 "hosts" => HostCheck.Run(root,Path.GetFullPath(args[2])).GetAwaiter().GetResult(),
                 "pi" => PiCheck.Run(root,Path.GetFullPath(args[2])).GetAwaiter().GetResult(),
                 "launcher" => LauncherCheck.RunAsync(root, port, Path.GetFullPath(args[2])).GetAwaiter().GetResult(),
+                "ui-messages" => UiMessages(root,port),
                 "ui" => UiRun(root, port, Path.GetFullPath(args[2])),
                 _ => throw new ArgumentException("未知检查")
             };
@@ -269,6 +270,64 @@ internal static class Program
         }
         Console.WriteLine($"PASS 2 independent MCP stdio processes, {toolCount} discovered tools, 2 mailbox round trips, unique markers");
         return 0;
+    }
+
+    private static int UiMessages(string root,int port)
+    {
+        var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        var window=new MainWindow(Pair.Create("codex","ui-messages",true,root,port));
+        int exit=1;
+        window.Show();
+        window.Dispatcher.InvokeAsync(async () =>
+        {
+            using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(35));
+            async Task Until(Func<bool> predicate)
+            {
+                while(!predicate()) await Task.Delay(10,limit.Token);
+            }
+            void Click(Button button)
+            {
+                Check(button.IsVisible && button.IsEnabled,"unavailable action: "+button.Name);
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            try
+            {
+                await window.Ready.WaitAsync(limit.Token);
+                window.Draft.Text="offline";
+                Click(window.SendButton);
+                await Until(()=>window.RetryButton.IsVisible && window.RetryButton.IsEnabled);
+                var failed=(BridgeMessage)window.Messages.SelectedItem;
+                Check(!failed.Incoming && failed.TaskId is null && window.Draft.Text=="","missing failed send");
+                await using var peer=await Endpoint.OpenAsync(Pair.Create("antigravity","ui-messages",true,root,port),limit.Token);
+                window.Draft.Text="draft";
+                Click(window.RetryButton);
+                await Until(()=>window.StatusText.Text=="已送达" && window.InboxButton.IsEnabled);
+                var delivered=peer.Store.History().Single();
+                Check(delivered.MessageId==failed.MessageId && window.Draft.Text=="draft","retry changed id or reset draft");
+                peer.Reply(delivered.TaskId!,"ack");
+                var sent=await peer.SendAsync("question",ct:limit.Token);
+                Click(window.InboxButton);
+                await Until(()=>window.ReplyButton.IsVisible && window.ReplyButton.IsEnabled);
+                Check(window.DetailBody.Text=="question" && window.Messages.Items.Count==2,"wrong inbox selection");
+                Click(window.ReplyButton);
+                Click(window.CancelReplyButton);
+                Check(window.Draft.Text=="draft" && !window.CancelReplyButton.IsVisible,"cancel lost the draft");
+                Click(window.ReplyButton);
+                window.Draft.Text="answer";
+                Click(window.SendButton);
+                await Until(()=>window.StatusText.Text=="已回复" && window.InboxButton.IsEnabled);
+                var reply=(await peer.InboxAsync(limit.Token)).Replies.Single();
+                Check(reply.TaskId==sent.TaskId && reply.Reply=="answer" && window.Draft.Text=="","reply not delivered");
+                window.Messages.SelectedItem=window.Messages.Items.Cast<BridgeMessage>().Single(m=>!m.Incoming);
+                Check(window.DetailBody.Text=="offline\n\n回复\nack" && !window.RetryButton.IsVisible,"wrong outgoing detail");
+                Console.WriteLine("PASS offline retry, inbox, reply, cancel, selection and draft retention.");
+                exit=0;
+            }
+            catch(Exception ex) { Console.Error.WriteLine(ex); }
+            finally { window.Close(); app.Shutdown(); }
+        });
+        app.Run();
+        return exit;
     }
 
     private static int UiRun(string root, int port, string exe)
