@@ -32,35 +32,33 @@ internal sealed class ProgressPage
     {
         var d=p.Display!;
         var tasks=new List<TaskRowView>();
-        var chatWork=p.Chat.Work.ToDictionary(w=>w.TaskId);
+        var chatWork=ChatProgress.Rows(p).ToDictionary(row=>row.Live.TaskId);
+        var submissions=p.OriginalHandoff?.Tasks.ToLookup(o=>o.TaskId);
+        var revisions=p.Activity?.Revisions.Where(v=>v.Review is not null).ToLookup(v=>v.TaskId);
         foreach (var task in p.Tasks??[])
         {
             var t=task.Task;
-            var receipt=p.OriginalHandoff?.Tasks.FirstOrDefault(o=>o.TaskId==t.Id);
-            var pending=(t.DependsOn??[]).Where(id=>p.Tasks!.Any(x=>x.Task.Id==id && x.State!="done")).ToArray();
+            var (live,pending,receiptPi)=chatWork[t.Id];
+            var receipt=submissions?[t.Id].FirstOrDefault();
             string state=task.State=="queued" ? pending.Length>0?"等待 "+string.Join("、",pending):"已就绪，待领取" : Label(task.State);
             long? completion=receipt?.CompletionEvent??task.Timing?.Completed?.Event;
             string? host=receipt?.SubmittedFrom??p.Activity?.Members.FirstOrDefault(m=>m.Name==t.Assignee)?.Host;
             string evidence=completion is {} n?$"事件 {n} · {host??t.Assignee}":"";
             static string Stamp(WorkMoment? moment) => moment is null?"—":(moment.Time?.ToLocalTime().ToString("HH:mm:ss.fff")+" #"+moment.Event).Trim();
             var details=new List<DetailLine>();
-            if (chatWork.TryGetValue(t.Id,out var live))
+            if (live.State=="阻塞" || (task.State=="queued" && task.Timing?.Claimed is not null && pending.Length==0)) state=live.State;
+            if (live.LastAction is {} a) details.Add(new($"{a.At?.ToLocalTime():yyyy-MM-dd HH:mm:ss} · #{a.Event} · {a.Actor} · {a.Detail}"));
+            if (live.ChatUrl is {} url) details.Add(new("查看原 Codex 回合的工具日志与 diff",url));
+            if (live.Host=="pi" && live.TargetChat is {} piChat)
             {
-                if (live.State=="阻塞" || (task.State=="queued" && task.Timing?.Claimed is not null && pending.Length==0)) state=live.State;
-                if (live.LastAction is {} a) details.Add(new($"{a.At?.ToLocalTime():yyyy-MM-dd HH:mm:ss} · #{a.Event} · {a.Actor} · {a.Detail}"));
-                if (live.ChatUrl is {} url) details.Add(new("查看原 Codex 回合的工具日志与 diff",url));
-                if (live.Host=="pi" && live.TargetChat is {} piChat)
-                {
-                    details.Add(new("Pi 会话 "+piChat));
-                    if (live.PiWorkspace is {} cwd) details.Add(new("Pi 工作目录 · "+cwd));
-                    var receiptPi=p.Deliveries.FirstOrDefault(peer=>peer.Agent==t.Assignee)?.Pi?.Receipts?.GetValueOrDefault(t.Id);
-                    if (receiptPi?.FirstAt is {} first) details.Add(new($"Pi 已接收派工 · {first.ToLocalTime():yyyy-MM-dd HH:mm:ss}"));
-                    if (live.DeliveryAt is {} at) details.Add(new((receiptPi?.FirstAt is null?"Pi 已接收派工":"Pi 已接收续办通知")+
-                        $" · {at.ToLocalTime():yyyy-MM-dd HH:mm:ss}"));
-                }
-                if (live.Blocker is {} issue) details.Add(new(issue));
-                if (live.PreviousBlocker is {} previous) details.Add(new("上一次阻塞 · "+previous));
+                details.Add(new("Pi 会话 "+piChat));
+                if (live.PiWorkspace is {} cwd) details.Add(new("Pi 工作目录 · "+cwd));
+                if (receiptPi?.FirstAt is {} first) details.Add(new($"Pi 已接收派工 · {first.ToLocalTime():yyyy-MM-dd HH:mm:ss}"));
+                if (live.DeliveryAt is {} at) details.Add(new((receiptPi?.FirstAt is null?"Pi 已接收派工":"Pi 已接收续办通知")+
+                    $" · {at.ToLocalTime():yyyy-MM-dd HH:mm:ss}"));
             }
+            if (live.Blocker is {} issue) details.Add(new(issue));
+            if (live.PreviousBlocker is {} previous) details.Add(new("上一次阻塞 · "+previous));
             void Files(TaskEvidence? version)
             {
                 foreach (var f in version?.Files??[])
@@ -69,7 +67,7 @@ internal sealed class ProgressPage
                     details.Add(new(f.Path+" · SHA-256 "+f.Sha256,link));
                 }
             }
-            foreach (var version in p.Activity?.Revisions.Where(v=>v.TaskId==t.Id && v.Review is not null)??[])
+            foreach (var version in revisions?[t.Id]??[])
             {
                 details.Add(new($"第 {version.Event} 号交付 · {version.Owner} · {version.Result}"));
                 Files(version.Evidence);
@@ -79,22 +77,19 @@ internal sealed class ProgressPage
             Files(task.Evidence);
             tasks.Add(new(t.Id,t.Assignee,state,$"{Stamp(task.Timing?.Ready)} → {Stamp(task.Timing?.Claimed)}",evidence,details));
         }
-        var peers=new List<PeerView>();
-        foreach (var peer in p.Deliveries)
+        var peers=p.Deliveries.ConvertAll(peer=>
         {
             string who=peer.Agent==peer.Host?peer.Host:peer.Agent+" · "+peer.Host;
             string? chatReference=peer.Host=="antigravity"
                 ? string.Join(" · ",new[]{peer.CreatedTitle is {} title?"派工标题 "+title:null,
                     peer.ConversationId is {} chat?"对话 ID "+chat:null}.OfType<string>()) :
                 peer.Pi is {} pi ? $"Pi · {pi.Chat} · {pi.State} · {peer.ReportedModel??pi.Model} / {peer.ReportedEffort??pi.Effort}" : null;
-            peers.Add(new(who,peer.StartDenied is null?Label(peer.State):Label(peer.State)+" · 接单权限被拒",peer.Attempts,
+            return new PeerView(who,Label(peer.State)+(peer.StartDenied is null?"":" · 接单权限被拒"),peer.Attempts,
                 peer.Host=="codex"?p.CodexProjectUrl:null,peer.CodexChatUrl,
                 peer.Host=="codex",p.ReasoningEffort??"沿用原聊天",peer.ReportedEffort??"尚未取得",peer.Desktop?.Issue,chatReference,
-                p.Model??"沿用原聊天",peer.ReportedModel??"尚未取得"));
-        }
-        var history=new List<HistoryRowView>();
-        foreach (var e in d.History)
-            history.Add(new(Time(e.Time),$"{e.Agent} · {Label(e.State)}{(e.Detail is null?"":" · "+e.Detail)}"));
+                p.Model??"沿用原聊天",peer.ReportedModel??"尚未取得");
+        });
+        var history=d.History.ConvertAll(e=>new HistoryRowView(Time(e.Time),$"{e.Agent} · {Label(e.State)}{(e.Detail is null?"":" · "+e.Detail)}"));
         return new(p.DraftId,p.Project,p.Workspace,p.State,finished,eventRevision,catalogRevision,
             d.Stage,d.Headline,d.Problem,d.Next,d.WorkspaceAccess,d.AntigravityWorkspace,peers,tasks,history);
     }

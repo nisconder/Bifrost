@@ -11,38 +11,42 @@ public sealed record ChatWork(string TaskId,string Owner,string? Host,string Sta
 
 public sealed record ChatProgress(string State,string? DetailsPage,List<ChatWork> Work,string? OriginWorkspace,string? CodexWorkspaceAccess)
 {
-    internal static ChatProgress For(PlanProgress run)
+    internal static ChatProgress For(PlanProgress run) => new(run.State,run.Display?.Page,
+        Rows(run).Select(row=>row.Live).ToList(),run.Display?.AntigravityWorkspace,run.Display?.WorkspaceAccess);
+
+    // Both the compact chat and the progress page use the same task dependencies and Pi receipts.
+    internal static IEnumerable<(ChatWork Live,string[] Pending,PiReceipt? Pi)> Rows(PlanProgress run)
     {
-        var rows=new List<ChatWork>();
         var tasks=run.Tasks??[];
+        var open=tasks.Where(t=>t.State!="done").Select(t=>t.Task.Id).ToHashSet();
         var actions=run.Activity?.LastActions.ToDictionary(a=>a.TaskId);
+        var questions=run.Activity?.Questions.ToLookup(q=>q.Question.TaskId);
         foreach (var work in tasks)
         {
             var task=work.Task;
             var peer=run.Deliveries.FirstOrDefault(d=>d.Agent==task.Assignee);
-            var last=actions?.GetValueOrDefault(task.Id);
-            var question=run.Activity?.Questions.LastOrDefault(q=>q.Question.TaskId==task.Id && q.QuestionEvent>=(work.Timing?.Claimed?.Event??long.MaxValue));
+            var pending=task.DependsOn?.Where(open.Contains).ToArray()??[];
+            var question=questions?[task.Id].LastOrDefault(q=>q.QuestionEvent>=(work.Timing?.Claimed?.Event??long.MaxValue));
             string? blocker=question is {AnswerEvent:null}?question.Question.Question:null;
             var pi=peer?.Pi?.Receipts?.GetValueOrDefault(task.Id);
-            if (work.State!="done" && pi?.Issue is {} stopped) blocker=stopped;
-            if (work.State!="done" && peer?.StartDenied is {} denial)
-                blocker=$"{denial.Server}/work_start 权限检查被宿主拒绝，步骤 {denial.HostStep}。";
-            if (work.State!="done" && run.Activity?.AwaitingFinishPermission.Contains(task.Id)==true)
-                blocker="负责人报告 work_finish 权限被拒绝。";
-            if (work.State!="done" && peer?.State=="settings_blocked" && (peer.Pi is null || peer.Pi.RefusedTask==task.Id)) blocker=peer.Detail;
+            if (work.State!="done")
+            {
+                if (peer?.State=="settings_blocked" && (peer.Pi is null || peer.Pi.RefusedTask==task.Id)) blocker=peer.Detail;
+                else if (run.Activity?.AwaitingFinishPermission.Contains(task.Id)==true) blocker="负责人报告 work_finish 权限被拒绝。";
+                else if (peer?.StartDenied is {} denial) blocker=$"{denial.Server}/work_start 权限检查被宿主拒绝，步骤 {denial.HostStep}。";
+                else blocker=pi?.Issue??blocker;
+            }
             string state=work.State switch
             {
                 "done"=>"已交付",
                 _ when blocker is not null=>"阻塞",
                 "running"=>"已领取",
                 "blocked"=>"阻塞",
-                _ when tasks.Any(t=>task.DependsOn?.Contains(t.Task.Id)==true && t.State!="done")=>"等待依赖",
+                _ when pending.Length>0=>"等待依赖",
                 _ when work.Timing?.Claimed is not null=>"待原负责人续办",
                 _=>"待领取"
             };
-            string? result=work.Result;
-            if (result?.Length>400) result=result[..400]+"…";
-            rows.Add(new(task.Id,task.Assignee,peer?.Host??run.Activity?.Members.FirstOrDefault(m=>m.Name==task.Assignee)?.Host,
+            var live=new ChatWork(task.Id,task.Assignee,peer?.Host??run.Activity?.Members.FirstOrDefault(m=>m.Name==task.Assignee)?.Host,
                 state,peer?.Pi is null ? peer?.State : work.State switch
                 {
                     "done"=>"complete","running"=>"started","blocked"=>"blocked",
@@ -50,11 +54,12 @@ public sealed record ChatProgress(string State,string? DetailsPage,List<ChatWork
                     _ when work.Timing?.Ready is null=>"waiting_dependency",
                     _=>pi is null?"awaiting_join":"sent"
                 },peer?.ConversationId??peer?.GrokDesktop?.Chat??peer?.GrokStandbyChat??(task.Assignee==run.Coordinator?run.CoordinatorConversationId:null),
-                peer?.CodexChatUrl,peer?.Pi is null?peer?.SentAt:pi?.At,last,blocker,
-                work.State=="done"?work.Timing?.Completed?.Event:null,work.Evidence?.Files??[],result)
+                peer?.CodexChatUrl,peer?.Pi is null?peer?.SentAt:pi?.At,actions?.GetValueOrDefault(task.Id),blocker,
+                work.State=="done"?work.Timing?.Completed?.Event:null,work.Evidence?.Files??[],
+                work.Result is {Length:>400} result?result[..400]+"…":work.Result)
                 {PiWorkspace=pi?.ReportedWorkspace,PreviousBlocker=state=="待原负责人续办" && question?.AnswerEvent is not null
-                    ?question.Question.Question[..Math.Min(400,question.Question.Question.Length)]:null});
+                    ?question.Question.Question[..Math.Min(400,question.Question.Question.Length)]:null};
+            yield return (live,pending,pi);
         }
-        return new(run.State,run.Display?.Page,rows,run.Display?.AntigravityWorkspace,run.Display?.WorkspaceAccess);
     }
 }
