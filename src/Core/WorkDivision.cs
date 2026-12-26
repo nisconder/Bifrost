@@ -15,7 +15,8 @@ public static class WorkDivision
         collaboration??=single?"delegated":"joint";
         RejectInputIf(collaboration is not ("joint" or "delegated"), "collaboration 应为 joint（共同开发）或 delegated（委派）。");
 
-        var validated = ProjectStore.ValidateTasks(AsWorkItems(tasks));
+        var peerInputs=new HashSet<string>();
+        var validated=ProjectStore.ValidateTasks(AsWorkItems(tasks),peerInputs);
         var rows = new PlannedTask[validated.Length];
         for (int i = 0; i < validated.Length; i++)
         {
@@ -36,7 +37,7 @@ public static class WorkDivision
         if (collaboration == "joint")
         {
             var owners = rows.Where(t => t.Kind is "produce" or "integrate").Select(t => t.Assignee).ToHashSet();
-            if (!owners.Contains(coordinator) || !owners.Any(a => a != coordinator))
+            if (!owners.Contains(coordinator) || owners.Count<2)
                 throw new ArgumentException($"共同开发需要 {coordinator} 与至少一位远端成员各自负责具体的制作或集成交付。若用户明确要求单方执行、另一方仅验收，使用 delegated。");
         }
 
@@ -47,22 +48,8 @@ public static class WorkDivision
                         where prior.Assignee != next.Assignee
                         select new PlanHandoff(prior.Id, prior.Assignee, next.Id, next.Assignee, prior.Deliverable!)).ToArray();
         if (collaboration=="joint" && rows.Any(t=>t.Kind=="integrate"))
-        {
-            bool IncludesPeer(PlannedTask integration)
-            {
-                var pending=new Stack<string>(integration.DependsOn!);
-                var seen=new HashSet<string>();
-                while (pending.TryPop(out var id))
-                {
-                    if (!seen.Add(id)) continue;
-                    var input=byId[id];
-                    if (input.Assignee!=integration.Assignee) return true;
-                    foreach (var need in input.DependsOn!) pending.Push(need);
-                }
-                return false;
-            }
-            RejectInputIf(!rows.Where(t=>t.Kind=="integrate").Any(IncludesPeer), "共同开发的集成任务缺少其他负责人的上游交付，请明确交接依赖。");
-        }
+            RejectInputIf(!rows.Any(t=>t.Kind=="integrate" && peerInputs.Contains(t.Id)),
+                "共同开发的集成任务缺少其他负责人的上游交付，请明确交接依赖。");
         return new(collaboration, coordinator, rows, rows.Where(t => t.DependsOn!.Length == 0).Select(t => t.Id).ToArray(), handoffs);
     }
 

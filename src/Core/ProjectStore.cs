@@ -82,10 +82,10 @@ internal sealed partial class ProjectStore : SqliteStore
     internal bool HasMember(string agent,string host) => Read(tx =>
         HasRow(tx,"SELECT 1 FROM members WHERE name=$p0 AND host=$p1",agent,host));
     internal string? MemberHost(string name)=>Read(tx=>(string?)Scalar(tx,"SELECT host FROM members WHERE name=$p0",name));
-    private static void Contact(SqliteTransaction tx,string name)=>Execute(tx,"INSERT INTO worker_contact(name,seen) VALUES($p0,$p1) ON CONFLICT(name) DO UPDATE SET seen=excluded.seen",name,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    private static void Contact(SqliteTransaction tx,string name)=>Execute(tx,"INSERT INTO worker_contact(name,seen) VALUES($p0,$p1) ON CONFLICT(name) DO UPDATE SET seen=excluded.seen",name,Now);
     internal bool HasLiveReader(string name,long idleSince=0)=>Read(tx=>HasRow(tx,
         "SELECT 1 FROM worker_contact WHERE name=$p0 AND seen>=$p1 AND seen>$p2",name,
-        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-10_000,idleSince));
+        Now-10_000,idleSince));
 
     private static void Attach(SqliteTransaction tx, string name, ProjectRoute route) => Execute(tx,
         "UPDATE members SET port=$p1,instance=$p2,wake_token=$p3 WHERE name=$p0", name, route.Port, route.Instance, route.Token);
@@ -115,7 +115,7 @@ internal sealed partial class ProjectStore : SqliteStore
     private static WorkItem Normalize(WorkItem? item)
     {
         RejectInputIf(item is null, "任务不能为空。");
-        var deps = (item.DependsOn ?? []).Select(Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var deps = (item.DependsOn ?? []).Select(Name).Distinct().Order(StringComparer.Ordinal).ToArray();
         return new(Name(item.Id),Name(item.Assignee),Body(item.Instruction),Body(item.Acceptance),deps);
     }
 
@@ -130,21 +130,24 @@ internal sealed partial class ProjectStore : SqliteStore
         Event(tx,"assigned",creator,item.Assignee,item.Id,null,item.Instruction);
     }
 
-    internal static WorkItem[] ValidateTasks(WorkItem[] tasks)
+    internal static WorkItem[] ValidateTasks(WorkItem[] tasks,HashSet<string>? peerInputs=null)
     {
         RejectInputIf(tasks is null || tasks.Length == 0, "已定计划至少需要一项工作。");
         var normalized = tasks.Select(Normalize).ToArray();
-        var byId = normalized.ToDictionary(x => x.Id, StringComparer.Ordinal);
-        var remaining = byId.ToDictionary(p => p.Key, p => p.Value.DependsOn!.Length);
-        var followers = normalized.SelectMany(t => t.DependsOn!.Select(d => (Need:d, Child:t.Id))).ToLookup(p => p.Need);
-        var ready = new Queue<string>(remaining.Where(p => p.Value == 0).Select(p => p.Key));
-        int visited = 0;
-        while (ready.TryDequeue(out string? id))
+        var remaining=normalized.ToDictionary(t=>t.Id,t=>t.DependsOn!.Length);
+        var followers=normalized.SelectMany(t=>t.DependsOn!.Select(id=>(id,t))).ToLookup(edge=>edge.id,edge=>edge.t);
+        var ready=new Queue<WorkItem>(normalized.Where(t=>remaining[t.Id]==0));
+        while (ready.TryDequeue(out var input))
         {
-            visited++;
-            foreach (var (_, child) in followers[id]) if (--remaining[child] == 0) ready.Enqueue(child);
+            remaining.Remove(input.Id);
+            foreach (var next in followers[input.Id])
+            {
+                // A cross-owner handoff also reaches every downstream task, including indirect integrations.
+                if (peerInputs!=null && (input.Assignee!=next.Assignee || peerInputs.Contains(input.Id))) peerInputs.Add(next.Id);
+                if (--remaining[next.Id]==0) ready.Enqueue(next);
+            }
         }
-        RejectInputIf(visited != normalized.Length, "任务依赖不存在或形成了环。");
+        RejectInputIf(remaining.Count!=0, "任务依赖不存在或形成了环。");
         return normalized;
     }
 
@@ -181,12 +184,10 @@ internal sealed partial class ProjectStore : SqliteStore
         return Write(tx =>
         {
             RequirePlan(tx);
-            var previous = Status(tx,item.Id);
-            if (previous is not null)
+            if (Status(tx,item.Id) is {} previous)
             {
-                var existing = previous.Task;
-                RejectStateIf(previous.CreatedBy != actor || existing.Assignee != item.Assignee || existing.Instruction != item.Instruction ||
-                    existing.Acceptance != item.Acceptance || !Select(tx,"SELECT needs FROM deps WHERE task=$p0 AND initial=1 ORDER BY needs",
+                RejectStateIf(previous.CreatedBy!=actor || (previous.Task with { DependsOn=item.DependsOn })!=item ||
+                    !Select(tx,"SELECT needs FROM deps WHERE task=$p0 AND initial=1 ORDER BY needs",
                         r => r.GetString(0),item.Id).SequenceEqual(item.DependsOn!), "此任务标识已用于另一条派工。");
                 return item.Id;
             }
