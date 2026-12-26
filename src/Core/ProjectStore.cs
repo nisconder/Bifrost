@@ -154,12 +154,11 @@ internal sealed partial class ProjectStore : SqliteStore
         return normalized;
     }
 
-    internal string Publish(string actor, string plan, string context, WorkItem[] tasks,IReadOnlyDictionary<string,string>? hosts=null)
-    {
-        Body(plan); Body(context);
-        var normalized=ValidateTasks(tasks);
-        string original=JsonSerializer.Serialize(normalized);
-        return Write(tx =>
+    internal string Publish(string actor,string plan,string context,WorkItem[] tasks,IReadOnlyDictionary<string,string>? hosts=null) =>
+        PublishValidated(new(actor,Body(plan),Body(context)),ValidateTasks(tasks),hosts);
+
+    internal string PublishValidated(ProjectPlan plan,WorkItem[] tasks,IReadOnlyDictionary<string,string>? hosts=null) =>
+        WriteValidated(JsonSerializer.Serialize(tasks),(tx,original) =>
         {
             if (hosts is not null) Query(tx,"""
                 INSERT OR IGNORE INTO planned_hosts(name,host) VALUES($p0,$p1);
@@ -167,17 +166,15 @@ internal sealed partial class ProjectStore : SqliteStore
                 """,cmd=>cmd.ExecuteScalar() is null ? true : throw new InvalidOperationException("已登记成员的宿主与获批分工不一致。"),
                 hosts.Select(h=>new object[]{h.Key,h.Value}));
             if (Execute(tx,"INSERT INTO plan(id,owner,body,context,original_tasks) VALUES(1,$p0,$p1,$p2,$p3) ON CONFLICT(id) DO NOTHING",
-                actor,plan,context,original)==0)
+                plan.Owner,plan.Plan,plan.Context,original)==1)
             {
-                RejectStateIf(Plan(tx)!=new ProjectPlan(actor,plan,context) ||
-                    (string?)Scalar(tx,"SELECT original_tasks FROM plan WHERE id=1")!=original, "该项目已有已定计划。可发布补充任务或共享变更说明。");
-                return "published";
+                Event(tx,"plan",plan.Owner,null,null,null,plan.Plan);
+                InsertTasks(tx,plan.Owner,tasks);
             }
-            Event(tx,"plan",actor,null,null,null,plan);
-            InsertTasks(tx,actor,normalized);
+            else RejectStateIf(Plan(tx)!=plan || (string?)Scalar(tx,"SELECT original_tasks FROM plan WHERE id=1")!=original,
+                "该项目已有已定计划。可发布补充任务或共享变更说明。");
             return "published";
         });
-    }
 
     internal string Assign(string actor, WorkItem task) => WriteValidated(Normalize(task),(tx,item) =>
     {

@@ -120,19 +120,17 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     public async Task<ProjectChange> PublishAsync(string member,string plan,string context,WorkItem[] tasks,CancellationToken ct,string? workspace=null,string? reasoningEffort=null)
     {
         var p=await ResolveAsync(member,ct);
-        var remote=RemoteOwners(ProjectStore.ValidateTasks(tasks),p.Name);
+        var normalized=ProjectStore.ValidateTasks(tasks);
+        var remote=RemoteOwners(normalized,p.Name);
         bool dispatch=options.Side=="antigravity" && remote.Length==1 &&
             (workspace is not null || (remote[0]=="codex" && !p.Board.Store.HasMember("codex","codex")));
         RejectInputIf(reasoningEffort is not null && DispatchCatalog.NormalizeEffort(reasoningEffort) is not null && !dispatch,
             "向 Codex 工程聊天派工时可指定思考深度。");
-        string? project=null;
-        if (dispatch)
-        {
-            RejectInputIf(workspace is null || !Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace),
-                "Codex 尚未接单。请在本聊天用本工程的绝对目录 workspace 重试 project_plan，原确认即生效。");
-            project=p.Board.Store.BoardName();
-        }
-        var published=await ChangeAsync(member,(s,a)=>(s.Publish(a,plan,context,tasks),null),ct);
+        RejectInputIf(dispatch && (workspace is null || !Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace)),
+            "Codex 尚未接单。请在本聊天用本工程的绝对目录 workspace 重试 project_plan，原确认即生效。");
+        var project=dispatch?p.Board.Store.BoardName():null;
+        var published=await ChangeAsync(member,(s,a)=>
+            (s.PublishValidated(new(a,ProjectStore.Body(plan),ProjectStore.Body(context)),normalized),null),ct);
         if (project is null) return published;
         var queued=await new PlanDispatch(options,this).ConfirmPublishedAsync(project,workspace!,ct,reasoningEffort);
         return published with { Dispatch=queued.Progress };

@@ -53,11 +53,10 @@ internal sealed partial class ProjectStore
     }
 
     // Updates need ownership and state, not the instruction, evidence or event history.
-    private static (string Owner,string State,string? Result,string Dependencies) CurrentTask(SqliteTransaction tx,string task,string actor,bool review=false)
+    private static (string Owner,string State,string? Result) CurrentTask(SqliteTransaction tx,string task,string actor,bool review=false)
     {
-        var row=Select(tx,"""
-            SELECT assignee,state,result,(SELECT json_group_array(needs) FROM deps WHERE task=t.id) FROM tasks t WHERE id=$p0
-            """,r=>(Owner:r.GetString(0),r.GetString(1),Optional(r,2),r.GetString(3)),task).SingleOrDefault();
+        var row=Select(tx,"SELECT assignee,state,result FROM tasks WHERE id=$p0",
+            r=>(Owner:r.GetString(0),r.GetString(1),Optional(r,2)),task).SingleOrDefault();
         RejectInputIf(row.Owner is null, review ? "未找到原任务。" : "未找到任务。");
         RejectStateIf(!review && row.Owner!=actor, "只有这项任务的负责人能变更其状态。");
         return row;
@@ -103,16 +102,13 @@ internal sealed partial class ProjectStore
     private static List<ProjectEvent> Notes(SqliteTransaction tx) =>
         Select(tx,$"SELECT {EventFields},{EventEvidence} FROM events WHERE kind='note' ORDER BY seq",ReadEvent);
     private static long Revision(SqliteTransaction tx) => (long)Scalar(tx,"SELECT COALESCE(MAX(seq),0) FROM events")!;
-    internal bool RecordNativeAction(string actor,string lead,string action)=>Write(tx=>
-    {
-        var running=Select(tx,"SELECT id FROM tasks WHERE state='running' AND assignee=$p0 LIMIT 2",r=>r.GetString(0),actor);
-        if (running.Count!=1) return false;
-        string task=running[0];
-        if ((string?)Scalar(tx,"SELECT CASE WHEN kind='native_action' THEN body END FROM events WHERE task=$p0 ORDER BY seq DESC LIMIT 1",task)==action)
-            return false;
-        Event(tx,"native_action",actor,lead,task,null,action);
-        return true;
-    });
+    internal bool RecordNativeAction(string actor,string lead,string action)=>Write("""
+        INSERT INTO events(kind,actor,recipient,task,body)
+        SELECT 'native_action',$p0,$p1,id,$p2 FROM (SELECT MIN(id) AS id FROM tasks
+            WHERE state='running' AND assignee=$p0 HAVING COUNT(*)=1) t
+        WHERE (SELECT CASE WHEN kind='native_action' THEN body END FROM events WHERE task=t.id ORDER BY seq DESC LIMIT 1) IS NOT $p2
+        """,actor,lead,action)>0;
+
     private static bool Finished(SqliteTransaction tx) => HasRow(tx,
         "SELECT 1 FROM plan WHERE id=1 AND NOT EXISTS(SELECT 1 FROM tasks WHERE state!='done')");
     internal bool Finished() => Read(Finished);
@@ -197,10 +193,10 @@ internal sealed partial class ProjectStore
                 return old.Request;
             }
             var row=CurrentTask(tx,task,actor,review:true);
-            RejectStateIf(row.State!="done" || !HasRow(tx,"SELECT 1 FROM events WHERE seq=$p0 AND task=$p1 AND kind='completed' AND actor=$p2",
-                completionEvent,task,row.Owner), "请针对原负责人最近一次实际交付提交反馈。");
-            // Keep the original sequence, author, timestamp, text and evidence. Older readers expect one current completion.
-            Execute(tx,"UPDATE events SET kind='previous_delivery' WHERE seq=$p0",completionEvent);
+            // Archive the exact delivery under review, preserving its author, timestamp and evidence.
+            RejectStateIf(row.State!="done" || Execute(tx,"""
+                UPDATE events SET kind='previous_delivery' WHERE seq=$p0 AND task=$p1 AND kind='completed' AND actor=$p2
+                """,completionEvent,task,row.Owner)!=1, "请针对原负责人最近一次实际交付提交反馈。");
             Execute(tx,"UPDATE tasks SET state='queued',result=NULL WHERE id=$p0",task);
             long request=Event(tx,"message",actor,row.Owner,task,null,feedback);
             Execute(tx,"INSERT INTO task_reviews(completion,task,request) VALUES($p0,$p1,$p2)",completionEvent,task,request);
@@ -279,8 +275,9 @@ internal sealed partial class ProjectStore
         return Write(tx =>
         {
             var row = CurrentTask(tx,task,actor);
-            var additions=ids.Except(JsonSerializer.Deserialize<string[]>(row.Dependencies)!).ToArray();
-            if (additions.Length==0) return row.State;
+            var additions=Select(tx,"SELECT value FROM json_each($p1) WHERE value NOT IN (SELECT needs FROM deps WHERE task=$p0)",
+                r=>r.GetString(0),task,JsonSerializer.Serialize(ids));
+            if (additions.Count==0) return row.State;
             RejectStateIf(row.State != "running", "请在执行任务时登记新增依赖。");
             // Check the prefix before the first missing task, as in an ordered insert. Either failure rolls back the batch.
             var inserted=Select(tx,"""
@@ -291,7 +288,7 @@ internal sealed partial class ProjectStore
                 WITH RECURSIVE ancestors(id) AS (SELECT value FROM json_each($p1) UNION SELECT d.needs FROM deps d JOIN ancestors a ON d.task=a.id)
                 SELECT 1 FROM ancestors WHERE id=$p0
                 """,task,JsonSerializer.Serialize(additions.TakeWhile(inserted.Contains))), "新增依赖会形成环。");
-            RejectInputIf(inserted.Count!=additions.Length, "依赖任务不存在。");
+            RejectInputIf(inserted.Count!=additions.Count, "依赖任务不存在。");
             if (Execute(tx,$"UPDATE tasks AS t SET state='queued' WHERE id=$p0 AND EXISTS({UnfinishedParent})",task)==0)
                 return "running";
             Event(tx,"waiting",actor,actor,task,null,string.Join(", ",ids));
