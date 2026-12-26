@@ -6,20 +6,16 @@ public partial class PanelWindow
 {
     internal string? InitialSettingsHost { get; set; }
     private CodexModelChoice? stagedModel;
-    private void CancelModelRead()
-    {
-        modelRead?.Cancel();
-        modelRead=null;
-    }
+    private void CancelModelRead() => Interlocked.Exchange(ref modelRead,null)?.Cancel();
+
+    private static PanelRun? Editable(PanelRun? run,PlanProgress? state) =>
+        state?.State=="draft" && state.Proposal?.Targets.Any(t=>t.Host=="codex")==true ? run : null;
 
     private void BindSettings(string? workspace,PanelRun? run,PlanProgress? state)
     {
-        piSettings=false;
-        CancelModelRead();modelLoaded=false;settingsBound=true;settingsFolder=workspace;settingsRun=run?.Id;
-        editingDraft=state?.State=="draft" && state.Proposal?.Targets.Any(t=>t.Host=="codex")==true?run:null;
-        ApplyDraft.IsEnabled=editingDraft is not null;ApplyDraft.Visibility=Visible(editingDraft is not null);ApplyDraft.IsChecked=false;
-        saved=workspace is null?InferenceSettings.Inherit:panel.Settings(workspace);
-        choices=[];ShowModels(saved);
+        (settingsBound,settingsFolder,settingsRun)=(true,workspace,run?.Id);
+        editingDraft=Editable(run,state);
+        ApplyDraft.IsChecked=false;
         var targets=RunView.TargetHosts(state);
         HostPicker.ItemsSource=Hosts.Concat(targets.Where(id=>!Hosts.Any(h=>h.Id==id)).Select(id=>new HostOption(id,RunView.Host(id)))).ToList();
         var selectedHost=(WorkRows.SelectedItem as TaskLine)?.Host;
@@ -28,7 +24,7 @@ public partial class PanelWindow
         HostPicker.SelectedValue=openSettings?InitialSettingsHost:
             selectedHost is not null && targets.Contains(selectedHost)?selectedHost:targets.FirstOrDefault()??"codex";
         InitialSettingsHost=null;
-        SelectHost();
+        SelectHost(reset:true);
         if(openSettings)
         {
             SettingsTab.IsSelected=true;
@@ -67,7 +63,7 @@ public partial class PanelWindow
         SettingsMessage.Text="已选用本次设置。保存后对新计划生效。";
     }
 
-    private void SelectHost()
+    private void SelectHost(bool reset=false)
     {
         ModelMenu.IsOpen=false;
         string? host=HostPicker.SelectedValue as string;
@@ -77,11 +73,14 @@ public partial class PanelWindow
         GrokControls.Visibility=Visible(grok);
         ApplyDraft.IsEnabled=codex && editingDraft is not null;
         ApplyDraft.Visibility=Visible(ApplyDraft.IsEnabled);
-        if (!codex) { ApplyDraft.IsChecked=false; CancelModelRead(); }
-        if (piSettings!=piHost)
+        if (!codex) ApplyDraft.IsChecked=false;
+        if (!codex || reset) CancelModelRead();
+        bool switched=reset || piSettings!=piHost;
+        if (switched)
         {
-            CancelModelRead();modelLoaded=false;
-            piSettings=piHost;choices=[];
+            piSettings=piHost;
+            modelLoaded=false;
+            choices=[];
             saved=settingsFolder is null ? InferenceSettings.Inherit : piHost?panel.PiSettings(settingsFolder):panel.Settings(settingsFolder);
             ShowModels(saved);
         }
@@ -96,7 +95,7 @@ public partial class PanelWindow
         SaveButton.IsEnabled=codex && modelLoaded;
         GrokMessage.Text="";
         UpdateSettingsReceipt();
-        if(piHost)LoadPiModels();
+        if(piHost) _=RefreshChoices(readSaved:!switched);
         else if(codex && !modelLoaded)
         {
             SettingsMessage.Text=settingsFolder is null?"先选择工程。":"打开本页后读取 Codex 的可用模型和推理档位。";
@@ -104,32 +103,17 @@ public partial class PanelWindow
         }
     }
 
-    private void LoadPiModels()
-    {
-        modelLoaded=false;
-        SaveButton.IsEnabled=false;
-        if (settingsFolder is not {} folder) {SettingsMessage.Text="先选择工程。";return;}
-        try
-        {
-            saved=panel.PiSettings(folder);
-            choices=panel.PiModels(folder);
-            modelLoaded=choices.Count>0 || saved!=InferenceSettings.Inherit;
-            ShowModels(saved,requireChoice:saved==InferenceSettings.Inherit);
-            SettingsMessage.Text=choices.Count==0?"本工程还没有 Pi 模型清单。首次接单或在 Pi 中使用 /bifrost 后重新读取。":
-                $"本工程最近一次 Pi 连接提供了 {choices.Count} 个可用模型。派工前会再次核对。";
-        }
-        catch(Exception ex) { SettingsMessage.Text="未能读取 Pi 设置。"+ex.Message; }
-    }
     private void HostChanged(object sender,SelectionChangedEventArgs e)
     {if(!binding && IsLoaded)SelectHost();}
     private async void TabChanged(object sender,SelectionChangedEventArgs e)
     {
-        if (e.Source==Tabs && IsLoaded)
+        if (e.Source!=Tabs) return;
+        if (IsLoaded)
         {
             if(!SettingsTab.IsSelected)ModelMenu.IsOpen=false;
             LayoutBanner();
         }
-        if(e.Source==Tabs && SettingsTab.IsSelected && HostPicker.SelectedValue as string=="codex" && !modelLoaded && modelRead is null)
+        if(SettingsTab.IsSelected && !modelLoaded && modelRead is null)
             await LoadModelsAsync();
     }
     // Rebuild the list without treating programmatic selection changes as a user's choice.
@@ -185,8 +169,7 @@ public partial class PanelWindow
         else if(e.Key==Key.Enter && (ModelSearch.IsKeyboardFocusWithin || Models.IsKeyboardFocusWithin))
         {
             e.Handled=true;
-            if(Models.SelectedItem is CodexModelChoice chosen)ChooseModel(chosen);
-            else if(Models.Items.Count==1 && Models.Items[0] is CodexModelChoice sole)ChooseModel(sole);
+            if ((Models.SelectedItem ?? (Models.Items.Count==1?Models.Items[0]:null)) is CodexModelChoice chosen) ChooseModel(chosen);
         }
         else if(e.Key==Key.Down && ModelSearch.IsKeyboardFocusWithin && Models.Items.Count>0)
         {
@@ -260,7 +243,7 @@ public partial class PanelWindow
     private async Task LoadModelsAsync()
     {
         if (settingsFolder is not {} folder || closed || HostPicker.SelectedValue as string!="codex") return;
-        modelRead?.Cancel();
+        CancelModelRead();
         using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(18));
         modelRead=cancel;modelLoaded=false;
         ReadButton.IsEnabled=false;SaveButton.IsEnabled=false;SettingsMessage.Text="正在读取 Codex 模型和可用推理档位…";
@@ -275,14 +258,9 @@ public partial class PanelWindow
         {
             if (!closed && modelRead==cancel) SettingsMessage.Text="读取模型失败。可检查 Codex 是否已安装后重新读取。"+ex.Message;
         }
-        finally
-        {
-            if (modelRead==cancel)
-            {
-                modelRead=null;
-                if (!closed) { ReadButton.IsEnabled=true;SaveButton.IsEnabled=modelLoaded; }
-            }
-        }
+        if (modelRead!=cancel) return;
+        modelRead=null;
+        if (!closed) { ReadButton.IsEnabled=true;SaveButton.IsEnabled=modelLoaded; }
     }
 
     private async void SaveSettings(object sender,RoutedEventArgs e)
@@ -312,23 +290,34 @@ public partial class PanelWindow
         if (modelBinding || ModelMenu.IsOpen || Models.SelectedItem is not CodexModelChoice choice) return;
         ChooseModel(choice,close:false);
     }
-    private async void ReloadModels(object sender,RoutedEventArgs e)
+    private async void ReloadModels(object sender,RoutedEventArgs e) => await RefreshChoices();
+    private async Task RefreshChoices(bool readSaved=true)
     {
-        if (settingsFolder is not {} folder) return;
-        if (piSettings) { LoadPiModels(); return; }
+        if (settingsFolder is not {} folder) { SettingsMessage.Text="先选择工程。";return; }
         try
         {
+            if (piSettings)
+            {
+                SaveButton.IsEnabled=modelLoaded=false;
+                if (readSaved) saved=panel.PiSettings(folder);
+                choices=panel.PiModels(folder);
+                modelLoaded=choices.Count>0 || saved!=InferenceSettings.Inherit;
+                ShowModels(saved,requireChoice:saved==InferenceSettings.Inherit);
+                SettingsMessage.Text=choices.Count==0?"本工程还没有 Pi 模型清单。首次接单或在 Pi 中使用 /bifrost 后重新读取。":
+                    $"本工程最近一次 Pi 连接提供了 {choices.Count} 个可用模型。派工前会再次核对。";
+                return;
+            }
             saved=panel.Settings(folder);
             if (currentRun is {} run)
             {
                 var p=panel.Status(run);
-                editingDraft=p.State=="draft" && p.Proposal?.Targets.Any(t=>t.Host=="codex")==true ? run with {Revision=p.Revision} : null;
+                editingDraft=Editable(run with {Revision=p.Revision},p);
                 ApplyDraft.IsEnabled=editingDraft is not null;
-                ApplyDraft.Visibility=Visible(editingDraft is not null);
+                ApplyDraft.Visibility=Visible(ApplyDraft.IsEnabled);
             }
             await LoadModelsAsync();
         }
-        catch (Exception ex) {SettingsMessage.Text=ex.Message;}
+        catch (Exception ex) {SettingsMessage.Text=(piSettings?"未能读取 Pi 设置。":"")+ex.Message;}
     }
     private async void ConfigureGrok(object sender,RoutedEventArgs e)
     {

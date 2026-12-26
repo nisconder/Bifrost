@@ -76,7 +76,7 @@ public partial class PanelWindow : Window
             Interlocked.Exchange(ref changeQueued,0);
             await RefreshAsync();
         };
-        Closed+=(_,_)=>{closed=true;timer.Stop();changes.Stop();watch?.Dispose();searchDelay.Stop();modelRead?.Cancel();};
+        Closed+=(_,_)=>{closed=true;timer.Stop();changes.Stop();watch?.Dispose();searchDelay.Stop();CancelModelRead();};
     }
 
     // A file notification is only a prompt to re-read the board. The database remains the source
@@ -324,7 +324,7 @@ public partial class PanelWindow : Window
         QuestionsTab.Visibility=Visible(rows.Count>0);
         QuestionCount.Text="问答   "+rows.Count;
         SetItems(Conversations,rows);
-        ConversationPreview.DataContext=rows.FirstOrDefault();
+        if (rows.Count>0) ConversationPreview.DataContext=rows[0];
         ResizePreview();
     }
 
