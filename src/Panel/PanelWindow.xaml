@@ -17,7 +17,7 @@
                 <Border Background="#F4F6FC" Padding="11,8" Margin="0,6,0,0" CornerRadius="8">
                     <DockPanel>
                         <b:Symbol Kind="file" Width="19" Height="19" Foreground="{StaticResource Accent}" Margin="0,0,9,0"/>
-                        <Button DockPanel.Dock="Right" Click="LocateArtifact" Tag="{Binding Path}" ToolTip="在文件夹中定位" AutomationProperties.Name="定位到文件" Style="{StaticResource Plain}">
+                        <Button DockPanel.Dock="Right" Click="OpenResource" Tag="{Binding Path}" ToolTip="在文件夹中定位" AutomationProperties.Name="定位到文件" Style="{StaticResource Plain}">
                             <b:Symbol Kind="folder"/>
                         </Button>
                         <Button DockPanel.Dock="Right" Click="OpenResource" Tag="{Binding}" Content="打开" Margin="4,0,3,0" IsEnabled="{Binding CanOpen}"
@@ -45,7 +45,7 @@
                         <TextBlock Text="Bifrost" Margin="9,-2,0,0" Foreground="White" FontSize="25" FontWeight="Bold" FontFamily="{StaticResource DisplayFace}"/>
                     </StackPanel>
                     <ComboBox x:Name="WorkspacePicker" AutomationProperties.Name="选择工程" ToolTip="{Binding SelectedItem.Path, RelativeSource={RelativeSource Self}}"
-                              SelectionChanged="WorkspaceChanged" DropDownOpened="WorkspaceOpened" TextSearch.TextPath="Name">
+                              SelectionChanged="FilterRuns" DropDownOpened="WorkspaceOpened" TextSearch.TextPath="Name">
                         <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}" Style="{StaticResource Single}" ToolTip="{Binding Path}"/></DataTemplate></ComboBox.ItemTemplate>
                     </ComboBox>
                     <Border Style="{StaticResource Search}" Margin="0,10,0,22" Background="#141D36" BorderBrush="#35405D">
@@ -55,7 +55,7 @@
                                       DockPanel.Dock="Right" Style="{StaticResource Ghost}" ToolTip="清除搜索" AutomationProperties.Name="清除搜索"
                                     Click="ClearField" Visibility="Collapsed"><b:Symbol Kind="close"/></Button>
                             <TextBlock x:Name="KeyHint" DockPanel.Dock="Right" Text="Ctrl K" FontSize="11" Foreground="#9EACCA" Margin="4,0"/>
-                            <TextBox x:Name="RunSearch" Tag="搜工程、任务号" ToolTip="工程、宿主、任务号或聊天编号   Ctrl+K" Foreground="#E6EBFA" CaretBrush="White" AutomationProperties.Name="搜索工程或任务号" TextChanged="SearchChanged"/>
+                            <TextBox x:Name="RunSearch" Tag="搜工程、任务号" ToolTip="工程、宿主、任务号或聊天编号   Ctrl+K" Foreground="#E6EBFA" CaretBrush="White" AutomationProperties.Name="搜索工程或任务号" TextChanged="FilterRuns"/>
                         </DockPanel>
                     </Border>
                     <DockPanel Margin="5,0,4,10">
@@ -188,7 +188,7 @@
             <Border x:Name="Alert" Grid.Row="2" CornerRadius="9" Padding="12,9" Background="#FFF0EB" Margin="0,3,0,6" Visibility="Collapsed">
                 <DockPanel>
                     <b:Symbol Kind="alert" Width="18" Height="18" Foreground="#B8423D" Margin="0,0,9,0"/>
-                    <Button x:Name="AlertAction" Style="{StaticResource Plain}" DockPanel.Dock="Right" Margin="10,0,0,0" Foreground="#963D3A" Click="FocusIssue">
+                    <Button x:Name="AlertAction" Style="{StaticResource Plain}" DockPanel.Dock="Right" Margin="10,0,0,0" Foreground="#963D3A" Click="ActionClicked">
                         <StackPanel Orientation="Horizontal"><TextBlock Text="查看详情"/><b:Symbol Kind="right" Margin="3,0,0,0" Width="13" Height="13"/></StackPanel>
                     </Button>
                     <TextBlock x:Name="ProblemText" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" Foreground="#903D39" Style="{StaticResource Single}"/>

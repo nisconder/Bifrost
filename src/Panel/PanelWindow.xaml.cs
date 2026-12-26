@@ -544,14 +544,6 @@ public partial class PanelWindow : Window
         field.Focus();
         field.SelectAll();
     }
-    private void SearchChanged(object sender,TextChangedEventArgs e)
-    {
-        if(!IsLoaded)return;
-        selectionVersion++;actionNotice=null;
-        KeyHint.Visibility=Visible(RunSearch.Text.Length==0 && NavWidth.Width.Value>=225);
-        ClearSearch.Visibility=Visible(RunSearch.Text.Length>0);
-        searchDelay.Stop();searchDelay.Start();
-    }
     private void ClearField(object sender,RoutedEventArgs e)
     {
         if (sender is not Button { CommandTarget:TextBox field }) return;
@@ -560,8 +552,18 @@ public partial class PanelWindow : Window
     }
     private async void FilterRuns(object sender,RoutedEventArgs e)
     {
-        if(!IsLoaded || (sender==RunList && binding))return;
-        selectionVersion++;actionNotice=null;await RefreshAsync();
+        if (!IsLoaded || binding && (sender==RunList || sender==WorkspacePicker)) return;
+        if (sender==WorkspacePicker)
+        {
+            if (WorkspacePicker.SelectedItem is not FolderOption item || string.Equals(item.Path,scope,StringComparison.OrdinalIgnoreCase)) return;
+            scope=item.Path;
+        }
+        else actionNotice=null;
+        selectionVersion++;
+        if (sender!=RunSearch) { await RefreshAsync(); return; }
+        KeyHint.Visibility=Visible(RunSearch.Text.Length==0 && NavWidth.Width.Value>=225);
+        ClearSearch.Visibility=Visible(RunSearch.Text.Length>0);
+        searchDelay.Stop();searchDelay.Start();
     }
     private void ResetFilter(object sender,RoutedEventArgs e){RunSearch.Clear();AllRuns.IsChecked=true;}
     private void FilterItems(object sender,RoutedEventArgs e)
@@ -572,16 +574,16 @@ public partial class PanelWindow : Window
         else ApplyOutputs();
     }
     private void PeerSelected(object sender,RoutedEventArgs e)=>SelectTask(RunView.Focus(tasks.Where(t=>t.Host==peerHost))?.Id);
-    private void FocusIssue(object sender,RoutedEventArgs e)
-    {
-        SelectTask(issueTask);
-        if(BlockerCard.IsVisible)BlockerCard.BringIntoView();
-    }
     private void ActionClicked(object sender,RoutedEventArgs e)
     {
-        if (quickFile is not null){OpenResource(quickFile,e);return;}
-        if (currentRun?.Stage=="complete"){ShowOutputs();return;}
-        FocusIssue(sender,e);
+        if (sender==PrimaryAction && currentRun?.Stage=="complete")
+        {
+            if (quickFile is not null) OpenResource(quickFile,e);
+            else ShowOutputs();
+            return;
+        }
+        SelectTask(issueTask);
+        if (BlockerCard.IsVisible) BlockerCard.BringIntoView();
     }
     private void CopyText(object sender,RoutedEventArgs e)
     {
@@ -612,11 +614,6 @@ public partial class PanelWindow : Window
         })));
     }
     private async void WorkspaceOpened(object sender,EventArgs e){scopeOptionsDirty=true;await RefreshAsync();}
-    private async void WorkspaceChanged(object sender,SelectionChangedEventArgs e)
-    {
-        if(binding || !IsLoaded || WorkspacePicker.SelectedItem is not FolderOption item || string.Equals(item.Path,scope,StringComparison.OrdinalIgnoreCase))return;
-        scope=item.Path;selectionVersion++;await RefreshAsync();
-    }
     private async void ManualRefresh(object sender,RoutedEventArgs e){actionNotice=null;scopeOptionsDirty=true;await RefreshAsync();}
     private void ChooseFolder(object sender,RoutedEventArgs e)
     {
@@ -631,41 +628,34 @@ public partial class PanelWindow : Window
     {
         try
         {
-            string path;
-            if (sender==FolderButton)
+            var start=new ProcessStartInfo {UseShellExecute=true};
+            if (sender is Button {Tag:string selected})
+            {
+                if (!Path.IsPathFullyQualified(selected) || !File.Exists(selected)) {ShowNotice("文件已移动或当前无法访问。"+selected);return;}
+                start=new ProcessStartInfo("explorer.exe") {UseShellExecute=false,Arguments=$"/select,\"{Path.GetFullPath(selected)}\""};
+            }
+            else if (sender==FolderButton)
             {
                 if (workspacePath is not {} folder || !Path.IsPathFullyQualified(folder) || new Uri(folder).IsUnc || !Directory.Exists(folder))
                 {ShowNotice("本地工程目录已移动或无法访问。");return;}
-                path=folder;
+                start.FileName=folder;
             }
             else if (sender==DetailsButton && currentRun is {} run)
             {
                 var source=panel;
-                path=await Task.Run(()=>source.Details(run));
+                start.FileName=await Task.Run(()=>source.Details(run));
             }
             else if (sender==ChatButton && Uri.TryCreate(chatUrl,UriKind.Absolute,out var uri) && uri.Scheme=="codex")
-                path=uri.AbsoluteUri;
+                start.FileName=uri.AbsoluteUri;
             else if ((sender as OutputFile ?? (sender as Button)?.Tag as OutputFile) is { CanOpen:true } file)
             {
-                path=file.Path;
-                if(!File.Exists(path)){ShowNotice("此交付文件已移动。"+path);return;}
+                start.FileName=file.Path;
+                if(!File.Exists(file.Path)){ShowNotice("此交付文件已移动。"+file.Path);return;}
                 if(!await file.MatchesReceiptAsync()){ShowNotice("当前磁盘文件与这次回执的 SHA-256 不一致。可用“定位文件”核对版本。");return;}
             }
             else return;
-            Process.Start(new ProcessStartInfo(path){UseShellExecute=true})?.Dispose();
-        }
-        catch (Exception ex) {ShowNotice((sender==DetailsButton?"打开进度页失败。":"")+ex.Message);}
-    }
-
-    private void LocateArtifact(object sender,RoutedEventArgs e)
-    {
-        if (sender is not Button{Tag:string path}) return;
-        try
-        {
-            if (!Path.IsPathFullyQualified(path) || !File.Exists(path)) {ShowNotice("文件已移动或当前无法访问。"+path);return;}
-            var start=new ProcessStartInfo("explorer.exe") {UseShellExecute=false,Arguments="/select,\""+Path.GetFullPath(path)+"\""};
             Process.Start(start)?.Dispose();
         }
-        catch (Exception ex) {ShowNotice(ex.Message);}
+        catch (Exception ex) {ShowNotice((sender==DetailsButton?"打开进度页失败。":"")+ex.Message);}
     }
 }
