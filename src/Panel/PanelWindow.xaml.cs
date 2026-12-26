@@ -476,18 +476,6 @@ public partial class PanelWindow : Window
             (OutputList.ItemContainerGenerator.ContainerFromItem(deliverable) as FrameworkElement)?.BringIntoView();
         }
     }
-    private void VisitChat(object sender,RoutedEventArgs e)
-    {
-        if(chatUrl is null || !Uri.TryCreate(chatUrl,UriKind.Absolute,out var uri) || uri.Scheme!="codex")return;
-        try{Process.Start(new ProcessStartInfo(uri.AbsoluteUri){UseShellExecute=true})?.Dispose();}
-        catch(Exception ex){ShowNotice(ex.Message);}
-    }
-    private void CopyChat(object sender,RoutedEventArgs e)
-    {
-        if(chatId is null)return;
-        try{Clipboard.SetText(chatId);ShowNotice("已复制目标聊天编号。");}
-        catch(Exception ex){ShowNotice(ex.Message);}
-    }
     private void ShowNotice(string message){actionNotice=message;noticeExpires=Environment.TickCount64+7500;Notice.Text=message;Notice.ToolTip=message;}
     private void InspectSettings(object sender,RoutedEventArgs e)
     {
@@ -607,40 +595,37 @@ public partial class PanelWindow : Window
     }
     private void ActionClicked(object sender,RoutedEventArgs e)
     {
-        if (quickFile is not null){OpenChecked(quickFile);return;}
+        if (quickFile is not null){OpenResource(quickFile,e);return;}
         if (currentRun?.Stage=="complete"){ShowOutputs();return;}
         FocusIssue(sender,e);
     }
-    private void OpenFolder(object sender,RoutedEventArgs e)
+    private void CopyText(object sender,RoutedEventArgs e)
     {
         try
         {
-            if(workspacePath is not {} path || !Path.IsPathFullyQualified(path) || new Uri(path).IsUnc || !Directory.Exists(path))
-            {ShowNotice("本地工程目录已移动或无法访问。");return;}
-            Process.Start(new ProcessStartInfo(path){UseShellExecute=true})?.Dispose();
-        }
-        catch(Exception ex){ShowNotice(ex.Message);}
-    }
-    private void CopyResult(object sender,RoutedEventArgs e)
-    {
-        if (sender is not Button{Tag:string text})return;
-        try{Clipboard.SetText(text);ShowNotice("已复制交付内容。");}catch(Exception ex){ShowNotice(ex.Message);}
-    }
-    private void CopyStatus(object sender,RoutedEventArgs e)
-    {
-        if (currentRun is not {} run || snapshot is null)return;
-        try
-        {
-            var lines=new List<string>{run.Project+"   ·   "+Headline.Text,"Bifrost "+run.Id,run.Route};
-            foreach(var row in tasks)
+            var (text,notice)=sender switch
             {
-                var receipt=timelines[row.Id].FirstOrDefault();
-                lines.Add(row.Id+"  "+row.Owner+"  "+row.Label+"   "+Clock(receipt?.Time)+"  "+receipt?.Text);
-            }
-            Clipboard.SetText(string.Join(Environment.NewLine,lines));
-            ShowNotice("已复制运行编号、负责人和最近动作。");
+                Button { Tag:string result } => (result,"已复制交付内容。"),
+                _ when sender==CopyChatButton => (chatId,"已复制目标聊天编号。"),
+                _ when sender==CopyRun && currentRun is {} run && snapshot is not null =>
+                    (StatusSummary(run),"已复制运行编号、负责人和最近动作。"),
+                _ => (null,null)
+            };
+            if (text is null) return;
+            Clipboard.SetText(text);
+            ShowNotice(notice!);
         }
         catch(Exception ex){ShowNotice(ex.Message);}
+    }
+
+    private string StatusSummary(PanelRun run)
+    {
+        var header=new[]{run.Project+"   ·   "+Headline.Text,"Bifrost "+run.Id,run.Route};
+        return string.Join(Environment.NewLine,header.Concat(tasks.Select(row=>
+        {
+            var last=timelines[row.Id].FirstOrDefault();
+            return $"{row.Id}  {row.Owner}  {row.Label}   {Clock(last?.Time)}  {last?.Text}";
+        })));
     }
     private async void WorkspaceOpened(object sender,EventArgs e){scopeOptionsDirty=true;await RefreshAsync();}
     private async void WorkspaceChanged(object sender,SelectionChangedEventArgs e)
@@ -658,33 +643,36 @@ public partial class PanelWindow : Window
     }
     private async void ChangeScope(ProjectPanel next,string? folder)
     {panel=next;scope=folder;scopeOptionsDirty=true;settingsBound=false;actionNotice=null;selectionVersion++;await RefreshAsync();}
-    private void OpenArtifact(object sender,RoutedEventArgs e)
+    private async void OpenResource(object sender,RoutedEventArgs e)
     {
-        if(sender is Button{Tag:OutputFile file})OpenChecked(file);
-    }
-    private async void OpenChecked(OutputFile file)
-    {
-        if(!file.CanOpen)return;
         try
         {
-            if(!File.Exists(file.Path)){ShowNotice("此交付文件已移动。"+file.Path);return;}
-            if(!await file.MatchesReceiptAsync()){ShowNotice("当前磁盘文件与这次回执的 SHA-256 不一致。可用“定位文件”核对版本。");return;}
-            Process.Start(new ProcessStartInfo(file.Path){UseShellExecute=true})?.Dispose();
-        }
-        catch(Exception ex){ShowNotice(ex.Message);}
-    }
-
-    private async void OpenDetails(object sender,RoutedEventArgs e)
-    {
-        if (currentRun is not {} run) return;
-        try
-        {
-            var source=panel;
-            string path=await Task.Run(()=>source.Details(run));
+            string path;
+            if (sender==FolderButton)
+            {
+                if (workspacePath is not {} folder || !Path.IsPathFullyQualified(folder) || new Uri(folder).IsUnc || !Directory.Exists(folder))
+                {ShowNotice("本地工程目录已移动或无法访问。");return;}
+                path=folder;
+            }
+            else if (sender==DetailsButton && currentRun is {} run)
+            {
+                var source=panel;
+                path=await Task.Run(()=>source.Details(run));
+            }
+            else if (sender==ChatButton && Uri.TryCreate(chatUrl,UriKind.Absolute,out var uri) && uri.Scheme=="codex")
+                path=uri.AbsoluteUri;
+            else if ((sender as OutputFile ?? (sender as Button)?.Tag as OutputFile) is { CanOpen:true } file)
+            {
+                path=file.Path;
+                if(!File.Exists(path)){ShowNotice("此交付文件已移动。"+path);return;}
+                if(!await file.MatchesReceiptAsync()){ShowNotice("当前磁盘文件与这次回执的 SHA-256 不一致。可用“定位文件”核对版本。");return;}
+            }
+            else return;
             Process.Start(new ProcessStartInfo(path){UseShellExecute=true})?.Dispose();
         }
-        catch (Exception ex) {ShowNotice("打开进度页失败。"+ex.Message);}
+        catch (Exception ex) {ShowNotice((sender==DetailsButton?"打开进度页失败。":"")+ex.Message);}
     }
+
     private void LocateArtifact(object sender,RoutedEventArgs e)
     {
         if (sender is not Button{Tag:string path}) return;

@@ -13,7 +13,7 @@
                         <Button DockPanel.Dock="Right" Click="LocateArtifact" Tag="{Binding Path}" ToolTip="在文件夹中定位" AutomationProperties.Name="定位到文件" Style="{StaticResource Plain}">
                             <b:Symbol Kind="folder"/>
                         </Button>
-                        <Button DockPanel.Dock="Right" Click="OpenArtifact" Tag="{Binding}" Content="打开" Margin="4,0,3,0" IsEnabled="{Binding CanOpen}"
+                        <Button DockPanel.Dock="Right" Click="OpenResource" Tag="{Binding}" Content="打开" Margin="4,0,3,0" IsEnabled="{Binding CanOpen}"
                             ToolTip="核对当前文件的 SHA-256 后打开" Style="{StaticResource LightAction}"/>
                         <StackPanel ToolTip="{Binding Location}">
                             <TextBlock Text="{Binding Name}" Style="{StaticResource Single}" FontWeight="SemiBold"/>
@@ -119,10 +119,10 @@
                 </DockPanel>
                 <DockPanel Grid.Row="1" Margin="0,5,0,0">
                     <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Margin="10,0,0,0">
-                        <Button x:Name="FolderButton" Click="OpenFolder" ToolTip="打开工程目录" AutomationProperties.Name="打开工程目录" Margin="0,0,8,0">
+                        <Button x:Name="FolderButton" Click="OpenResource" ToolTip="打开工程目录" AutomationProperties.Name="打开工程目录" Margin="0,0,8,0">
                             <StackPanel Orientation="Horizontal"><b:Symbol Kind="folder"/><TextBlock x:Name="FolderActionLabel" Text="工程目录" Margin="7,0,0,0"/></StackPanel>
                         </Button>
-                        <Button x:Name="DetailsButton" Click="OpenDetails" ToolTip="在浏览器打开完整进度与日志" AutomationProperties.Name="详细进度页">
+                        <Button x:Name="DetailsButton" Click="OpenResource" ToolTip="在浏览器打开完整进度与日志" AutomationProperties.Name="详细进度页">
                             <StackPanel Orientation="Horizontal"><TextBlock Text="详细进度" Margin="0,0,7,0"/><b:Symbol Kind="external" Width="14" Height="14"/></StackPanel>
                         </Button>
                     </StackPanel>
@@ -297,10 +297,10 @@
                                             <TextBlock x:Name="InspectOwner" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" Style="{StaticResource Caption}" Foreground="#405071"/>
                                         </DockPanel>
                                         <DockPanel Margin="0,5,0,0" x:Name="ChatRow">
-                                            <Button x:Name="ChatButton" DockPanel.Dock="Right" Style="{StaticResource LightAction}" Click="VisitChat" Margin="4,0,0,0">
+                                            <Button x:Name="ChatButton" DockPanel.Dock="Right" Style="{StaticResource LightAction}" Click="OpenResource" Margin="4,0,0,0">
                                                 <StackPanel Orientation="Horizontal"><TextBlock Text="原聊天"/><b:Symbol Kind="external" Width="13" Height="13" Margin="4,0,0,0"/></StackPanel>
                                             </Button>
-                                            <Button x:Name="CopyChatButton" DockPanel.Dock="Right" Style="{StaticResource Plain}" Click="CopyChat" ToolTip="复制完整会话编号"
+                                            <Button x:Name="CopyChatButton" DockPanel.Dock="Right" Style="{StaticResource Plain}" Click="CopyText" ToolTip="复制完整会话编号"
                                                     AutomationProperties.Name="复制会话编号" Margin="3,0,0,0"><b:Symbol Kind="copy" Height="15" Width="15"/></Button>
                                             <b:Symbol Kind="chat" Width="15" Height="15" Foreground="#7584A1" Margin="2,0,9,0"/>
                                             <TextBlock x:Name="TargetText" Style="{StaticResource Caption}"/>
@@ -399,7 +399,7 @@
                                                 <StackPanel>
                                                     <DockPanel>
                                                         <b:AgentMark Host="{Binding Host}" Width="27" Height="27" Margin="0,0,10,0"/>
-                                                        <Button Style="{StaticResource Plain}" DockPanel.Dock="Right" Tag="{Binding Result}" Click="CopyResult" ToolTip="复制交付内容" AutomationProperties.Name="复制交付内容">
+                                                        <Button Style="{StaticResource Plain}" DockPanel.Dock="Right" Tag="{Binding Result}" Click="CopyText" ToolTip="复制交付内容" AutomationProperties.Name="复制交付内容">
                                                             <b:Symbol Kind="copy" Width="15" Height="15"/>
                                                         </Button>
                                                         <TextBlock DockPanel.Dock="Right" Text="{Binding Reference}" Style="{StaticResource MonoText}" Margin="8,0,5,0"/>
@@ -582,7 +582,7 @@
                 </TabItem>
             </TabControl>
             <DockPanel Grid.Row="4" Margin="0,7,0,0">
-                <Button x:Name="CopyRun" DockPanel.Dock="Right" Style="{StaticResource Plain}" Click="CopyStatus" ToolTip="复制运行编号、任务状态和最近回执">
+                <Button x:Name="CopyRun" DockPanel.Dock="Right" Style="{StaticResource Plain}" Click="CopyText" ToolTip="复制运行编号、任务状态和最近回执">
                     <StackPanel Orientation="Horizontal"><b:Symbol Kind="copy" Width="14" Height="14"/><TextBlock Text="复制进度" Margin="5,0,0,0"/></StackPanel>
                 </Button>
                 <TextBlock x:Name="Notice" Style="{StaticResource Caption}" Margin="0,0,9,0" FontSize="11.5"/>
