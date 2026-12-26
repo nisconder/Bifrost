@@ -12,16 +12,13 @@ public partial class PanelWindow : Window
     private FileSystemWatcher? watch;
     private int changeQueued;
     private static readonly CodexModelChoice Inherit=new("","","沿用原聊天",[],false);
-    private sealed record Depth(string? Value,string Name);
-    private sealed record HostOption(string Id,string Name);
-    private sealed record FolderOption(string? Path,string Name);
-    private sealed record Dependency(string Id,string Caption);
+    private sealed record Choice(string? Value,string Name);
     private sealed record Exchange(string Task,string Asker,string Asked,string Question,string Answerer,
         string Answered,string Answer,string Status,string Tone)
     {
         public string Caption=>Task+"   ·   "+Asked;
     }
-    private static readonly HostOption[] Hosts=RunView.Hosts.Select(h=>new HostOption(h.Key,h.Value.Name)).ToArray();
+    private static readonly Choice[] Hosts=RunView.Hosts.Select(h=>new Choice(h.Key,h.Value.Name)).ToArray();
     private readonly Dictionary<(string,string),string> inspected=[];
     private ProjectPanel panel;
     private RunView? view;
@@ -32,7 +29,9 @@ public partial class PanelWindow : Window
     private List<TaskLine> tasks=[];
     private List<DeliveredWork> outputs=[];
     private List<ObservedWork> history=[];
-    private Dictionary<string,List<TaskReceipt>> timelines=[];
+    private ILookup<string,ObservedWork>? actions;
+    private IOrderedEnumerable<TaskReceipt> Timeline(TaskLine row)=>view!.Receipts(row,
+        (actions??=history.Concat(snapshot?.Activity?.LastActions??[]).ToLookup(h=>h.TaskId))[row.Id]);
     private PanelRun? currentRun;
     private string? workspacePath,peerHost,issueTask;
     private string? displayedRun,appliedSearch;
@@ -185,20 +184,19 @@ public partial class PanelWindow : Window
     private void ShowFolders(List<string> folders)
     {
         if(scope is not null && !folders.Contains(scope,StringComparer.OrdinalIgnoreCase))folders.Add(scope);
-        var options=new List<FolderOption>{new(null,"全部工程")};
+        var options=new List<Choice>{new(null,"全部工程")};
         foreach(var group in folders.GroupBy(f=>Path.GetFileName(Path.TrimEndingDirectorySeparator(f)),StringComparer.OrdinalIgnoreCase).OrderBy(g=>g.Key))
             foreach(var path in group)
                 options.Add(new(path,group.Key.Length==0?path:group.Count()==1?group.Key:group.Key+" · "+Directory.GetParent(path)?.Name));
         SetItems(WorkspacePicker,options);
-        WorkspacePicker.SelectedItem=options.First(o=>string.Equals(o.Path,scope,StringComparison.OrdinalIgnoreCase));
+        WorkspacePicker.SelectedItem=options.First(o=>string.Equals(o.Value,scope,StringComparison.OrdinalIgnoreCase));
     }
 
     private void Render(PanelRun? run,string? folder)
     {
         var p=snapshot;
         tasks=view?.Tasks(run!.Origin)??[];
-        var actions=history.Concat(p?.Activity?.LastActions??[]).ToLookup(h=>h.TaskId);
-        timelines=view is null?[]:tasks.ToDictionary(t=>t.Id,t=>view.Receipts(t,actions[t.Id]));
+        actions=null;
         var key=panel.DataRoot+"/"+run?.Origin+"/"+run?.Id;
         if(displayedRun!=key)
         {
@@ -249,7 +247,7 @@ public partial class PanelWindow : Window
         var target=tasks.FirstOrDefault(t=>t.Label=="署名待核对")??RunView.Focus(tasks);
         var peers=RunView.TargetHosts(p);
         peerHost=target is not null && peers.Contains(target.Host)?target.Host:peers.FirstOrDefault()??"";
-        var peer=p.Deliveries.FirstOrDefault(d=>d.Host==peerHost);
+        var peer=p.Deliveries.Find(d=>d.Host==peerHost);
         var route=view!.Route(peerHost,tasks);
         OriginIcon.Host=run.CoordinatorHost;OriginName.Text=RunView.Host(run.CoordinatorHost);
         PeerIcon.Host=peerHost;PeerName.Text=peerHost.Length==0?"待分工":RunView.Host(peerHost);
@@ -278,9 +276,9 @@ public partial class PanelWindow : Window
             "ready" when target is {State:"待原负责人续办"}=>target.Id+" 等待 "+target.Owner+" 续办",
             _=>p.Display?.Headline??"计划待确认"
         };
-        var activeFiles=outputs.Where(o=>o.IsCurrent).SelectMany(o=>o.Files).Distinct().ToArray();
-        quickFile=complete && activeFiles is [{CanOpen:true} single]?single:null;
-        var latest=timelines.Select(item=>(Task:item.Key,Receipt:item.Value.FirstOrDefault()))
+        var activeFiles=complete?outputs.Where(o=>o.IsCurrent).SelectMany(o=>o.Files).Distinct().ToArray():[];
+        quickFile=activeFiles is [{CanOpen:true} single]?single:null;
+        var latest=complete || run.Stage=="draft" ? default : tasks.Select(t=>(Task:t.Id,Receipt:Timeline(t).FirstOrDefault()))
             .OrderByDescending(item=>item.Receipt?.Time).ThenByDescending(item=>item.Receipt?.Event).FirstOrDefault();
         var recent=latest.Receipt?.Time is {} last?
             last.ToLocalTime().ToString(last.LocalDateTime.Date==DateTime.Today?"HH:mm:ss":"MM-dd HH:mm")+"   "+latest.Task+" · "+latest.Receipt.Text:
@@ -395,7 +393,7 @@ public partial class PanelWindow : Window
         var upstream=(task?.DependsOn??[]).Select(id=>
         {
             var dep=tasks.FirstOrDefault(t=>t.Id==id);
-            return new Dependency(id,dep is null?id:id+" · "+dep.Owner+" · "+dep.State+" ›");
+            return new Choice(id,dep is null?id:id+" · "+dep.Owner+" · "+dep.State+" ›");
         }).ToList();
         SetItems(DependencyLinks,upstream);
         bool needsHelp=run.Attention && issueTask==row.Id;
@@ -407,7 +405,7 @@ public partial class PanelWindow : Window
         Resolution.Text=row.Label=="署名待核对"?"请在详细进度中核对任务号、原负责人和提交人。":
             problem is not null?p.Display?.Next:feedback is not null?"由原负责人在当前任务上修订。":"已经答复，等待原负责人续办。";
         BriefText.Text=planned?.Instruction??task?.Instruction;AcceptanceText.Text=task?.Acceptance;
-        var receipts=timelines[row.Id];
+        var receipts=Timeline(row).ToList();
         SetItems(ReceiptList,receipts);
         LastSeen.Text=Clock(receipts.FirstOrDefault()?.Time);
         NoReceipts.Visibility=Visible(receipts.Count==0);
@@ -555,8 +553,8 @@ public partial class PanelWindow : Window
         if (!IsLoaded || binding && (sender==RunList || sender==WorkspacePicker)) return;
         if (sender==WorkspacePicker)
         {
-            if (WorkspacePicker.SelectedItem is not FolderOption item || string.Equals(item.Path,scope,StringComparison.OrdinalIgnoreCase)) return;
-            scope=item.Path;
+            if (WorkspacePicker.SelectedItem is not Choice item || string.Equals(item.Value,scope,StringComparison.OrdinalIgnoreCase)) return;
+            scope=item.Value;
         }
         else actionNotice=null;
         selectionVersion++;
@@ -609,7 +607,7 @@ public partial class PanelWindow : Window
         var header=new[]{run.Project+"   ·   "+Headline.Text,"Bifrost "+run.Id,run.Route};
         return string.Join(Environment.NewLine,header.Concat(tasks.Select(row=>
         {
-            var last=timelines[row.Id].FirstOrDefault();
+            var last=Timeline(row).FirstOrDefault();
             return $"{row.Id}  {row.Owner}  {row.Label}   {Clock(last?.Time)}  {last?.Text}";
         })));
     }

@@ -44,9 +44,9 @@
                         <b:BridgeMark Width="38" Height="38"/>
                         <TextBlock Text="Bifrost" Margin="9,-2,0,0" Foreground="White" FontSize="25" FontWeight="Bold" FontFamily="{StaticResource DisplayFace}"/>
                     </StackPanel>
-                    <ComboBox x:Name="WorkspacePicker" AutomationProperties.Name="选择工程" ToolTip="{Binding SelectedItem.Path, RelativeSource={RelativeSource Self}}"
+                    <ComboBox x:Name="WorkspacePicker" AutomationProperties.Name="选择工程" ToolTip="{Binding SelectedItem.Value, RelativeSource={RelativeSource Self}}"
                               SelectionChanged="FilterRuns" DropDownOpened="WorkspaceOpened" TextSearch.TextPath="Name">
-                        <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}" Style="{StaticResource Single}" ToolTip="{Binding Path}"/></DataTemplate></ComboBox.ItemTemplate>
+                        <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}" Style="{StaticResource Single}" ToolTip="{Binding Value}"/></DataTemplate></ComboBox.ItemTemplate>
                     </ComboBox>
                     <Border Style="{StaticResource Search}" Margin="0,10,0,22" Background="#141D36" BorderBrush="#35405D">
                         <DockPanel>
@@ -323,7 +323,7 @@
                                         <TextBlock x:Name="DependencyText" Text="上游任务" Style="{StaticResource Sub}" Margin="0,9,0,4"/>
                                         <ItemsControl x:Name="DependencyLinks" ItemsPanel="{StaticResource Choices}">
                                             <ItemsControl.ItemTemplate><DataTemplate>
-                                                <Button Content="{Binding Caption}" Tag="{Binding Id}" Click="VisitDependency" Style="{StaticResource LightAction}"
+                                                <Button Content="{Binding Name}" Tag="{Binding Value}" Click="VisitDependency" Style="{StaticResource LightAction}"
                                                     Padding="8,4" Margin="0,0,5,5" ToolTip="定位上游任务"/>
                                             </DataTemplate></ItemsControl.ItemTemplate>
                                         </ItemsControl>
@@ -471,11 +471,11 @@
                 <TabItem x:Name="SettingsTab" Tag="settings" Header="模型与推理">
                     <Border Style="{StaticResource Surface}" Padding="17,14,17,14">
                         <DockPanel>
-                            <ListBox DockPanel.Dock="Top" x:Name="HostPicker" ItemsPanel="{StaticResource Choices}" SelectedValuePath="Id" SelectionChanged="HostChanged"
+                            <ListBox DockPanel.Dock="Top" x:Name="HostPicker" ItemsPanel="{StaticResource Choices}" SelectedValuePath="Value" SelectionChanged="HostChanged"
                                 ItemContainerStyle="{StaticResource Option}" AutomationProperties.Name="接收任务的宿主" ScrollViewer.VerticalScrollBarVisibility="Disabled">
                                 <ListBox.ItemTemplate><DataTemplate>
                                     <StackPanel Orientation="Horizontal">
-                                        <b:AgentMark Host="{Binding Id}" Width="21" Height="21" Margin="0,0,8,0"/>
+                                        <b:AgentMark Host="{Binding Value}" Width="21" Height="21" Margin="0,0,8,0"/>
                                         <TextBlock Text="{Binding Name}"/>
                                     </StackPanel>
                                 </DataTemplate></ListBox.ItemTemplate>

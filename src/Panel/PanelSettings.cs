@@ -17,7 +17,7 @@ public partial class PanelWindow
         editingDraft=Editable(run,state);
         ApplyDraft.IsChecked=false;
         var targets=RunView.TargetHosts(state);
-        HostPicker.ItemsSource=Hosts.UnionBy(targets.Select(id=>new HostOption(id,RunView.Host(id))),h=>h.Id).ToList();
+        HostPicker.ItemsSource=Hosts.UnionBy(targets.Select(id=>new Choice(id,RunView.Host(id))),h=>h.Value).ToList();
         var selectedHost=(WorkRows.SelectedItem as TaskLine)?.Host;
         bool openSettings=InitialSettingsHost is not null &&
             string.Equals(workspace,scope,StringComparison.OrdinalIgnoreCase);
@@ -175,7 +175,7 @@ public partial class PanelWindow
         };
         if (selected is not CodexModelChoice choice) return;
         stagedModel=choice;
-        string? prior=(Efforts.SelectedItem as Depth)?.Value;
+        string? prior=Efforts.SelectedValue as string;
         ShowDepths(choice,prior is not null && (choice==Inherit || choice.Efforts.Contains(prior))?prior:null);
         if (e is not SelectionChangedEventArgs) { e.Handled=true; ClosePicker(); }
     }
@@ -206,7 +206,7 @@ public partial class PanelWindow
         SettingsMessage.Text="保存后，下一份计划会沿用原聊天的设置。";
     }
 
-    private InferenceSettings? SelectedSettings => stagedModel is {} model && Efforts.SelectedItem is Depth level
+    private InferenceSettings? SelectedSettings => stagedModel is {} model && Efforts.SelectedItem is Choice level
         ? new(model==Inherit?null:model.Model,level.Value) : null;
 
     private void EffortChanged(object sender,SelectionChangedEventArgs e)
@@ -219,13 +219,13 @@ public partial class PanelWindow
     {
         if(piSettings)SaveButton.IsEnabled=modelLoaded && model is not null;
         EffortHint.Visibility=Visible(model is null);
-        ChosenModel.Text=model is null ? choices.Count>0?"请选择模型":"未读取到模型" : model==Inherit?"沿用原聊天":model.Model;
+        ChosenModel.Text=model is null ? choices.Count>0?"请选择模型":"未读取到模型" : model==Inherit?Inherit.Name:model.Model;
         System.Windows.Automation.AutomationProperties.SetName(ModelPicker,model is null?"选择模型":"选择模型，当前"+ChosenModel.Text);
         if (model is null) { Efforts.ItemsSource=null; return; }
-        var available=model==Inherit?choices.SelectMany(x=>x.Efforts).Distinct().ToList():model.Efforts.ToList();
-        if (selected is not null && !available.Contains(selected)) available.Add(selected);
-        List<Depth> items=[new(null,"沿用"),..available.Select(e=>new Depth(e,e))];
-        Efforts.ItemsSource=items;Efforts.SelectedItem=items.FirstOrDefault(d=>d.Value==selected)??items[0];
+        var levels=model==Inherit?choices.SelectMany(x=>x.Efforts).Distinct().ToList():model.Efforts.ToList();
+        if (selected is not null && !levels.Contains(selected)) levels.Add(selected);
+        Efforts.ItemsSource=levels.Select(e=>new Choice(e,e)).Prepend(new(null,"沿用")).ToList();
+        Efforts.SelectedIndex=selected is null ? 0 : 1+levels.IndexOf(selected);
     }
 
     private async void ReloadModels(object sender,RoutedEventArgs e) => await RefreshChoices(reload:true);

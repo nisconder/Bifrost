@@ -176,27 +176,27 @@ internal sealed class RunView(PlanProgress p)
     private static string DesktopAction(GrokDesktopObservation seen)=>
         seen.Stage=="prepared"?"已登记 Grok 桌面接单请求":seen.Description;
 
-    internal List<TaskReceipt> Receipts(TaskLine row,IEnumerable<ObservedWork> actions)
+    internal IOrderedEnumerable<TaskReceipt> Receipts(TaskLine row,IEnumerable<ObservedWork> actions)
     {
-        var task=Assigned.GetValueOrDefault(row.Id);
+        var timing=Assigned.GetValueOrDefault(row.Id)?.Timing;
         var peer=Peer(row.Role);
         var receipts=new List<TaskReceipt>();
         void Add(WorkMoment? m,string text,string tone)
         {
             if(m is not null) receipts.Add(new(m.Time,m.Event,text,tone));
         }
-        Add(task?.Timing?.Ready,"任务已就绪","gray");
-        Add(task?.Timing?.Claimed,row.Owner+" 已领取任务","blue");
-        if(row.OwnershipIssue is not null)Add(task?.Timing?.Completed,"交付署名待核对","red");
-        else Add(task?.Timing?.Completed,row.Owner+" 已提交交付回执","green");
+        Add(timing?.Ready,"任务已就绪","gray");
+        Add(timing?.Claimed,row.Owner+" 已领取任务","blue");
+        if(row.OwnershipIssue is not null)Add(timing?.Completed,"交付署名待核对","red");
+        else Add(timing?.Completed,row.Owner+" 已提交交付回执","green");
         if (peer?.Pi?.Receipts?.GetValueOrDefault(row.Id) is {} receipt)
         {
             if (receipt.FirstAt is {} first) receipts.Add(new(first,null,"Pi 已收到派工","blue"));
             receipts.Add(new(receipt.At,null,receipt.FirstAt is null?"Pi 已收到派工":"Pi 已收到续办通知","blue"));
         }
-        if (peer is {Pi:null, SentAt:{} sent} && (task?.Timing?.Ready?.Time is not {} start || sent>=start))
+        if (peer is {Pi:null, SentAt:{} sent} && (timing?.Ready?.Time is not {} start || sent>=start))
             receipts.Add(new(sent,null,"已投递到目标聊天","blue"));
-        if (peer?.GrokDesktop is {} seen && (task?.Timing?.Ready?.Time is not {} ready || seen.At>=ready))
+        if (peer?.GrokDesktop is {} seen && (timing?.Ready?.Time is not {} ready || seen.At>=ready))
             receipts.Add(new(seen.At,null,DesktopAction(seen)));
         if (peer?.StartDenied is {} denied) receipts.Add(new(denied.At,null,"宿主拒绝接单请求","red",denied.Server+"/work_start"));
         string Name(string id)=>id==row.Role?row.Owner:id==p.Coordinator?Host(p.CoordinatorHost??id):Host(Peer(id)?.Host??id);
@@ -220,7 +220,7 @@ internal sealed class RunView(PlanProgress p)
             };
             receipts.Add(new(action.At,action.Event,entry.Item1,entry.Item2,entry.Item3));
         }
-        return receipts.OrderByDescending(e=>e.Time).ThenByDescending(e=>e.Event).ToList();
+        return receipts.OrderByDescending(e=>e.Time).ThenByDescending(e=>e.Event);
     }
     internal static TaskLine? Focus(IEnumerable<TaskLine> rows)=>rows.OrderBy(r=>r.State switch
         {"阻塞"=>0,"已领取"=>1,"待原负责人续办"=>2,"待领取"=>3,"待确认"=>4,"等待依赖"=>5,_=>6}).FirstOrDefault();
