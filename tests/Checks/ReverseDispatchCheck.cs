@@ -39,6 +39,17 @@ internal static class ReverseDispatchCheck
             using var doc=JsonDocument.Parse(line);var rpc=doc.RootElement;
             if (!rpc.TryGetProperty("id",out var id)) continue;
             rpc.TryGetProperty("params",out var p);string? method=rpc.GetProperty("method").GetString();
+            string pageMode=Path.Combine(data,"page-mode");
+            if (method is "thread/list" or "model/list" && File.Exists(pageMode))
+            {
+                bool first=p.GetProperty("cursor").ValueKind==JsonValueKind.Null;
+                object[] rows=method=="thread/list"
+                    ? [new {id=chat,cwd=folder,originator="Codex Desktop",updatedAt=first?1:2,name=first?"old":"new"}]
+                    : [new {model="test",displayName=first?"first":"duplicate"},new {id=first?"one":"two"}];
+                string? nextCursor=first || File.ReadAllText(pageMode)=="repeat" ? "opaque" : null;
+                Write(new {id,result=new {data=rows,nextCursor}});
+                continue;
+            }
             if (method=="initialize" && File.Exists(Path.Combine(data,"reject-spare")))
             {
                 File.Delete(Path.Combine(data,"reject-spare"));
@@ -129,6 +140,21 @@ internal static class ReverseDispatchCheck
         var actions=new List<string>();
         await first.WaitTurnAsync(chat,turn.GetProperty("turn").GetProperty("id").GetString()!,ct,actions.Add);
         Check(actions.SequenceEqual(["开始执行命令","命令结束，退出码 1"]),"early action dropped, wrong chat attributed or raw command leaked");
+
+        string mode=Path.Combine(root,"page-mode");
+        File.WriteAllText(mode,"two-pages");
+        try
+        {
+            var models=await first.ModelsAsync(null,false,ct);
+            Check(models.Select(m=>m.Name).SequenceEqual(["first","one","two"]),"model listing did not keep the first definition");
+            Check((await first.WorkspaceAsync(folder,ct)).Single().Title=="new","thread listing did not keep the last observation");
+            File.WriteAllText(mode,"repeat");
+            try { await first.ModelsAsync(null,false,ct); throw new Exception("model cursor cycle accepted"); }
+            catch(IOException e) when (e.Message.Contains("重复游标")) { }
+            try { await first.WorkspaceAsync(folder,ct); throw new Exception("thread cursor cycle accepted"); }
+            catch(IOException e) when (e.Message.Contains("重复游标")) { }
+        }
+        finally { File.Delete(mode); }
     }
 
     internal static async Task<int> RunAsync(string root,string exe)
