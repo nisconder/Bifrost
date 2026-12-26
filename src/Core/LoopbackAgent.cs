@@ -7,6 +7,22 @@ using Microsoft.Extensions.Logging;
 
 namespace HarnessBridge;
 
+// Failed or cancelled initialization leaves the next caller free to try again.
+internal sealed class Connection<T> : IDisposable where T:class
+{
+    private readonly SemaphoreSlim gate=new(1);
+    internal volatile T? Current;
+
+    internal async ValueTask<T> GetAsync(Func<CancellationToken,Task<T>> open,CancellationToken ct)
+    {
+        await gate.WaitAsync(ct);
+        try { return Current ??= await open(ct); }
+        finally { gate.Release(); }
+    }
+
+    public void Dispose() => gate.Dispose();
+}
+
 // Cards are public. Only authenticated requests may reach the local JSON-RPC endpoint.
 internal sealed class LoopbackAgent : IAsyncDisposable
 {
@@ -48,12 +64,17 @@ internal sealed class LoopbackAgent : IAsyncDisposable
         card.Name==name && card.SupportedInterfaces.Any(i=>i.ProtocolVersion=="1.0" && i.ProtocolBinding=="JSONRPC" &&
             (exactUrl ? i.Url==rpc.AbsoluteUri : Uri.TryCreate(i.Url,UriKind.Absolute,out var url) && url==rpc));
 
-    internal async Task<int> StartAsync(CancellationToken ct)
+    internal async Task<T> StartAsync<T>(T owner,CancellationToken ct,Action<int>? bound=null) where T:IAsyncDisposable
     {
-        await app.StartAsync(ct);
-        var origin = new Uri(app.Urls.Single());
-        card.SupportedInterfaces[0].Url = new Uri(origin,"a2a").AbsoluteUri;
-        return origin.Port;
+        try
+        {
+            await app.StartAsync(ct);
+            var origin=new Uri(app.Urls.Single());
+            card.SupportedInterfaces[0].Url=new Uri(origin,"a2a").AbsoluteUri;
+            bound?.Invoke(origin.Port);
+            return owner;
+        }
+        catch { await owner.DisposeAsync(); throw; }
     }
 
     public async ValueTask DisposeAsync()

@@ -10,8 +10,7 @@ public sealed class Endpoint : IAsyncDisposable
     private readonly A2ACardResolver resolver;
     private readonly string key;
     private readonly DelegatingHandler? rpcFilter;
-    private readonly SemaphoreSlim discovery = new(1);
-    private volatile A2AClient? client;
+    private readonly Connection<A2AClient> client=new();
     public Pair Pair { get; }
     public MailStore Store { get; }
     public event Action<BridgeMessage>? Changed;
@@ -35,24 +34,16 @@ public sealed class Endpoint : IAsyncDisposable
     internal static async Task<Endpoint> OpenAsync(Pair pair, DelegatingHandler? rpcFilter, CancellationToken ct = default)
     {
         var endpoint = new Endpoint(pair, rpcFilter);
-        try { await endpoint.server.StartAsync(ct); return endpoint; }
-        catch { await endpoint.DisposeAsync(); throw; }
+        return await endpoint.server.StartAsync(endpoint,ct);
     }
 
-    private async Task<A2AClient> ResolveAsync(CancellationToken ct)
+    private async Task<A2AClient> DiscoverAsync(CancellationToken ct)
     {
-        if (client is { } ready) return ready;
-        await discovery.WaitAsync(ct);
-        try
-        {
-            if (client is not null) return client;
-            var card = await resolver.GetAgentCardAsync(ct);
-            var expected = new Uri(Pair.PeerUrl, "a2a");
-            if (!LoopbackAgent.Supports(card,Pair.CardName(Pair.Peer),expected,exactUrl:false))
-                throw new InvalidDataException("对端端口上的 Agent Card 与当前配对不符。");
-            return client = new A2AClient(expected, rpcHttp ??= CreateClient(expected));
-        }
-        finally { discovery.Release(); }
+        var card = await resolver.GetAgentCardAsync(ct);
+        var expected = new Uri(Pair.PeerUrl, "a2a");
+        if (!LoopbackAgent.Supports(card,Pair.CardName(Pair.Peer),expected,exactUrl:false))
+            throw new InvalidDataException("对端端口上的 Agent Card 与当前配对不符。");
+        return new A2AClient(expected,rpcHttp ??= CreateClient(expected));
     }
 
     private HttpClient? rpcHttp;
@@ -122,14 +113,14 @@ public sealed class Endpoint : IAsyncDisposable
         A2AClient? peer = null;
         try
         {
-            peer = await ResolveAsync(ct);
+            peer = client.Current ?? await client.GetAsync(DiscoverAsync,ct);
             if (request is not null) await request(peer);
             return null;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested &&
             ex is HttpRequestException or A2AException or IOException or InvalidDataException or OperationCanceledException)
         {
-            client = null;
+            client.Current = null;
             var failure = Explain(ex);
             // Failure during discovery cannot mean that the message was delivered.
             return sending && peer is null && failure.State == Delivery.Uncertain ? (Delivery.Offline, "对端离线") : failure;
@@ -153,6 +144,7 @@ public sealed class Endpoint : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         try { await server.DisposeAsync(); }
+        // In-flight probes must still be able to release the discovery gate and wake its waiters.
         finally { http.Dispose(); rpcHttp?.Dispose(); }
     }
 }

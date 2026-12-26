@@ -23,26 +23,17 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     private readonly string dataRoot = DataRoot(options);
     private readonly ConcurrentDictionary<string,Lazy<Board>> boards = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string,Participant> members = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim startup = new(1);
+    private readonly Connection<ProjectTransport> transport = new();
     internal CodexClientStandby CodexDiscovery { get; }=new();
-    private ProjectTransport? transport;
 
     private Board OpenBoard(string project) => boards.GetOrAdd(project,id =>
         new Lazy<Board>(() => new Board(Path.Combine(dataRoot,"projects",id)))).Value;
 
-    private async Task<ProjectTransport> TransportAsync(CancellationToken ct)
-    {
-        if (Volatile.Read(ref transport) is { } current) return current;
-        await startup.WaitAsync(ct);
-        try
+    private ValueTask<ProjectTransport> TransportAsync(CancellationToken ct) =>
+        transport.Current is {} cached ? ValueTask.FromResult(cached) : transport.GetAsync(token=>ProjectTransport.OpenAsync(id=>
         {
-            return transport ??= await ProjectTransport.OpenAsync(id =>
-            {
-                if (boards.TryGetValue(id,out var board) && board.IsValueCreated) board.Value.Wake();
-            },ct);
-        }
-        finally { startup.Release(); }
-    }
+            if (boards.TryGetValue(id,out var board) && board.IsValueCreated) board.Value.Wake();
+        },token),ct);
 
     internal static Guid? ManagedProject(string name) =>
         name.StartsWith("HB-",StringComparison.Ordinal) && Guid.TryParseExact(name[3..],"N",out var id) ? id : null;
@@ -188,12 +179,12 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         CodexDiscovery.Dispose();
-        if (transport is { } server)
+        if (transport.Current is { } server)
         {
             foreach (var board in boards.Values.Where(b => b.IsValueCreated))
                 board.Value.Store.Detach(server.Route.Instance);
             await server.DisposeAsync();
         }
-        startup.Dispose();
+        transport.Dispose();
     }
 }

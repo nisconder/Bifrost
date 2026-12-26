@@ -36,12 +36,7 @@ internal sealed class ProjectTransport : IAsyncDisposable
     internal static async Task<ProjectTransport> OpenAsync(Action<string> wake, CancellationToken ct)
     {
         var t = new ProjectTransport(wake);
-        try
-        {
-            t.Route = t.Route with { Port = await t.app.StartAsync(ct) };
-            return t;
-        }
-        catch { await t.DisposeAsync(); throw; }
+        return await t.app.StartAsync(t,ct,port=>t.Route=t.Route with { Port=port });
     }
 
     internal async Task<bool> NotifyAsync(string project, ProjectRoute peer)
