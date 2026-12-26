@@ -31,36 +31,47 @@ internal sealed partial class ProjectStore
             r=>new TaskReview(r.GetInt64(0),r.GetInt64(1),r.GetString(2)),id).SingleOrDefault();
     }
 
-    private static WorkStatus? Status(SqliteTransaction tx, string id)
+    private static WorkStatus? Status(SqliteTransaction tx, string id) =>
+        id is null ? null : WorkResults(tx,id).SingleOrDefault();
+
+    // Compute a whole board in one pass. A rework request starts a new claim window.
+    // An already claimed task keeps its ready time if a parent is later sent back.
+    private static List<WorkStatus> WorkResults(SqliteTransaction tx, string? id = null, bool withParents = false)
     {
-        var row = Select(tx,"SELECT id,assignee,instruction,acceptance,creator,state,result FROM tasks WHERE id=$p0",
-            r => new WorkStatus(new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),
-                r.GetString(4),r.GetString(5),Optional(r,6)),id).SingleOrDefault();
-        if (row is null) return null;
-        string[] deps = Select(tx,"SELECT needs FROM deps WHERE task=$p0 ORDER BY needs",r => r.GetString(0),id).ToArray();
-        TaskEvidence? evidence=null;
-        if (row.State=="done" && HasSchema(tx,"delivery_evidence") &&
-            Scalar(tx,"SELECT d.data FROM events e JOIN delivery_evidence d ON d.seq=e.seq WHERE e.kind='completed' AND e.task=$p0",id) is string data)
-            evidence=JsonSerializer.Deserialize<TaskEvidence>(data);
-        bool hasTime=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_clock'") is not null;
-        WorkMoment? Moment(object? seq)
+        var review = HasSchema(tx,"task_reviews")
+            ? "(SELECT MAX(request) FROM task_reviews JOIN events ON seq=request WHERE task_reviews.task=t.id)" : "NULL";
+        var evidence = HasSchema(tx,"delivery_evidence")
+            ? "(SELECT data FROM delivery_evidence WHERE seq=completed AND state='done')" : "NULL";
+        var clock = Scalar(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_clock'") is null
+            ? "SELECT NULL seq,NULL at" : "SELECT seq,at FROM event_clock";
+        var filter = id is null ? "" : withParents ? "WHERE id=$p0 OR id IN (SELECT needs FROM deps WHERE task=$p0)" : "WHERE id=$p0";
+        return Select(tx,$"""
+            WITH current AS (
+              SELECT rowid AS pos,*,COALESCE({review},0) AS since FROM tasks t {filter}
+            ), rounds AS MATERIALIZED (
+              SELECT *, (SELECT MIN(seq) FROM events WHERE task=t.id AND kind='claimed' AND seq>t.since) AS claimed,
+                        (SELECT MAX(seq) FROM events WHERE task=t.id AND kind='completed') AS completed FROM current t
+            ), times AS MATERIALIZED (
+              SELECT *, (SELECT MAX(seq) FROM events WHERE (seq=r.since OR (kind='assigned' AND task=r.id)
+                OR (kind IN ('completed','previous_delivery') AND task IN (SELECT needs FROM deps WHERE task=r.id)))
+                AND (r.claimed IS NULL OR seq<r.claimed)
+                AND (r.claimed IS NOT NULL OR NOT EXISTS (
+                  SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=r.id AND p.state!='done'))) AS ready
+              FROM rounds r
+            ), clock AS ({clock})
+            SELECT id,assignee,instruction,acceptance,creator,state,result,{evidence},
+              (SELECT json_group_array(needs ORDER BY needs) FROM deps WHERE task=t.id),
+              ready,a.at,claimed,b.at,completed,c.at FROM times t
+              LEFT JOIN clock a ON a.seq=ready LEFT JOIN clock b ON b.seq=claimed LEFT JOIN clock c ON c.seq=completed
+            ORDER BY {(withParents ? "id!=$p0,id" : "pos")}
+            """,r =>
         {
-            if (seq is not long n) return null;
-            var time=hasTime?Scalar(tx,"SELECT at FROM event_clock WHERE seq=$p0",n):null;
-            return new(n,time is long ms?DateTimeOffset.FromUnixTimeMilliseconds(ms):null);
-        }
-        long since=LatestReview(tx,id)?.RequestEvent??0;
-        object? claimed=Scalar(tx,"SELECT MIN(seq) FROM events WHERE task=$p0 AND kind='claimed' AND seq>$p1",id,since);
-        var ready=Scalar(tx,"""
-            SELECT MAX(e.seq) FROM events e WHERE
-            (e.seq=$p1 OR (e.kind='assigned' AND e.task=$p0) OR (e.kind IN ('completed','previous_delivery')
-                AND EXISTS(SELECT 1 FROM deps d WHERE d.task=$p0 AND d.needs=e.task)))
-            AND ($p2 IS NULL OR e.seq<$p2)
-            AND ($p2 IS NOT NULL OR NOT EXISTS(SELECT 1 FROM deps d JOIN tasks parent ON parent.id=d.needs WHERE d.task=$p0 AND parent.state!='done'))
-            """,id,since,claimed);
-        var timing=new WorkTiming(Moment(ready),Moment(claimed),
-            Moment(Scalar(tx,"SELECT MAX(seq) FROM events WHERE task=$p0 AND kind='completed'",id)));
-        return row with { Task = row.Task with { DependsOn = deps },Evidence=evidence,Timing=timing };
+            WorkMoment? Moment(int i) => r[i] is long seq
+                ? new(seq,r[i+1] is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null) : null;
+            return new WorkStatus(new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),
+                JsonSerializer.Deserialize<string[]>(r.GetString(8))),r.GetString(4),r.GetString(5),Optional(r,6),
+                Optional(r,7) is {} data ? JsonSerializer.Deserialize<TaskEvidence>(data) : null,new(Moment(9),Moment(11),Moment(13)));
+        },id is null ? [] : [id]);
     }
 
     private static WorkStatus Owned(SqliteTransaction tx, string id, string actor)
@@ -92,8 +103,6 @@ internal sealed partial class ProjectStore
         seq>COALESCE((SELECT ack FROM members WHERE name=$p0),0) AND
         seq>COALESCE((SELECT MAX(seq) FROM events WHERE actor=$p0 AND kind='completed'),0)
         """,owner)!,true);
-    private static List<WorkStatus> WorkResults(SqliteTransaction tx) =>
-        Select(tx,"SELECT id FROM tasks ORDER BY rowid",r=>r.GetString(0)).Select(id=>Status(tx,id)!).ToList();
     internal (List<WorkStatus>,OriginalHandoff,RunActivity) DispatchWork(DraftContent approved) => InTransaction(tx =>
     {
         var work=WorkResults(tx);
@@ -241,8 +250,7 @@ internal sealed partial class ProjectStore
         Body(answer);
         return InTransaction(tx =>
         {
-            var question = Question(tx,id)
-                ?? throw new ArgumentException("未找到此问题。");
+            var question = Question(tx,id) ?? throw new ArgumentException("未找到此问题。");
             if (question.To != actor) throw new InvalidOperationException("此问题发给了另一位成员。");
             if (!resolved)
             {
@@ -302,22 +310,22 @@ internal sealed partial class ProjectStore
         long start = after ?? saved;
         if (start > saved) Execute(tx,"UPDATE members SET ack=$p1 WHERE name=$p0",actor,start);
 
-        string? running = (string?)Scalar(tx,"SELECT id FROM tasks WHERE assignee=$p0 AND state='running' ORDER BY rowid LIMIT 1",actor);
-        string? id = running ?? (string?)Scalar(tx,"""
-            SELECT t.id FROM tasks t WHERE assignee=$p0 AND state='queued'
-            AND NOT EXISTS(SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=t.id AND p.state!='done')
-            ORDER BY t.rowid LIMIT 1
-            """,actor);
+        // Resume before claiming. Read the selected task and its dependencies together in dependency order.
+        var (id,state) = Select(tx,"""
+            SELECT id,state FROM tasks t WHERE assignee=$p0 AND (state='running' OR (state='queued' AND NOT EXISTS(
+              SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=t.id AND p.state!='done')))
+            ORDER BY state='running' DESC,t.rowid LIMIT 1
+            """,r=>(r.GetString(0),r.GetString(1)),actor).SingleOrDefault();
         WorkPacket? packet = null;
         if (id is not null)
         {
-            if (running is null)
+            if (state=="queued")
             {
                 Execute(tx,"UPDATE tasks SET state='running' WHERE id=$p0",id);
                 Event(tx,"claimed",actor,actor,id,null,"running");
             }
-            var row = Status(tx,id)!;
-            packet = new(row,RequirePlan(tx),Notes(tx),row.Task.DependsOn!.Select(need => Status(tx,need)!).ToList(),
+            var work = WorkResults(tx,id,withParents:true);
+            packet = new(work[0],RequirePlan(tx),Notes(tx),work[1..],
                 Select(tx,$"SELECT {QuestionFields} FROM questions WHERE task=$p0 ORDER BY rowid",ReadQuestion,id))
                 { Rework=LatestReview(tx,id) };
             high = Revision(tx);
@@ -327,7 +335,7 @@ internal sealed partial class ProjectStore
             (recipient=$p1 OR (recipient IS NULL AND actor!=$p1)) ORDER BY seq LIMIT 64
             """,ReadEvent,start,actor);
         long cursor = events.Count == 64 ? events[^1].Seq : high;
-        string status = packet is not null ? running is null ? "work" : "resume" :
+        string status = packet is not null ? state=="queued" ? "work" : "resume" :
             events.Count > 0 ? "events" : Finished(tx) ? "complete" : "idle";
         return new WorkTurn(status,cursor,packet,events);
     });
