@@ -50,8 +50,7 @@ internal sealed class AntigravityCreationReceipts(string events)
         var options = new EnumerationOptions { AttributesToSkip=FileAttributes.ReparsePoint, IgnoreInaccessible=false };
         foreach (var file in new DirectoryInfo(events).EnumerateFiles("*.json", options))
         {
-            var receipt = Read(file);
-            if (receipt is not {} found) continue;
+            if (Read(file) is not {} found) continue;
             if (issued.TryGetValue(found.Prompt, out var job)) matches.Add((job, found.Chat));
             else otherChats.Add(found.Chat);
         }
@@ -70,7 +69,7 @@ internal sealed class AntigravityCreationReceipts(string events)
     {
         try
         {
-            using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = HostJson.OpenShared(file.FullName);
             if (stream.Length is 0 or > 65536) return null;
             using var doc = JsonDocument.Parse(stream);
             var root = doc.RootElement;

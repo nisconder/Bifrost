@@ -124,7 +124,7 @@ internal sealed partial class DispatchCatalog
         string filter=workspace is null ? "" : indexed?"WHERE workspace=$p0 ":"WHERE json_extract(spec,'$.Workspace')=$p0 COLLATE NOCASE ";
         string sql=columns+filter+"ORDER BY created DESC,rowid DESC"+(workspace is null?" LIMIT 100":"");
         return Select(tx,sql,r=>new PanelRun(Origin,r.GetString(0),r.GetString(1),Optional(r,2),
-            r.GetInt32(3),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4))) { CoordinatorHost=Optional(r,5)??Origin,
+            r.GetInt32(3),Timestamp(r,4)) { CoordinatorHost=Optional(r,5)??Origin,
                 CatalogState=r.GetString(6), Published=r.GetBoolean(7) },
             workspace is null?[]:[indexed?FolderKey(Folder(workspace)):Folder(workspace)]);
     });
@@ -173,7 +173,6 @@ internal sealed partial class ProjectStore
                       (e.recipient=$p0 OR e.actor=$p0 OR e.recipient IS NULL)))
             )
             SELECT task,actor,kind,seq,at,detail FROM activity WHERE n<=16 ORDER BY seq DESC
-            """,r=>new ObservedWork(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt64(3),
-                DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4)),r.GetString(5)),lead);
+            """,r=>new ObservedWork(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt64(3),Timestamp(r,4),r.GetString(5)),lead);
     });
 }

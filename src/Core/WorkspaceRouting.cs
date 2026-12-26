@@ -126,7 +126,7 @@ internal sealed partial class DispatchCatalog
         }
         string key=FolderKey(folder);
         var candidates=live ?? Select(tx,"SELECT chat,seen FROM observed_chats WHERE workspace=$p0 ORDER BY seen DESC,chat",
-            r=>new WorkspaceChat(r.GetString(0),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(1))),key);
+            r=>new WorkspaceChat(r.GetString(0),Timestamp(r,1)),key);
         string? pinned=(string?)Scalar(tx,"SELECT destination FROM workspace_bindings WHERE workspace=$p0 AND agent=$p1",key,agent);
         if (pinned is not null && CanUseWorkspaceChat(tx,folder,KnownDestination(tx,pinned),candidates,live is not null))
         {

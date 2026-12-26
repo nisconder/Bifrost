@@ -43,13 +43,18 @@ public static class AntigravityWorkspaceHook
         return found;
     }
 
+    internal static string Transcript(string profile,string chat,bool full=false)
+    {
+        string logs=Path.Combine(profile,".gemini","antigravity","brain",chat,".system_generated","logs");
+        string extended=Path.Combine(logs,"transcript_full.jsonl");
+        return full && File.Exists(extended) ? extended : Path.Combine(logs,"transcript.jsonl");
+    }
+
     private static IEnumerable<JsonElement> RecordedCalls(string profile,string chat,bool full=false)
     {
-        string logs=Path.Combine(profile,".gemini","antigravity","brain",DispatchCatalog.Conversation(chat),".system_generated","logs");
-        string transcript=Path.Combine(logs,full && File.Exists(Path.Combine(logs,"transcript_full.jsonl"))?"transcript_full.jsonl":"transcript.jsonl");
+        string transcript=Transcript(profile,DispatchCatalog.Conversation(chat),full);
         RejectInputIf(!File.Exists(transcript), "找不到所指定原聊天的宿主记录。");
-        using var file=new FileStream(transcript,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
-        using var reader=new StreamReader(file);
+        using var reader=new StreamReader(HostJson.OpenShared(transcript));
         while (reader.ReadLine() is { Length:>0 } line)
         {
             using var doc=JsonDocument.Parse(line);

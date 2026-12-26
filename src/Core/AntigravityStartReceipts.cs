@@ -59,22 +59,19 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
         int recorded=0;
         foreach (var start in pending)
         {
-            if (!Guid.TryParseExact(start.Chat,"D",out var chat) || chat==Guid.Empty) continue;
-            var file=new FileInfo(Path.Combine(profile,".gemini","antigravity","brain",chat.ToString("D"),
-                ".system_generated","logs","transcript.jsonl"));
+            if (HostJson.ChatId(start.Chat) is not {} chat) continue;
+            var file=new FileInfo(AntigravityWorkspaceHook.Transcript(profile,chat));
             try
             {
                 if (!file.Exists) continue;
                 var stamp=(start.Attempt,file.Length,file.LastWriteTimeUtc);
                 if (inspected.TryGetValue(start.Ticket,out var last) && last==stamp) continue;
-                using var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
-                using var reader=new StreamReader(stream);
+                using var reader=new StreamReader(HostJson.OpenShared(file.FullName));
                 foreach (var denial in ReadDenials(reader,start))
                     if (catalog.RecordStartDenial(start,denial)) recorded++;
                 inspected[start.Ticket]=stamp;
             }
-            catch (IOException) { } // The App can replace the compact transcript while writing a turn.
-            catch (UnauthorizedAccessException) { } // Missing evidence leaves the dispatch awaiting a real claim.
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // Retry missing evidence later.
         }
         return recorded;
     }
@@ -115,8 +112,8 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
                 lastStep=step;
                 remainingResults--;
                 if (row.Text("status")=="ERROR" && row.Text("error") is {} error &&
-                    (error==expected || error.StartsWith(expected+"\n",StringComparison.Ordinal) ||
-                     error.StartsWith(expected+"\r\n",StringComparison.Ordinal)))
+                    error.StartsWith(expected,StringComparison.Ordinal) &&
+                    error.AsSpan(expected.Length) is [] or ['\n',..] or ['\r','\n',..])
                 {
                     denials.Add(new(server,at,step));
                     lastDenialStep=step;

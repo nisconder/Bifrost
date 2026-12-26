@@ -32,7 +32,7 @@ public static class GrokDesktopHook
         internal List<(string Agent,string Signal,GrokDesktopObservation Seen)> Offers(string folder,string prefix)=>Read(tx=>
             !HasColumn(tx,"offered","at")?[]:Select(tx,
                 "SELECT agent,signal,chat,at FROM offered WHERE folder=$p0 AND signal LIKE $p1 AND at IS NOT NULL ORDER BY at DESC",
-                r=>(r.GetString(0),r.GetString(1),new GrokDesktopObservation("offered",r.GetString(2),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(3)))),folder,prefix+"%"));
+                r=>(r.GetString(0),r.GetString(1),new GrokDesktopObservation("offered",r.GetString(2),Timestamp(r,3))),folder,prefix+"%"));
 
         internal string? Offer(string folder,string server,string agent,string chat,string generation,string signal,string prompt)
             =>Write(tx=>

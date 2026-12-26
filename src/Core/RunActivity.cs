@@ -71,7 +71,7 @@ internal sealed partial class ProjectStore
               (SELECT task,MAX(seq) AS seq FROM events WHERE task IS NOT NULL AND (recipient IS NULL OR recipient=$p0 OR actor=$p0
                 OR kind IN ('assigned','claimed','completed')) GROUP BY task) last ON e.seq=last.seq
             """,r=>new ObservedWork(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt64(3),
-                r.IsDBNull(4)?null:DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4)),r.GetString(5)),lead);
+                r.IsDBNull(4)?null:Timestamp(r,4),r.GetString(5)),lead);
         var history=new List<DeliveryVersion>();
         if (HasSchema(tx,"task_reviews"))
             history=Select(tx,$"""

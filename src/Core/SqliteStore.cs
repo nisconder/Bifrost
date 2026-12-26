@@ -43,6 +43,9 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
     protected static bool HasColumn(SqliteTransaction tx, string table, string column) =>
         HasRow(tx, "SELECT 1 FROM pragma_table_info($p0) WHERE name=$p1", table, column);
 
+    protected static DateTimeOffset Timestamp(SqliteDataReader row,int index) =>
+        DateTimeOffset.FromUnixTimeMilliseconds(row.GetInt64(index));
+
     internal static string? Optional(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 
     private static T Query<T>(SqliteTransaction tx, string sql, object?[] args, Func<SqliteCommand,T> run)

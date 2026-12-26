@@ -4,6 +4,10 @@ namespace HarnessBridge;
 // Required protocol fields still use GetProperty so malformed responses fail explicitly.
 internal static class HostJson
 {
+    // The host appends to these files and can replace them while a reader is active.
+    internal static FileStream OpenShared(string path) =>
+        File.Open(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+
     internal static JsonElement Child(this JsonElement value, string name) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) ? field : default;
 

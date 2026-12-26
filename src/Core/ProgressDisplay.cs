@@ -108,7 +108,7 @@ internal sealed partial class DispatchCatalog
             if (!HasRow(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress_events'"))
                 return (new List<ProgressEvent>(), 0L);
             var list=Select(tx,"SELECT at,agent,state,detail FROM progress_events WHERE draft=$p0 ORDER BY id DESC LIMIT 12",
-                r=>new ProgressEvent(DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(0)),r.GetString(1),r.GetString(2),Optional(r,3)),p.DraftId);
+                r=>new ProgressEvent(Timestamp(r,0),r.GetString(1),r.GetString(2),Optional(r,3)),p.DraftId);
             long maxId=Convert.ToInt64(Scalar(tx,"SELECT COALESCE(MAX(id),0) FROM progress_events WHERE draft=$p0",p.DraftId) ?? 0L);
             return (list, maxId);
         });

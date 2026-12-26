@@ -80,8 +80,7 @@ public static class AntigravitySidecar
             return "当前 sidecar 的运行目录无法对应到宿主登记的服务。";
         try
         {
-            using var stream=new FileStream(Path.Combine(profile,".gemini","config","config.json"),FileMode.Open,
-                FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+            using var stream=HostJson.OpenShared(Path.Combine(profile,".gemini","config","config.json"));
             using var doc=JsonDocument.Parse(stream);
             var item = doc.RootElement.Child("sidecars").Child(service);
             if (item.Child("enabled").ValueKind != JsonValueKind.True ||
@@ -169,8 +168,7 @@ public static class AntigravitySidecar
     {
         string id=new DispatchCatalog(root,readOnly:true).ReadDraft(draftId).DraftId;
         var catalog=new DispatchCatalog(root);
-        var receipts=new AntigravityStartReceipts(profile,ConfiguredServerName);
-        int added=receipts.Recover(catalog,id);
+        int added=new AntigravityStartReceipts(profile,ConfiguredServerName).Recover(catalog,id);
         var progress=catalog.Status(id,readOnly:true);
         catalog.SavePage(progress);
         return (added,progress.Deliveries.Count(d=>d.StartDenied is not null));

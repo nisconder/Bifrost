@@ -261,7 +261,7 @@ internal sealed class PiSessions : SqliteStore
             return Select(tx,$"""
                 SELECT task,signal,at,model,effort,issue,{column} FROM notices
                 WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND chat=$p3 ORDER BY at DESC,rowid DESC
-                """,r=>new PiReceipt(r.GetString(0),r.GetInt64(1),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(2)),
+                """,r=>new PiReceipt(r.GetString(0),r.GetInt64(1),Timestamp(r,2),
                 Optional(r,3),Optional(r,4),Optional(r,5))
                 { ReportedWorkspace=Optional(r,6) },
                 origin,draft.DraftId,delivery.Agent,chat);

@@ -188,9 +188,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
             if (path.Length == 2 && path[0] == "c") candidate = path[1];
         }
         else if (uri?.Scheme=="codex" && uri.Host=="threads") candidate=uri.AbsolutePath.Trim('/');
-        if (!Guid.TryParseExact(candidate,"D",out var chat) || chat == Guid.Empty)
-            throw new ArgumentException("请提供目标聊天的完整 UUID 或宿主聊天链接。");
-        return chat.ToString("D");
+        return HostJson.ChatId(candidate) ?? throw new ArgumentException("请提供目标聊天的完整 UUID 或宿主聊天链接。");
     }
 
     private static PlanProposal ReadDraft(SqliteTransaction tx,string id)
@@ -473,11 +471,11 @@ internal sealed partial class DispatchCatalog : SqliteStore
                         TargetTitle(destination,view.Content.Workspace??"",agent,target.Host,target.Slot);
                     return new ChatDelivery(agent,!native || dedicated ? null : chat,state,r.GetInt32(3),
                         Optional(r,4), title, target.Host, Optional(r,6)) {
-                        SentAt = state=="sent" ? DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(7)) : null,
+                        SentAt = state=="sent" ? Timestamp(r,7) : null,
                         TurnInterrupted = !r.IsDBNull(8), ReportedEffort = Optional(r,9), ReportedModel = Optional(r,10),
                         Desktop = r.IsDBNull(11) ? null : new(r.GetBoolean(11),r.GetBoolean(12),Optional(r,13)),
                         StartDenied = joined || r.IsDBNull(14) ? null :
-                            new(r.GetString(14),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(15)),r.GetInt32(16))
+                            new(r.GetString(14),Timestamp(r,15),r.GetInt32(16))
                     };
                 },view.DraftId);
             var beat = (long?)Scalar(tx,"SELECT beat FROM sidecar WHERE id=1");
@@ -524,7 +522,6 @@ internal sealed partial class DispatchCatalog : SqliteStore
             SELECT id,json_extract(spec,'$.Project'),revision,state,created FROM drafts
             WHERE workspace=$p0 AND (json_extract(spec,'$.PiCoordinatorSession') IS $p1)
             ORDER BY created DESC,rowid DESC LIMIT 20
-            """,r=>new WorkspaceRun(r.GetString(0),r.GetString(1),r.GetInt32(2),r.GetString(3),
-                DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4))),key,piChat));
+            """,r=>new WorkspaceRun(r.GetString(0),r.GetString(1),r.GetInt32(2),r.GetString(3),Timestamp(r,4)),key,piChat));
     }
 }
