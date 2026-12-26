@@ -92,6 +92,7 @@ internal static class HostCheck
         DirectedWake(Path.Combine(root,"receipt"));
         MixedReceipts(Path.Combine(root,"mixed"));
         MixedJoins(Path.Combine(root,"joins"));
+        InterruptedTurns(Path.Combine(root,"turn-errors"));
         LegacyRead(Path.Combine(root,"legacy"),workspace);
         Console.WriteLine("PASS three stdio adapters, ID-free confirmed workspace dispatch, host and owner pinning, versioned files, permission gate, downstream evidence, question and answer consumption, final release.");
         return 0;
@@ -120,6 +121,40 @@ internal static class HostCheck
             catalog.Status(pinned.DraftId).Deliveries.Single() is {Attempts:0,WaitingForDraft:var blocking} && blocking==first.DraftId,
             "explicit pin was silently moved or automatic dispatch queued behind it");
         Console.WriteLine("PASS busy chat uses an independent route, pending drafts reserve unique slots, user pin waits with blocker ID.");
+    }
+
+    private static void InterruptedTurns(string root)
+    {
+        var catalog=new DispatchCatalog(root);
+        var draft=catalog.SaveDraft("回合中断","lead","派工","隔离数据",[new("run","peer","接收","核对")],
+            [new("peer",Guid.NewGuid().ToString("D"))],null,null);
+        catalog.PublishApproved(catalog.Approve(draft.DraftId,1));
+        var job=catalog.Claim()!;
+        PlanProgress Status()=>catalog.Status(draft.DraftId,true);
+        ChatDelivery Receipt()=>Status().Deliveries.Single();
+        using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=Path.Combine(root,"dispatch.sqlite")}.ToString());
+        db.Open();
+        using var query=db.CreateCommand();
+        query.CommandText="SELECT detail FROM turn_interruptions WHERE ticket=$p0";
+        query.Parameters.AddWithValue("$p0",job.Ticket);
+        catalog.RecordTurnError(job,"too early");
+        Check(query.ExecuteScalar() is null && Receipt().State=="sending","failure credited before send");
+        catalog.MarkSend(job,"sent","owner busy");
+        catalog.RecordTurnError(job,"owner busy");
+        Check(query.ExecuteScalar() is null && Receipt() is {State:"sent",TurnInterrupted:false},"unchanged diagnostic created an error");
+        catalog.RecordTurnError(job,"no finish");
+        Check(query.ExecuteScalar() is "no finish" && Receipt() is {State:"uncertain",TurnInterrupted:true},"missing send interruption");
+        catalog.Started(job);
+        Check(Receipt() is {State:"started",Detail:null,TurnInterrupted:false},"stale error remained visible on claim");
+        catalog.RecordTurnError(job,"stopped");
+        long revision=Status().Display!.CatalogRevision;
+        catalog.RecordTurnError(job,"stopped");
+        Check(query.ExecuteScalar() is "stopped" && Receipt() is {State:"started",TurnInterrupted:true}
+            && Status().Display!.CatalogRevision==revision,"duplicate interruption or stale receipt");
+        catalog.Retry(draft.DraftId,"peer");
+        catalog.RecordTurnError(job,"too late");
+        Check(query.ExecuteScalar() is "stopped" && Receipt() is {State:"queued",TurnInterrupted:false},
+            "late error overwrote a queued retry");
     }
 
     private static void DirectedWake(string root)
