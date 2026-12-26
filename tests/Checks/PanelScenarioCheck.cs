@@ -127,6 +127,17 @@ internal static class PanelScenarioCheck
             picker.SelectedValue="T10";
             Check(Equals(work.SelectedValue,"T10") && screen.Text("InspectId").Contains("T10"),"compact control did not switch tasks");
             picker.SelectedValue="T9";
+            work.SelectedValue="T1";
+            Check(Equals(picker.SelectedValue,"T1") && screen.Text("InspectId").Contains("T1"),"list to compact picker");
+            unfinished.IsChecked=true;
+            unfinished.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(picker.Items.Count==2 && Equals(picker.SelectedValue,work.SelectedValue) && picker.SelectedValue is "T9",
+                "compact selection after hiding completed tasks");
+            unfinished.IsChecked=false;
+            unfinished.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(picker.Items.Count==3 && Equals(picker.SelectedValue,work.SelectedValue) && picker.SelectedValue is "T1",
+                "compact selection after restoring completed tasks");
+            picker.SelectedValue="T9";
             screen.Capture("narrow.png");
             screen.Click("NavToggle");
             Check(screen.Control<Border>("Navigation").Visibility==Visibility.Collapsed,"sidebar toggle");
