@@ -43,9 +43,32 @@ internal static class HostCheck
         Console.WriteLine("PASS chat URLs, project text limits, Unicode normalization and model vs effort case rules.");
     }
 
+    private static async Task CheckPlanSelection(string root)
+    {
+        var options=new LaunchOptions("codex","default",root,null);
+        await using var projects=new ProjectCoordinator(options);
+        var plans=new PlanDispatch(options,projects);
+        using var cancelled=new CancellationTokenSource();
+        cancelled.Cancel();
+        for (int fields=0;fields<16;fields++)
+        {
+            try
+            {
+                await plans.ExecuteSelectedAsync((fields&1)!=0?"draft":null,(fields&2)!=0?1:null,
+                    (fields&4)!=0?"project":null,(fields&8)!=0?root:null,cancelled.Token);
+                throw new InvalidOperationException($"unexpected plan execution for mask {fields}");
+            }
+            catch (OperationCanceledException) when (fields==3) { }
+            catch (InvalidOperationException e) when (fields==12 && e.Message.Contains("antigravity")) { }
+            catch (ArgumentException e) when (fields is not (3 or 12) && e.Message.Contains("draftId、revision")) { }
+        }
+        Check(new ProjectPanel(root).Runs().Count==0,"selecting an incomplete plan created a draft");
+    }
+
     internal static async Task<int> Run(string root,string exe)
     {
         CheckIdentifiers();
+        await CheckPlanSelection(Path.Combine(root,"selectors"));
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct=limit.Token;
         var workspace=Path.Combine(root,"同一工程");
