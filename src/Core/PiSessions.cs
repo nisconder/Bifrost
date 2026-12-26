@@ -48,7 +48,6 @@ internal sealed record PiNotice(string Origin,string Draft,string Project,string
 internal sealed class PiSessions : SqliteStore
 {
     private const string FileName = "pi-sessions.sqlite";
-    private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     private const int LiveMs = 15000;
     private const int LaunchMs = 45000;
     private const string Columns = "chat,state,seen,model,effort,issue";
@@ -56,10 +55,7 @@ internal sealed class PiSessions : SqliteStore
     internal PiSessions(string root, bool readOnly = false) : base(root, FileName, readOnly)
     {
         if (readOnly) return;
-        using var db = Open();
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = """
-            PRAGMA journal_mode=WAL;
+        Initialize("""
             CREATE TABLE IF NOT EXISTS sessions(
                 folder TEXT NOT NULL, chat TEXT NOT NULL, instance TEXT, state TEXT NOT NULL, seen INTEGER NOT NULL,
                 model TEXT, effort TEXT, issue TEXT, PRIMARY KEY(folder,chat));
@@ -73,15 +69,14 @@ internal sealed class PiSessions : SqliteStore
             CREATE TABLE IF NOT EXISTS preferences(folder TEXT PRIMARY KEY,model TEXT,effort TEXT);
             CREATE TABLE IF NOT EXISTS refusals(origin TEXT NOT NULL,draft TEXT NOT NULL,agent TEXT NOT NULL,
                 task TEXT NOT NULL,signal INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(origin,draft,agent,task,signal));
-            """;
-        cmd.ExecuteNonQuery();
-        using var tx=db.BeginTransaction();
-        if (!HasReportedWorkspace(tx)) Execute(tx,"ALTER TABLE notices ADD COLUMN workspace TEXT");
-        tx.Commit();
+            """, tx =>
+        {
+            if (!HasReportedWorkspace(tx)) Execute(tx,"ALTER TABLE notices ADD COLUMN workspace TEXT");
+        });
     }
 
     private static bool HasReportedWorkspace(SqliteTransaction tx) =>
-        Scalar(tx,"SELECT 1 FROM pragma_table_info('notices') WHERE name='workspace'") is not null;
+        HasColumn(tx,"notices","workspace");
 
     internal static string ChatId(string id) =>
         Regex.IsMatch(id, @"\A[A-Za-z0-9](?:[A-Za-z0-9._-]{0,198}[A-Za-z0-9])?\z")
@@ -114,7 +109,7 @@ internal sealed class PiSessions : SqliteStore
     {
         if (!File.Exists(Path.Combine(root, FileName))) return [];
         var reader = new PiSessions(root, true);
-        return reader.InTransaction(tx => Scalar(tx, "SELECT 1 FROM sqlite_master WHERE name='sessions'") is null
+        return reader.InTransaction(tx => !HasSchema(tx,"sessions")
             ? [] : Select(tx, "SELECT " + Columns + " FROM sessions WHERE folder=$p0 ORDER BY seen DESC", Decode, Folder(folder)), true);
     }
 
@@ -189,7 +184,7 @@ internal sealed class PiSessions : SqliteStore
     {
         if (!File.Exists(Path.Combine(root,FileName))) return [];
         return new PiSessions(root,true).InTransaction<List<PiModel>>(tx=>
-            Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='model_lists'") is not null &&
+            HasSchema(tx,"model_lists") &&
             Scalar(tx,"SELECT choices FROM model_lists WHERE folder=$p0 ORDER BY at DESC LIMIT 1",Folder(workspace)) is string json
             ? JsonSerializer.Deserialize<List<PiModel>>(json)??[] : [],true);
     }
@@ -198,9 +193,9 @@ internal sealed class PiSessions : SqliteStore
     {
         if (!File.Exists(Path.Combine(root,FileName))) return InferenceSettings.Inherit;
         return new PiSessions(root,true).InTransaction(tx=>
-            Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='preferences'") is null ? InferenceSettings.Inherit :
+            !HasSchema(tx,"preferences") ? InferenceSettings.Inherit :
             Select(tx,"SELECT model,effort FROM preferences WHERE folder=$p0",
-                r=>new InferenceSettings(r.IsDBNull(0)?null:r.GetString(0),r.IsDBNull(1)?null:r.GetString(1)),Folder(workspace))
+                r=>new InferenceSettings(Optional(r,0),Optional(r,1)),Folder(workspace))
                 .SingleOrDefault()??InferenceSettings.Inherit,true);
     }
 
@@ -268,15 +263,15 @@ internal sealed class PiSessions : SqliteStore
         var db=new PiSessions(root,true);
         var receipts=db.InTransaction<List<PiReceipt>>(tx=>
         {
-            if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='notices'") is null) return [];
+            if (!HasSchema(tx,"notices")) return [];
             // Viewing a pre-upgrade database must not migrate it or invent a workspace receipt.
             string column=HasReportedWorkspace(tx)?"workspace":"NULL";
             return Select(tx,$"""
                 SELECT task,signal,at,model,effort,issue,{column} FROM notices
                 WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND chat=$p3 ORDER BY at DESC,rowid DESC
                 """,r=>new PiReceipt(r.GetString(0),r.GetInt64(1),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(2)),
-                r.IsDBNull(3)?null:r.GetString(3),r.IsDBNull(4)?null:r.GetString(4),r.IsDBNull(5)?null:r.GetString(5))
-                { ReportedWorkspace=r.IsDBNull(6)?null:r.GetString(6) },
+                Optional(r,3),Optional(r,4),Optional(r,5))
+                { ReportedWorkspace=Optional(r,6) },
                 origin,draft.DraftId,delivery.Agent,chat);
         },true);
         var own=tasks?.Where(t=>t.Task.Assignee==delivery.Agent).ToList()??[];
@@ -290,7 +285,7 @@ internal sealed class PiSessions : SqliteStore
             .ToDictionary(g=>g.Key,g=>g.First() with { FirstAt=g.Skip(1).LastOrDefault()?.At });
         var receipt=active is null?receipts.FirstOrDefault():latest.GetValueOrDefault(active.Task.Id);
         string? refusal=active is null?null:db.InTransaction(tx=>
-            Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='refusals'") is null ? null :
+            !HasSchema(tx,"refusals") ? null :
             Scalar(tx,"""
                 SELECT reason FROM refusals WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND task=$p3
                 AND signal>=$p4 ORDER BY signal DESC LIMIT 1

@@ -31,8 +31,7 @@ public static class GrokDesktopIntake
     {
         private const string Columns="origin,draft,project,agent,chat,stage,at,generation";
         private static Entry Decode(SqliteDataReader r)=>new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),
-            r.IsDBNull(4)?null:r.GetString(4),r.GetString(5),r.GetInt64(6),r.IsDBNull(7)?null:r.GetString(7));
-        private static long Now=>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Optional(r,4),r.GetString(5),r.GetInt64(6),Optional(r,7));
 
         internal void Arm(string folder,string server,string agent,string origin,PlanProgress p,string? previous) => InTransaction(tx=>
         {
@@ -51,7 +50,7 @@ public static class GrokDesktopIntake
                 folder,server,agent,origin,p.DraftId,p.RunProject,Now);
         });
 
-        private static bool Exists(SqliteTransaction tx)=>Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='intake'") is not null;
+        private static bool Exists(SqliteTransaction tx)=>HasSchema(tx,"intake");
         internal Entry? Current(string folder,string server,string agent)=>InTransaction(tx=>Exists(tx)?
             Select(tx,"SELECT "+Columns+" FROM intake WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND stage NOT LIKE 'retired%'",Decode,folder,server,agent).SingleOrDefault():null,true);
         internal List<Entry> ForRun(string origin,string draft)=>InTransaction(tx=>

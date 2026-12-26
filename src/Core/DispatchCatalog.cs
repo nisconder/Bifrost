@@ -77,10 +77,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
         root = dataRoot;
         Origin = origin;
         if (readOnly) return;
-        using var db = Open();
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = """
-            PRAGMA journal_mode=WAL;
+        Initialize("""
             CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL,
                 spec TEXT NOT NULL, created INTEGER NOT NULL);
             CREATE UNIQUE INDEX IF NOT EXISTS adopted_project ON drafts(json_extract(spec,'$.Project'))
@@ -136,22 +133,22 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 server TEXT NOT NULL,at INTEGER NOT NULL,host_step INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS desktop_links(ticket TEXT NOT NULL REFERENCES wakes(ticket),kind TEXT NOT NULL,
                 requested INTEGER NOT NULL,issue TEXT,PRIMARY KEY(ticket,kind));
-            """;
-        cmd.ExecuteNonQuery();
-        using var migration=db.BeginTransaction();
-        if (Scalar(migration,"SELECT 1 FROM pragma_table_info('drafts') WHERE name='workspace'") is null)
+            """, Migrate);
+    }
+
+    private static void Migrate(SqliteTransaction migration)
+    {
+        if (!HasColumn(migration,"drafts","workspace"))
             Execute(migration,"ALTER TABLE drafts ADD COLUMN workspace TEXT");
-        if (Scalar(migration,"SELECT 1 FROM pragma_table_info('continuations') WHERE name='attempts'") is null)
+        if (!HasColumn(migration,"continuations","attempts"))
         {
             Execute(migration,"ALTER TABLE continuations ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
             // The previous version did not count attempts. Preserve its already-sent reminders.
             Execute(migration,"UPDATE continuations SET attempts=2 WHERE state IN ('sent','uncertain')");
         }
         Execute(migration,"CREATE INDEX IF NOT EXISTS drafts_workspace ON drafts(workspace,created)");
-        migration.Commit();
     }
 
-    private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     internal bool CheckManagedJoin(string id,string agent,string host,PiConnection? pi=null) => InTransaction(tx =>
     {
         if (Scalar(tx,"SELECT 1 FROM drafts WHERE id=$p0",id) is null) return false;
@@ -446,23 +443,24 @@ internal sealed partial class DispatchCatalog : SqliteStore
             if (view.State=="complete" && tasks?.Any(t=>t.State!="done")==true) view=view with {State="running"};
             if (view.State=="running" && tasks is {Count:>0} && tasks.All(t=>t.State=="done") && handoff?.AllSubmittedByOwners==true)
                 view=view with {State="complete"};
-            var interrupted=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='turn_interruptions'") is null?[]:
+            var interrupted=!HasSchema(tx,"turn_interruptions")?[]:
                 Select(tx,"SELECT w.agent FROM wakes w JOIN turn_interruptions i ON i.ticket=w.ticket AND i.detail=w.detail WHERE w.draft=$p0",r=>r.GetString(0),view.DraftId);
-            var desktop=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='desktop_links'") is null ? [] : Select(tx,"""
+            var desktop=!HasSchema(tx,"desktop_links") ? [] : Select(tx,"""
                 SELECT w.agent,MAX(l.kind='workspace' AND l.requested),MAX(l.kind='chat' AND l.requested),GROUP_CONCAT(l.issue,' ')
                 FROM wakes w JOIN desktop_links l ON l.ticket=w.ticket WHERE w.draft=$p0 GROUP BY w.agent
-                """,r=>new KeyValuePair<string,DesktopVisibility>(r.GetString(0),new(r.GetBoolean(1),r.GetBoolean(2),OptionalText(r,3))),view.DraftId);
+                """,r=>new KeyValuePair<string,DesktopVisibility>(r.GetString(0),new(r.GetBoolean(1),r.GetBoolean(2),Optional(r,3))),view.DraftId);
             var visibility=desktop.ToDictionary();
-            var denied=Origin!="codex" || Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='start_denials'") is null
+            var denied=Origin!="codex" || !HasSchema(tx,"start_denials")
                 ? new Dictionary<string,StartPermissionDenial>() : Select(tx,"""
                     SELECT w.agent,s.server,s.at,s.host_step FROM wakes w JOIN start_denials s ON s.ticket=w.ticket
                     WHERE w.draft=$p0 AND s.attempt=w.attempts AND w.state IN ('sent','uncertain')
                     """,r=>new KeyValuePair<string,StartPermissionDenial>(r.GetString(0),
                         new(r.GetString(1),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(2)),r.GetInt32(3))),view.DraftId).ToDictionary();
-            var efforts=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='codex_reasoning'") is null ? new Dictionary<string,string>() :
-                Select(tx,"SELECT w.agent,r.effort FROM codex_reasoning r JOIN wakes w ON w.ticket=r.ticket WHERE w.draft=$p0",r=>new KeyValuePair<string,string>(r.GetString(0),r.GetString(1)),view.DraftId).ToDictionary();
-            var models=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='codex_models'") is null ? new Dictionary<string,string>() :
-                Select(tx,"SELECT w.agent,r.model FROM codex_models r JOIN wakes w ON w.ticket=r.ticket WHERE w.draft=$p0",r=>new KeyValuePair<string,string>(r.GetString(0),r.GetString(1)),view.DraftId).ToDictionary();
+            Dictionary<string,string> Reported(string table, string column) => !HasSchema(tx,table) ? [] :
+                Select(tx,$"SELECT w.agent,r.{column} FROM {table} r JOIN wakes w ON w.ticket=r.ticket WHERE w.draft=$p0",
+                    r => KeyValuePair.Create(r.GetString(0),r.GetString(1)),view.DraftId).ToDictionary();
+            var efforts = Reported("codex_reasoning","effort");
+            var models = Reported("codex_models","model");
             var rows=Select(tx,"""
                 SELECT w.agent,w.chat,w.state,w.attempts,w.detail,d.destination,
                     (SELECT prev.draft FROM wakes prev JOIN drafts p ON p.id=prev.draft
@@ -473,24 +471,30 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 """,r=>
                 {
                     string agent=r.GetString(0),chat=r.GetString(1),state=r.GetString(2);
-                    string host=view.Content.Targets.Single(t=>t.Agent==agent).Host;
-                    bool native=HarnessHost.Describe(host).NativeChatWake;
+                    var target = view.Content.Targets.Single(t => t.Agent == agent);
+                    bool native = HarnessHost.Describe(target.Host).NativeChatWake;
+                    bool joined = activity?.Members.Any(m => m.Name == agent && m.Host == target.Host) == true;
                     if (state=="complete" && view.State=="running" && tasks?.Any(t=>t.Task.Assignee==agent && t.State!="done")==true)
                         state="queued";
-                    if (!native && state=="awaiting_join" && activity?.Members.Any(m=>m.Name==agent && m.Host==host)==true) state="started";
-                    string? destination=IsDedicated(chat)?chat:r.IsDBNull(5)?null:r.GetString(5);
-                    return new ChatDelivery(agent,!native || IsDedicated(chat)?null:chat,state,r.GetInt32(3),
-                        r.IsDBNull(4)?null:r.GetString(4),destination is null?null:TargetTitle(destination,view.Content.Workspace??"",agent,host,view.Content.Targets.Single(t=>t.Agent==agent).Slot),host,
-                        r.IsDBNull(6)?null:r.GetString(6)){TurnInterrupted=interrupted.Contains(agent),Desktop=visibility.GetValueOrDefault(agent),ReportedEffort=efforts.GetValueOrDefault(agent),ReportedModel=models.GetValueOrDefault(agent),
-                        SentAt=state=="sent"?DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(7)):null,
-                        StartDenied=activity?.Members.Any(m=>m.Name==agent && m.Host==host)==true?null:denied.GetValueOrDefault(agent)};
+                    if (!native && state=="awaiting_join" && joined) state="started";
+                    bool dedicated = IsDedicated(chat);
+                    string? destination = dedicated ? chat : Optional(r,5);
+                    string? title = destination is null ? null :
+                        TargetTitle(destination,view.Content.Workspace??"",agent,target.Host,target.Slot);
+                    return new ChatDelivery(agent,!native || dedicated ? null : chat,state,r.GetInt32(3),
+                        Optional(r,4), title, target.Host, Optional(r,6)) {
+                        TurnInterrupted = interrupted.Contains(agent), Desktop = visibility.GetValueOrDefault(agent),
+                        ReportedEffort = efforts.GetValueOrDefault(agent), ReportedModel = models.GetValueOrDefault(agent),
+                        SentAt = state=="sent" ? DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(7)) : null,
+                        StartDenied = joined ? null : denied.GetValueOrDefault(agent)
+                    };
                 },view.DraftId);
             var beat = (long?)Scalar(tx,"SELECT beat FROM sidecar WHERE id=1");
             return new PlanProgress(view.DraftId,view.Revision,view.RunProject,view.State,beat >= Now - 15000,rows,view.State=="draft"?view.Content:null,tasks,
                 ContinuationReceipts(tx,view.DraftId),handoff,activity,view.Content.Division,view.Content.Project,view.Content.Workspace,view.Content.Coordinator)
                 { ReasoningEffort=view.Content.ReasoningEffort,Model=view.Content.Model,CoordinatorHost=view.Content.CoordinatorHost,
                     CoordinatorConversationId=view.Content.PiCoordinatorSession is {} piChat?piChat:
-                    Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='coordinator_returns'") is null?null:
+                    !HasSchema(tx,"coordinator_returns")?null:
                     (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",view.DraftId) };
         },true);
         if (board is null && progress.State is ("running" or "complete")) return Status(id,readOnly);

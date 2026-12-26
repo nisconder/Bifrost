@@ -88,12 +88,12 @@ internal sealed partial class DispatchCatalog
     private static List<ContinuationReceipt> ContinuationReceipts(SqliteTransaction tx,string id)
     {
         if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='continuations'") is null) return [];
-        string attempts=Scalar(tx,"SELECT 1 FROM pragma_table_info('continuations') WHERE name='attempts'") is null?"0":"c.attempts";
+        string attempts=!HasColumn(tx,"continuations","attempts")?"0":"c.attempts";
         return Select(tx,$"""
             SELECT w.agent,c.task,c.signal,c.state,c.detail,{attempts} FROM continuations c JOIN wakes w ON w.ticket=c.ticket
             WHERE w.draft=$p0 ORDER BY c.signal,c.task
             """,r=>new ContinuationReceipt(r.GetString(0),r.GetString(1),r.GetInt64(2),r.GetString(3),
-                r.IsDBNull(4)?null:r.GetString(4),r.GetInt32(5)),id);
+                Optional(r,4),r.GetInt32(5)),id);
     }
 
     private void ReconcileContinuations(PlanProposal draft,ProjectStore board,string? expediteAgent=null)

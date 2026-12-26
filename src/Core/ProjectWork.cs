@@ -16,7 +16,6 @@ internal sealed partial class ProjectStore
     }
     private const string EventFields = "seq,kind,actor,recipient,task,reference,body";
     private const string EventEvidence = "(SELECT data FROM delivery_evidence d WHERE d.seq=events.seq)";
-    private static string? Optional(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
     private static ProjectEvent ReadEvent(SqliteDataReader r) =>
         new(r.GetInt64(0),r.GetString(1),r.GetString(2),Optional(r,3),Optional(r,4),Optional(r,5),r.GetString(6),
             r.FieldCount>7 && !r.IsDBNull(7)?JsonSerializer.Deserialize<TaskEvidence>(r.GetString(7)):null);
@@ -24,9 +23,12 @@ internal sealed partial class ProjectStore
         new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),Optional(r,5));
     private const string QuestionFields = "id,task,asker,recipient,question,answer";
 
+    private static WorkQuestion? Question(SqliteTransaction tx, string id) =>
+        Select(tx,$"SELECT {QuestionFields} FROM questions WHERE id=$p0",ReadQuestion,id).SingleOrDefault();
+
     private static TaskReview? LatestReview(SqliteTransaction tx,string id)
     {
-        if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='task_reviews'") is null) return null;
+        if (!HasSchema(tx,"task_reviews")) return null;
         return Select(tx,"SELECT r.completion,r.request,e.body FROM task_reviews r JOIN events e ON e.seq=r.request WHERE r.task=$p0 ORDER BY r.request DESC LIMIT 1",
             r=>new TaskReview(r.GetInt64(0),r.GetInt64(1),r.GetString(2)),id).SingleOrDefault();
     }
@@ -39,7 +41,7 @@ internal sealed partial class ProjectStore
         if (row is null) return null;
         string[] deps = Select(tx,"SELECT needs FROM deps WHERE task=$p0 ORDER BY needs",r => r.GetString(0),id).ToArray();
         TaskEvidence? evidence=null;
-        if (row.State=="done" && Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='delivery_evidence'") is not null &&
+        if (row.State=="done" && HasSchema(tx,"delivery_evidence") &&
             Scalar(tx,"SELECT d.data FROM events e JOIN delivery_evidence d ON d.seq=e.seq WHERE e.kind='completed' AND e.task=$p0",id) is string data)
             evidence=JsonSerializer.Deserialize<TaskEvidence>(data);
         bool hasTime=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_clock'") is not null;
@@ -83,8 +85,9 @@ internal sealed partial class ProjectStore
         Event(tx,"native_action",actor,lead,task,null,action);
         return true;
     });
-    internal bool Finished() => InTransaction(tx => Scalar(tx,
-        "SELECT 1 FROM plan WHERE id=1 AND NOT EXISTS(SELECT 1 FROM tasks WHERE state!='done')") is not null,true);
+    private static bool Finished(SqliteTransaction tx) => Scalar(tx,
+        "SELECT 1 FROM plan WHERE id=1 AND NOT EXISTS(SELECT 1 FROM tasks WHERE state!='done')") is not null;
+    internal bool Finished() => InTransaction(Finished, true);
     internal long ReturnSignal(string owner) => InTransaction(tx=>(long)Scalar(tx,"""
         SELECT COALESCE(MAX(seq),0) FROM events WHERE actor!=$p0 AND
         (kind='completed' OR (kind IN ('question','answer','block_update','message') AND recipient=$p0)) AND
@@ -102,27 +105,22 @@ internal sealed partial class ProjectStore
             WHERE e.kind='completed' ORDER BY e.seq
             """,r=>new { Task=r.GetString(0), Actor=r.GetString(1), Host=Optional(r,2), Seq=r.GetInt64(3) })
             .ToDictionary(e=>e.Task);
-        var receipts=new List<OwnerSubmission>();
-        foreach (var item in approved.Tasks)
+        OwnerSubmission Submission(WorkItem item, bool original)
         {
-            var receipt=completed.GetValueOrDefault(item.Id);
-            string host=item.Assignee==approved.Coordinator?approved.CoordinatorHost:approved.Targets.Single(t=>t.Agent==item.Assignee).Host;
-            receipts.Add(new(item.Id,item.Assignee,host,
-                byId.GetValueOrDefault(item.Id)?.State??"missing",receipt?.Actor,receipt?.Host,receipt?.Seq));
+            var delivery = completed.GetValueOrDefault(item.Id);
+            var owner = item.Assignee;
+            string host = owner == approved.Coordinator ? approved.CoordinatorHost :
+                original ? approved.Targets.Single(t => t.Agent == owner).Host :
+                approved.Targets.FirstOrDefault(t => t.Agent == owner)?.Host ??
+                (string?)Scalar(tx,"SELECT host FROM members WHERE name=$p0",owner) ?? "unbound";
+            return new(item.Id, owner, host, byId.GetValueOrDefault(item.Id)?.State ?? "missing",
+                delivery?.Actor, delivery?.Host, delivery?.Seq);
         }
-        var extra=work.Select(w=>w.Task.Id).Except(approved.Tasks.Select(t=>t.Id)).ToArray();
-        var added=new List<OwnerSubmission>();
-        foreach (string id in extra)
-        {
-            var row=byId[id];
-            string owner=row.Task.Assignee;
-            var receipt=completed.GetValueOrDefault(id);
-            string host=owner==approved.Coordinator?approved.CoordinatorHost:
-                approved.Targets.FirstOrDefault(t=>t.Agent==owner)?.Host ??
-                (string?)Scalar(tx,"SELECT host FROM members WHERE name=$p0",owner)??"unbound";
-            added.Add(new(id,owner,host,row.State,receipt?.Actor,receipt?.Host,receipt?.Seq));
-        }
-        return (work,new OriginalHandoff(receipts,extra){AdditionalSubmissions=added},Activity(tx,approved.Coordinator,work));
+        var extra = work.Select(w => w.Task.Id).Except(approved.Tasks.Select(t => t.Id)).ToArray();
+        var handoff = new OriginalHandoff(approved.Tasks.Select(t => Submission(t,true)).ToList(), extra) {
+            AdditionalSubmissions = extra.Select(id => Submission(byId[id].Task,false)).ToList()
+        };
+        return (work, handoff, Activity(tx, approved.Coordinator, work));
     },true);
 
     internal ProjectView Snapshot(string actor) => InTransaction(tx =>
@@ -162,10 +160,7 @@ internal sealed partial class ProjectStore
             if (recipient is not null) RequireRecipient(tx,recipient);
             CheckFileHandoff(tx,text);
             if (task is not null && Scalar(tx,"SELECT 1 FROM tasks WHERE id=$p0",task) is null) throw new ArgumentException("未找到引用的任务。");
-            Event(tx,kind,actor,recipient,task,key,text);
-            long seq=Revision(tx);
-            SaveEvidence(tx,seq,data);
-            return seq;
+            return Event(tx,kind,actor,recipient,task,key,text,data);
         });
     }
 
@@ -190,8 +185,7 @@ internal sealed partial class ProjectStore
             // Keep the original sequence, author, timestamp, text and evidence. Older readers expect one current completion.
             Execute(tx,"UPDATE events SET kind='previous_delivery' WHERE seq=$p0",completionEvent);
             Execute(tx,"UPDATE tasks SET state='queued',result=NULL WHERE id=$p0",task);
-            Event(tx,"message",actor,row.Task.Assignee,task,null,feedback);
-            long request=Revision(tx);
+            long request=Event(tx,"message",actor,row.Task.Assignee,task,null,feedback);
             Execute(tx,"INSERT INTO task_reviews(completion,task,request) VALUES($p0,$p1,$p2)",completionEvent,task,request);
             return request;
         });
@@ -215,8 +209,7 @@ internal sealed partial class ProjectStore
             if (row.State != "running") throw new InvalidOperationException("只有已领取且仍在执行的任务可以提交结果。");
             CheckFileHandoff(tx,result);
             Execute(tx,"UPDATE tasks SET state='done',result=$p1 WHERE id=$p0",task,result);
-            Event(tx,"completed",actor,null,task,null,result);
-            SaveEvidence(tx,Revision(tx),data);
+            Event(tx,"completed",actor,null,task,null,result,data);
             return "done";
         });
     }
@@ -228,7 +221,7 @@ internal sealed partial class ProjectStore
         return InTransaction(tx =>
         {
             var row = Owned(tx,task,actor);
-            var prior = Select(tx,$"SELECT {QuestionFields} FROM questions WHERE id=$p0",ReadQuestion,id).SingleOrDefault();
+            var prior = Question(tx,id);
             if (prior is not null)
             {
                 if (prior.TaskId != task || prior.AskedBy != actor || prior.To != to || prior.Question != question)
@@ -250,7 +243,7 @@ internal sealed partial class ProjectStore
         Body(answer);
         return InTransaction(tx =>
         {
-            var question = Select(tx,$"SELECT {QuestionFields} FROM questions WHERE id=$p0",ReadQuestion,id).SingleOrDefault()
+            var question = Question(tx,id)
                 ?? throw new ArgumentException("未找到此问题。");
             if (question.To != actor) throw new InvalidOperationException("此问题发给了另一位成员。");
             if (!resolved)
@@ -336,11 +329,8 @@ internal sealed partial class ProjectStore
             (recipient=$p1 OR (recipient IS NULL AND actor!=$p1)) ORDER BY seq LIMIT 64
             """,ReadEvent,start,actor);
         long cursor = events.Count == 64 ? events[^1].Seq : high;
-        string status;
-        if (packet is not null) status = running is null ? "work" : "resume";
-        else if (events.Count != 0) status = "events";
-        else if (Plan(tx) is not null && Scalar(tx,"SELECT 1 FROM tasks WHERE state!='done' LIMIT 1") is null) status = "complete";
-        else status = "idle";
+        string status = packet is not null ? running is null ? "work" : "resume" :
+            events.Count > 0 ? "events" : Finished(tx) ? "complete" : "idle";
         return new WorkTurn(status,cursor,packet,events);
     });
 }

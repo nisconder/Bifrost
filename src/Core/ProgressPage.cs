@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace HarnessBridge;
 
-internal static class ProgressPage
+internal sealed class ProgressPage
 {
     private sealed record DetailLine(string Text,string? Url=null);
     private sealed record TaskRowView(string Id,string Assignee,string State,string Timing,string Evidence,List<DetailLine> Details);
@@ -15,10 +15,10 @@ internal static class ProgressPage
     private sealed record CanonicalState(string DraftId,string? Project,string? Workspace,string State,bool Finished,
         long EventRevision,long CatalogRevision,string Stage,string Headline,string? Problem,string Next,
         string? WorkspaceAccess,string? AntigravityWorkspace,List<PeerView> Peers,List<TaskRowView> Tasks,List<HistoryRowView> History);
-    private sealed record LiveSnapshot(string DraftId,string? Project,string? Workspace,string State,bool Finished,
-        long Generation,long EventRevision,long CatalogRevision,string Fingerprint,long UpdatedAtMs,string UpdatedAtText,
-        string Stage,string Headline,string? Problem,string Next,string? WorkspaceAccess,string? AntigravityWorkspace,
-        List<PeerView> Peers,List<TaskRowView> Tasks,List<HistoryRowView> History);
+    private readonly CanonicalState canonical;
+    private readonly string path;
+    internal string Fingerprint { get; }
+    internal bool FilesPresent => File.Exists(path) && File.Exists(StateScriptPath(path));
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -103,30 +103,22 @@ internal static class ProgressPage
             d.Stage,d.Headline,d.Problem,d.Next,d.WorkspaceAccess,d.AntigravityWorkspace,peers,tasks,history);
     }
 
-    internal static string Fingerprint(PlanProgress p,bool finished,long eventRevision,long catalogRevision)
+    internal ProgressPage(PlanProgress progress, bool finished, long eventRevision, long catalogRevision)
     {
-        var canonical=BuildCanonical(p,finished,eventRevision,catalogRevision);
-        byte[] bytes=JsonSerializer.SerializeToUtf8Bytes(canonical,JsonOptions);
-        return Convert.ToHexStringLower(SHA256.HashData(bytes));
+        path = progress.Display!.Page;
+        canonical = BuildCanonical(progress, finished, eventRevision, catalogRevision);
+        Fingerprint = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(canonical, JsonOptions)));
     }
 
-    internal static void Write(PlanProgress p)
+    internal void Write(long generation)
     {
-        bool finished=DispatchCatalog.IsEffectivelyComplete(p);
-        long eventRev=p.Display?.EventRevision??0;
-        long catalogRev=p.Display?.CatalogRevision??0;
-        Write(p,1,eventRev,catalogRev,Fingerprint(p,finished,eventRev,catalogRev),finished);
-    }
-
-    internal static void Write(PlanProgress p,long generation,long eventRevision,long catalogRevision,string fingerprint,bool finished)
-    {
-        var d=p.Display!;
-        var now=DateTimeOffset.Now;
-        var canonical=BuildCanonical(p,finished,eventRevision,catalogRevision);
-        var snapshot=new LiveSnapshot(canonical.DraftId,canonical.Project,canonical.Workspace,canonical.State,canonical.Finished,
-            generation,eventRevision,catalogRevision,fingerprint,now.ToUnixTimeMilliseconds(),Time(now),
-            canonical.Stage,canonical.Headline,canonical.Problem,canonical.Next,canonical.WorkspaceAccess,canonical.AntigravityWorkspace,
-            canonical.Peers,canonical.Tasks,canonical.History);
+        var now = DateTimeOffset.Now;
+        var snapshot = new {
+            canonical.DraftId, canonical.Project, canonical.Workspace, canonical.State, canonical.Finished,
+            generation, canonical.EventRevision, canonical.CatalogRevision, Fingerprint, UpdatedAtMs = now.ToUnixTimeMilliseconds(),
+            UpdatedAtText = Time(now), canonical.Stage, canonical.Headline, canonical.Problem, canonical.Next,
+            canonical.WorkspaceAccess, canonical.AntigravityWorkspace, canonical.Peers, canonical.Tasks, canonical.History
+        };
 
         var rows=new StringBuilder();
         foreach (var row in canonical.Tasks)
@@ -159,16 +151,16 @@ internal static class ProgressPage
             events.Append($"<li><time>{H(e.Time)}</time><span>{H(e.Summary)}</span></li>");
 
         var problem=canonical.Problem is null?"":$"<p id='problem' class='problem'>{H(canonical.Problem)}</p>";
-        string refreshNote=finished?" · 按事件实时刷新（无脚本兜底：每 15 秒检查追加任务）":" · 按事件实时刷新（无脚本兜底：每 6 秒自动刷新）";
-        int noscriptRefresh=finished?15:6;
-        string stateFileName=Path.GetFileName(StateScriptPath(d.Page));
+        string refreshNote=canonical.Finished?" · 按事件实时刷新（无脚本兜底：每 15 秒检查追加任务）":" · 按事件实时刷新（无脚本兜底：每 6 秒自动刷新）";
+        int noscriptRefresh=canonical.Finished?15:6;
+        string stateFileName=Path.GetFileName(StateScriptPath(path));
         string stateJson=JsonSerializer.Serialize(snapshot,JsonOptions).Replace("<","\\u003c",StringComparison.Ordinal);
         string stateScript="window.__hbProgress&&window.__hbProgress("+stateJson+");\n";
         string stateFileJson=JsonSerializer.Serialize(stateFileName,JsonOptions);
 
         string html=$$"""
             <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><noscript><meta http-equiv='refresh' content='{{noscriptRefresh}}'></noscript>
-            <title>{{H(p.Project)}} · 派工进度</title>
+            <title>{{H(canonical.Project)}} · 派工进度</title>
             <style>
             :root{color-scheme:light;--ink:#152d3d;--sub:#4a6070;--line:#cedbe0;--sea:#006f66;--issue:#973c20}*{box-sizing:border-box}
             body{margin:0;background:#eef4f6;color:var(--ink);font:16px/1.55 "Inter","Microsoft YaHei UI",sans-serif}main{max-width:920px;margin:28px auto;padding:clamp(18px,4vw,46px);background:white;border-top:6px solid var(--sea)}
@@ -178,141 +170,127 @@ internal static class ProgressPage
             section{margin:24px 0}.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{border-bottom:1px solid var(--line);padding:9px;vertical-align:top}
             thead{background:#f2f6f7}th{font-weight:600}time,footer{color:var(--sub);font-size:13px}ol{padding:0;list-style:none}li{display:grid;grid-template-columns:210px 1fr;gap:12px;padding:7px 0;border-top:1px solid var(--line)}a{color:#005d75}a:focus-visible{outline:3px solid var(--sea)}
             #stale{color:var(--issue);font-weight:700}footer{border-top:1px solid var(--line);padding-top:13px}@media(max-width:620px){main{margin:0}li{grid-template-columns:1fr;gap:2px}th,td{padding:7px 5px} }
-            </style><main id="app" data-hb-generation="{{generation}}" data-hb-event-rev="{{eventRevision}}" data-hb-catalog-rev="{{catalogRevision}}" data-hb-fingerprint="{{H(fingerprint)}}" data-hb-stage="{{H(canonical.Stage)}}" data-hb-state="{{H(canonical.State)}}"><h1>{{H(p.Project)}}</h1><p class="path">{{H(p.Workspace)}}</p>
+            </style><main id="app" data-hb-generation="{{generation}}" data-hb-event-rev="{{canonical.EventRevision}}" data-hb-catalog-rev="{{canonical.CatalogRevision}}" data-hb-fingerprint="{{H(Fingerprint)}}" data-hb-stage="{{H(canonical.Stage)}}" data-hb-state="{{H(canonical.State)}}"><h1>{{H(canonical.Project)}}</h1><p class="path">{{H(canonical.Workspace)}}</p>
             <div id="stage-box" class="state {{H(canonical.Stage)}}"><h2 id="headline">{{H(canonical.Headline)}}</h2>{{problem}}<p id="next-text">{{H(canonical.Next)}}</p></div>
             <p id="stale" role="status"></p><div id="peers">{{peers}}</div><p id="workspace-access">{{H(canonical.WorkspaceAccess)}}</p>
             <p id="agy-workspace">{{H(canonical.AntigravityWorkspace)}}</p>
             <section><h2>任务与交付</h2><div class="scroll"><table><thead><tr><th>任务</th><th>负责人</th><th>最近确认的状态</th><th>解锁 → 首次领取</th><th>交付回执</th></tr></thead><tbody id="tasks-body">{{rows}}</tbody></table></div></section>
-            <section id="timeline-section"{{(events.Length==0?" hidden":"")}}><h2>最近的投递记录</h2><ol id="timeline-list">{{events}}</ol></section><footer>最近更新 <time id="updated-time">{{H(Time(now))}}</time> · 修订 #<span id="rev-num">{{eventRevision}}</span><span id="refresh-note">{{refreshNote}}</span></footer></main>
+            <section id="timeline-section"{{(events.Length==0?" hidden":"")}}><h2>最近的投递记录</h2><ol id="timeline-list">{{events}}</ol></section><footer>最近更新 <time id="updated-time">{{H(Time(now))}}</time> · 修订 #<span id="rev-num">{{canonical.EventRevision}}</span><span id="refresh-note">{{refreshNote}}</span></footer></main>
             <script>
             (function(){
-              var stateFile={{stateFileJson}};
-              var current={{stateJson}};
-              var seq=0,pending=null;
-              var app=document.getElementById('app');
-              var stageBox=document.getElementById('stage-box');
-              var headline=document.getElementById('headline');
-              var nextText=document.getElementById('next-text');
-              var staleEl=document.getElementById('stale');
-              var peersEl=document.getElementById('peers');
-              var accessEl=document.getElementById('workspace-access');
-              var agyEl=document.getElementById('agy-workspace');
-              var tasksBody=document.getElementById('tasks-body');
-              var timelineSec=document.getElementById('timeline-section');
-              var timelineList=document.getElementById('timeline-list');
-              var updatedEl=document.getElementById('updated-time');
-              var revEl=document.getElementById('rev-num');
-              var noteEl=document.getElementById('refresh-note');
-              function safeHref(u){return typeof u==='string'&&(u.indexOf('codex://')===0||u.indexOf('https://')===0||u.indexOf('http://')===0);}
-              function isStale(next){
-                if(!next||next.draftId!==current.draftId)return true;
-                if(next.generation<current.generation)return true;
-                if(next.generation===current.generation){
-                  if(next.eventRevision<current.eventRevision)return true;
-                  if(next.eventRevision===current.eventRevision&&next.catalogRevision<current.catalogRevision)return true;
+              const stateFile={{stateFileJson}}, byId=id=>document.getElementById(id);
+              const app=byId('app'), stage=byId('stage-box'), tasks=byId('tasks-body'), peers=byId('peers');
+              let current={{stateJson}}, seq=0, pending=false, timer;
+              const text=(id,value)=>byId(id).textContent=value??'';
+              function add(parent,tag,value,attrs={}){
+                const el=Object.assign(document.createElement(tag),attrs);
+                el.textContent=value??'';
+                parent.append(el);
+                return el;
+              }
+              const safeHref=url=>typeof url==='string' && /^(codex|https?):\/\//.test(url);
+              function showPeer(p){
+                const title=add(peers,'p');
+                add(title,'b',p.who);
+                title.append(' · '+p.stateLabel+' · 投递尝试 '+p.attempts+' 次');
+                for(const [href,label] of [[p.projectUrl,'打开 Codex 工程'],[p.chatUrl,'查看原 Codex 聊天']]){
+                  if(!safeHref(href))continue;
+                  title.append(' · ');
+                  add(title,'a',label,{href});
                 }
-                return false;
+                if(p.antigravityChat)add(peers,'p',p.antigravityChat,{className:'path'});
+                if(p.isCodex){
+                  add(peers,'p','Codex 模型 · 计划 '+p.plannedModel+' · 宿主回执 '+p.reportedModel);
+                  add(peers,'p','Codex 思考深度 · 计划 '+p.plannedEffort+' · 宿主回执 '+p.reportedEffort);
+                }
+                if(p.desktopIssue)add(peers,'p',p.desktopIssue,{className:'problem'});
+              }
+              function showTasks(rows){
+                const open=new Set(Array.from(tasks.querySelectorAll('details[open]'),el=>el.dataset.task));
+                tasks.replaceChildren();
+                for(const row of rows){
+                  const tr=add(tasks,'tr');
+                  add(tr,'th',row.id,{scope:'row'});
+                  for(const value of [row.assignee,row.state,row.timing])add(tr,'td',value);
+                  const cell=add(tr,'td',row.evidence);
+                  if(!row.details?.length)continue;
+                  const details=add(cell,'details','',{open:open.has(row.id)});
+                  details.dataset.task=row.id;
+                  add(details,'summary','动作与交付详情');
+                  for(const {text,url} of row.details){
+                    const line=add(details,'p');
+                    if(safeHref(url)||typeof url==='string' && /^file:\/\/\/[A-Za-z]:\//i.test(url))add(line,'a',text,{href:url});
+                    else line.textContent=text;
+                  }
+                }
               }
               function checkStaleBanner(){
-                if(!current.finished&&Date.now()-current.updatedAtMs>45000){
-                  staleEl.textContent='超过 45 秒未收到服务更新。这里显示最后确认的状态，当前进度待核实。';
-                }else{staleEl.textContent='';}
+                text('stale',!current.finished && Date.now()-current.updatedAtMs>45000
+                  ?'超过 45 秒未收到服务更新。这里显示最后确认的状态，当前进度待核实。':'');
               }
-              function render(next){
-                if(isStale(next))return;
-                var unchanged=next.fingerprint===current.fingerprint&&next.generation===current.generation;
+              window.__hbProgress=next=>{
+                if(!next || next.draftId!==current.draftId)return;
+                for(const key of ['generation','eventRevision','catalogRevision']){
+                  if(next[key]<current[key])return;
+                  if(next[key]!==current[key])break;
+                }
+                const unchanged=next.fingerprint===current.fingerprint && next.generation===current.generation;
                 current=next;
-                updatedEl.textContent=next.updatedAtText||'';
+                text('updated-time',next.updatedAtText);
                 checkStaleBanner();
                 if(unchanged)return;
-                app.setAttribute('data-hb-generation',String(next.generation));
-                app.setAttribute('data-hb-event-rev',String(next.eventRevision));
-                app.setAttribute('data-hb-catalog-rev',String(next.catalogRevision));
-                app.setAttribute('data-hb-fingerprint',next.fingerprint||'');
-                app.setAttribute('data-hb-stage',next.stage||'');
-                app.setAttribute('data-hb-state',next.state||'');
-                stageBox.className='state '+(next.stage||'');
-                headline.textContent=next.headline||'';
-                var prob=document.getElementById('problem');
-                if(next.problem){
-                  if(!prob){prob=document.createElement('p');prob.id='problem';prob.className='problem';stageBox.insertBefore(prob,nextText);}
-                  prob.textContent=next.problem;
-                }else if(prob){prob.remove();}
-                nextText.textContent=next.next||'';
-                peersEl.textContent='';
-                (next.peers||[]).forEach(function(peer){
-                  var p=document.createElement('p');
-                  var b=document.createElement('b');b.textContent=peer.who;p.appendChild(b);
-                  p.appendChild(document.createTextNode(' · '+peer.stateLabel+' · 投递尝试 '+peer.attempts+' 次'));
-                  if(safeHref(peer.projectUrl)){p.appendChild(document.createTextNode(' · '));var a1=document.createElement('a');a1.href=peer.projectUrl;a1.textContent='打开 Codex 工程';p.appendChild(a1);}
-                  if(safeHref(peer.chatUrl)){p.appendChild(document.createTextNode(' · '));var a2=document.createElement('a');a2.href=peer.chatUrl;a2.textContent='查看原 Codex 聊天';p.appendChild(a2);}
-                  peersEl.appendChild(p);
-                  if(peer.antigravityChat){var chat=document.createElement('p');chat.className='path';chat.textContent=peer.antigravityChat;peersEl.appendChild(chat);}
-                  if(peer.isCodex){var pm=document.createElement('p');pm.textContent='Codex 模型 · 计划 '+peer.plannedModel+' · 宿主回执 '+peer.reportedModel;peersEl.appendChild(pm);var pe=document.createElement('p');pe.textContent='Codex 思考深度 · 计划 '+peer.plannedEffort+' · 宿主回执 '+peer.reportedEffort;peersEl.appendChild(pe);}
-                  if(peer.desktopIssue){var pi=document.createElement('p');pi.className='problem';pi.textContent=peer.desktopIssue;peersEl.appendChild(pi);}
-                });
-                accessEl.textContent=next.workspaceAccess||'';
-                agyEl.textContent=next.antigravityWorkspace||'';
-                var expanded=new Set(Array.from(tasksBody.querySelectorAll('details[open]')).map(function(el){return el.dataset.task;}));
-                tasksBody.textContent='';
-                (next.tasks||[]).forEach(function(row){
-                  var tr=document.createElement('tr');
-                  var th=document.createElement('th');th.setAttribute('scope','row');th.textContent=row.id;tr.appendChild(th);
-                  [row.assignee,row.state,row.timing,row.evidence].forEach(function(v){var td=document.createElement('td');td.textContent=v||'';tr.appendChild(td);});
-                  if(row.details && row.details.length){
-                    var detail=document.createElement('details');detail.dataset.task=row.id;detail.open=expanded.has(row.id);
-                    var label=document.createElement('summary');label.textContent='动作与交付详情';detail.appendChild(label);
-                    row.details.forEach(function(line){
-                      var entry=document.createElement('p');
-                      if(safeHref(line.url)||typeof line.url==='string' && /^file:\/\/\/[A-Za-z]:\//i.test(line.url)){
-                        var link=document.createElement('a');link.href=line.url;link.textContent=line.text;entry.appendChild(link);
-                      }else{entry.textContent=line.text;}
-                      detail.appendChild(entry);
-                    });
-                    tr.lastElementChild.appendChild(detail);
-                  }
-                  tasksBody.appendChild(tr);
-                });
-                timelineList.textContent='';
-                var hist=next.history||[];
-                timelineSec.hidden=hist.length===0;
-                hist.forEach(function(item){
-                  var li=document.createElement('li');
-                  var tm=document.createElement('time');tm.textContent=item.time;li.appendChild(tm);
-                  var sp=document.createElement('span');sp.textContent=item.summary;li.appendChild(sp);
-                  timelineList.appendChild(li);
-                });
-                revEl.textContent=String(next.eventRevision);
-                noteEl.textContent=next.finished?' · 按事件实时刷新（无脚本兜底：每 15 秒检查追加任务）':' · 按事件实时刷新（无脚本兜底：每 6 秒自动刷新）';
-              }
-              window.__hbProgress=render;
+                Object.assign(app.dataset,{hbGeneration:next.generation,hbEventRev:next.eventRevision,
+                  hbCatalogRev:next.catalogRevision,hbFingerprint:next.fingerprint||'',hbStage:next.stage||'',hbState:next.state||''});
+                stage.className='state '+(next.stage||'');
+                text('headline',next.headline);
+                const problem=byId('problem');
+                if(!next.problem)problem?.remove();
+                else if(problem)problem.textContent=next.problem;
+                else byId('next-text').before(add(stage,'p',next.problem,{id:'problem',className:'problem'}));
+                text('next-text',next.next);
+                peers.replaceChildren();
+                (next.peers||[]).forEach(showPeer);
+                text('workspace-access',next.workspaceAccess);
+                text('agy-workspace',next.antigravityWorkspace);
+                showTasks(next.tasks||[]);
+                const timeline=byId('timeline-list');
+                timeline.replaceChildren();
+                byId('timeline-section').hidden=!next.history?.length;
+                for(const item of next.history||[]){
+                  const li=add(timeline,'li');
+                  add(li,'time',item.time);
+                  add(li,'span',item.summary);
+                }
+                text('rev-num',next.eventRevision);
+                text('refresh-note',next.finished?' · 按事件实时刷新（无脚本兜底：每 15 秒检查追加任务）':' · 按事件实时刷新（无脚本兜底：每 6 秒自动刷新）');
+              };
               function poll(){
+                clearTimeout(timer);
                 if(pending)return;
-                var s=document.createElement('script');
-                s.async=true;
-                s.src=stateFile+'?r='+(++seq)+'&t='+Date.now();
-                pending=s;
-                var done=function(){if(pending===s)pending=null;s.remove();schedule();};
-                s.onload=done;s.onerror=function(){checkStaleBanner();done();};
-                document.head.appendChild(s);
+                pending=true;
+                const script=document.createElement('script');
+                script.src=stateFile+'?r='+(++seq)+'&t='+Date.now();
+                script.onload=script.onerror=()=>{
+                  pending=false;
+                  script.remove();
+                  checkStaleBanner();
+                  schedule();
+                };
+                document.head.append(script);
               }
-              var timer=null;
-              function schedule(){
-                if(timer)clearTimeout(timer);
-                timer=setTimeout(poll,document.hidden?1500:300);
-              }
-              document.addEventListener('visibilitychange',function(){if(!document.hidden){if(timer)clearTimeout(timer);poll();} });
-              window.addEventListener('focus',function(){if(timer)clearTimeout(timer);poll();});
+              function schedule(){timer=setTimeout(poll,document.hidden?1500:300);}
+              document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+              window.addEventListener('focus',poll);
               checkStaleBanner();
               schedule();
             })();
             </script></html>
             """;
 
-        string dir=Path.GetDirectoryName(d.Page)!;
+        string dir=Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(dir);
-        AtomicWrite(StateScriptPath(d.Page), stateScript, p.DraftId);
-        AtomicWrite(d.Page, html, p.DraftId);
+        AtomicWrite(StateScriptPath(path), stateScript, canonical.DraftId);
+        AtomicWrite(path, html, canonical.DraftId);
     }
 
     private static void AtomicWrite(string destination,string content,string draftId)

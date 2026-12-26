@@ -9,10 +9,7 @@ internal sealed partial class ProjectStore : SqliteStore
     public ProjectStore(string directory,bool readOnly=false) : base(directory,"project.sqlite",readOnly)
     {
         if (readOnly) return;
-        using var db = Open();
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = """
-            PRAGMA journal_mode=WAL;
+        Initialize("""
             CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, host TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
                 ack INTEGER NOT NULL DEFAULT 0, port INTEGER, instance TEXT, wake_token TEXT);
             CREATE TABLE IF NOT EXISTS planned_hosts(name TEXT PRIMARY KEY,host TEXT NOT NULL);
@@ -43,8 +40,7 @@ internal sealed partial class ProjectStore : SqliteStore
             CREATE INDEX IF NOT EXISTS reviews_by_task ON task_reviews(task,request DESC);
             CREATE TABLE IF NOT EXISTS wake_baseline(id INTEGER PRIMARY KEY CHECK(id=1),seq INTEGER NOT NULL);
             INSERT OR IGNORE INTO wake_baseline(id,seq) SELECT 1,COALESCE(MAX(seq),0) FROM events;
-            """;
-        cmd.ExecuteNonQuery();
+            """);
     }
 
     internal static string Name(string? value)
@@ -61,9 +57,15 @@ internal sealed partial class ProjectStore : SqliteStore
         return value;
     }
 
-    private static void Event(SqliteTransaction tx, string kind, string from, string? to, string? task, string? reference, string body)
-        => Execute(tx, "INSERT INTO events(kind,actor,recipient,task,reference,body) VALUES($p0,$p1,$p2,$p3,$p4,$p5)",
-            kind, from, to, task, reference, body);
+    private static long Event(SqliteTransaction tx, string kind, string from, string? to, string? task,
+        string? reference, string body, string? evidence = null)
+    {
+        long seq = (long)Scalar(tx, """
+            INSERT INTO events(kind,actor,recipient,task,reference,body) VALUES($p0,$p1,$p2,$p3,$p4,$p5) RETURNING seq
+            """, kind, from, to, task, reference, body)!;
+        if (evidence is not null) Execute(tx,"INSERT INTO delivery_evidence(seq,data) VALUES($p0,$p1)",seq,evidence);
+        return seq;
+    }
 
     internal string Join(string name, string host, ProjectRoute route,string? project=null) => InTransaction(tx =>
     {

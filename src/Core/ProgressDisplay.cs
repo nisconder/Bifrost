@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using System.Text.Json;
 
 namespace HarnessBridge;
 
@@ -26,9 +27,9 @@ internal sealed partial class DispatchCatalog
     });
     internal bool MayWrite(string id,string folder)=>InTransaction(tx=>
         Scalar(tx,"SELECT workspace FROM run_workspace_access WHERE draft=$p0",id) is string allowed && CodexAppServer.SameFolder(allowed,folder),true);
-    internal void SandboxReceipt(string id,string chat,System.Text.Json.JsonElement response)
+    internal void SandboxReceipt(string id,string chat,JsonElement response)
     {
-        if (!response.TryGetProperty("sandbox",out var sandbox) || sandbox.ValueKind!=System.Text.Json.JsonValueKind.Object ||
+        if (!response.TryGetProperty("sandbox",out var sandbox) || sandbox.ValueKind!=JsonValueKind.Object ||
             !sandbox.TryGetProperty("type",out var type) || type.GetString() is not { } policy) return;
         InTransaction(tx=>Execute(tx,"INSERT INTO sandbox_receipts(draft,chat,policy,at) VALUES($p0,$p1,$p2,$p3) ON CONFLICT(draft) DO UPDATE SET chat=excluded.chat,policy=excluded.policy,at=excluded.at",id,chat,policy,Now));
     }
@@ -45,7 +46,7 @@ internal sealed partial class DispatchCatalog
     private string? AntigravityWorkspace(PlanProgress p)
     {
         if (p.Workspace is not {} folder || Origin!="antigravity" || p.CoordinatorHost=="pi") return null;
-        string? chat=InTransaction(tx=>Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='coordinator_returns'") is null?null:
+        string? chat=InTransaction(tx=>!HasSchema(tx,"coordinator_returns")?null:
             (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",p.DraftId),true);
         var paths=chat is not null && File.Exists(Path.Combine(root,FileName("codex")))
             ? new DispatchCatalog(root,true).ReportedFolders(chat) : null;
@@ -65,79 +66,42 @@ internal sealed partial class DispatchCatalog
 
     private static long SnapshotEventRevision(PlanProgress p)
     {
-        long max = 0;
-        static void Bump(ref long cur, long? value) { if (value is long v && v > cur) cur = v; }
+        long latest = 0;
+        void Track(long? sequence) { if (sequence > latest) latest = sequence.Value; }
         foreach (var task in p.Tasks ?? [])
         {
-            Bump(ref max, task.Timing?.Ready?.Event);
-            Bump(ref max, task.Timing?.Claimed?.Event);
-            Bump(ref max, task.Timing?.Completed?.Event);
+            Track(task.Timing?.Ready?.Event);
+            Track(task.Timing?.Claimed?.Event);
+            Track(task.Timing?.Completed?.Event);
         }
-        foreach (var handoff in p.OriginalHandoff?.Tasks ?? [])
-            Bump(ref max, handoff.CompletionEvent);
-        foreach (var cont in p.Continuations ?? [])
-            Bump(ref max, cont.EventSequence);
-        if (p.Activity is { } act)
-        {
-            foreach (var a in act.LastActions) Bump(ref max,a.Event);
-            foreach (var q in act.Questions)
-            {
-                Bump(ref max, q.QuestionEvent);
-                Bump(ref max, q.AnswerEvent);
-            }
-            foreach (var msg in act.RecentMessages)
-                Bump(ref max, msg.Seq);
-            foreach (var h in act.Handoffs)
-                Bump(ref max, h.Sequence);
-        }
-        return max;
+        foreach (var item in p.OriginalHandoff?.Tasks ?? []) Track(item.CompletionEvent);
+        foreach (var item in p.Continuations ?? []) Track(item.EventSequence);
+        if (p.Activity is not {} a) return latest;
+        foreach (var action in a.LastActions) Track(action.Event);
+        foreach (var question in a.Questions) Track(question.AnswerEvent is {} n ? Math.Max(n,question.QuestionEvent) : question.QuestionEvent);
+        foreach (var message in a.RecentMessages) Track(message.Seq);
+        foreach (var handoff in a.Handoffs) Track(handoff.Sequence);
+        return latest;
     }
 
-    private string BoardFilePath(string runProject) =>
-        Path.Combine(root, "projects", ProjectCoordinator.ProjectScope(runProject), "project.sqlite");
-
-    private (long MaxSeq, bool HasUnfinished) ReadBoardState(string runProject)
+    // The board may be missing, or temporarily unavailable while another process upgrades it.
+    private T InspectBoard<T>(string project, Func<SqliteTransaction,T> query) where T : struct
     {
-        string dbPath = BoardFilePath(runProject);
-        if (!File.Exists(dbPath)) return (0, false);
-        try
-        {
-            var builder = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadOnly, DefaultTimeout = 2 };
-            using var db = new SqliteConnection(builder.ToString());
-            db.Open();
-            using var cmd = db.CreateCommand();
-            cmd.CommandText = "SELECT COALESCE((SELECT MAX(seq) FROM events),0), EXISTS(SELECT 1 FROM tasks WHERE state!='done')";
-            using var reader = cmd.ExecuteReader();
-            return reader.Read() ? (reader.GetInt64(0), reader.GetInt64(1) != 0) : (0, false);
-        }
-        catch (SqliteException) { return (0, false); }
-        catch (IOException) { return (0, false); }
+        string path = Path.Combine(root, "projects", ProjectCoordinator.ProjectScope(project), "project.sqlite");
+        if (!File.Exists(path)) return default;
+        try { return new SqliteStore(path, readOnly:true, timeout:2, pragmas:"PRAGMA query_only=ON").InTransaction(query,true); }
+        catch (Exception e) when (e is SqliteException or IOException) { return default; }
     }
 
-    private long AssignedEventRevisionForTasks(PlanProgress p)
-    {
-        if (p.Tasks is not { Count: > 0 } tasks) return 0;
-        string dbPath = BoardFilePath(p.RunProject);
-        if (!File.Exists(dbPath)) return 0;
-        try
-        {
-            var builder = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadOnly, DefaultTimeout = 2 };
-            using var db = new SqliteConnection(builder.ToString());
-            db.Open();
-            using var cmd = db.CreateCommand();
-            var placeholders = new string[tasks.Count];
-            for (int i = 0; i < tasks.Count; i++)
-            {
-                string name = "$t" + i;
-                placeholders[i] = name;
-                cmd.Parameters.AddWithValue(name, tasks[i].Task.Id);
-            }
-            cmd.CommandText = $"SELECT COALESCE(MAX(seq),0) FROM events WHERE kind='assigned' AND task IN ({string.Join(",", placeholders)})";
-            return Convert.ToInt64(cmd.ExecuteScalar() ?? 0L);
-        }
-        catch (SqliteException) { return 0; }
-        catch (IOException) { return 0; }
-    }
+    private (long MaxSeq, bool HasUnfinished) ReadBoardState(string project) => InspectBoard(project, tx => Select(tx,
+        "SELECT COALESCE((SELECT MAX(seq) FROM events),0), EXISTS(SELECT 1 FROM tasks WHERE state!='done')",
+        r => (r.GetInt64(0),r.GetBoolean(1))).Single());
+
+    private long AssignedEventRevisionForTasks(PlanProgress p) => p.Tasks is not { Count: > 0 } tasks ? 0 :
+        InspectBoard(p.RunProject, tx => (long)Scalar(tx, """
+            SELECT COALESCE(MAX(seq),0) FROM events
+            WHERE kind='assigned' AND task IN (SELECT value FROM json_each($p0))
+            """, JsonSerializer.Serialize(tasks.Select(t => t.Task.Id)))!);
 
     internal ProgressDisplay DescribeProgress(PlanProgress p)
     {
@@ -147,14 +111,14 @@ internal sealed partial class DispatchCatalog
             if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress_events'") is null)
                 return (new List<ProgressEvent>(), 0L);
             var list=Select(tx,"SELECT at,agent,state,detail FROM progress_events WHERE draft=$p0 ORDER BY id DESC LIMIT 12",
-                r=>new ProgressEvent(DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(0)),r.GetString(1),r.GetString(2),OptionalText(r,3)),p.DraftId);
+                r=>new ProgressEvent(DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(0)),r.GetString(1),r.GetString(2),Optional(r,3)),p.DraftId);
             long maxId=Convert.ToInt64(Scalar(tx,"SELECT COALESCE(MAX(id),0) FROM progress_events WHERE draft=$p0",p.DraftId) ?? 0L);
             return (list, maxId);
         },true);
         long eventRev = Math.Max(SnapshotEventRevision(p), AssignedEventRevisionForTasks(p));
         string? access=InTransaction(tx=>
         {
-            if (Origin!="antigravity" || Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='sandbox_receipts'") is null) return null;
+            if (Origin!="antigravity" || !HasSchema(tx,"sandbox_receipts")) return null;
             string? actual=(string?)Scalar(tx,"SELECT policy FROM sandbox_receipts WHERE draft=$p0",p.DraftId);
             bool granted=Scalar(tx,"SELECT 1 FROM run_workspace_access WHERE draft=$p0",p.DraftId) is not null;
             return (actual,granted) switch
@@ -245,30 +209,16 @@ internal sealed partial class DispatchCatalog
         return View("working","已接单，等待下一项任务","任务按原计划的依赖顺序领取。");
     }
 
-    private static string? OptionalText(Microsoft.Data.Sqlite.SqliteDataReader r,int index)=>r.IsDBNull(index)?null:r.GetString(index);
 
     private static void EnsurePageMetaColumns(SqliteTransaction tx)
     {
-        if (Scalar(tx,"SELECT 1 FROM pragma_table_info('progress_pages') WHERE name='board_rev'") is null)
-            Execute(tx,"ALTER TABLE progress_pages ADD COLUMN board_rev INTEGER NOT NULL DEFAULT 0");
-        if (Scalar(tx,"SELECT 1 FROM pragma_table_info('progress_pages') WHERE name='catalog_rev'") is null)
-            Execute(tx,"ALTER TABLE progress_pages ADD COLUMN catalog_rev INTEGER NOT NULL DEFAULT 0");
-        if (Scalar(tx,"SELECT 1 FROM pragma_table_info('progress_pages') WHERE name='generation'") is null)
-            Execute(tx,"ALTER TABLE progress_pages ADD COLUMN generation INTEGER NOT NULL DEFAULT 0");
-        if (Scalar(tx,"SELECT 1 FROM pragma_table_info('progress_pages') WHERE name='fingerprint'") is null)
-            Execute(tx,"ALTER TABLE progress_pages ADD COLUMN fingerprint TEXT");
-        if (Scalar(tx,"SELECT 1 FROM pragma_table_info('progress_pages') WHERE name='written_at'") is null)
-            Execute(tx,"ALTER TABLE progress_pages ADD COLUMN written_at INTEGER NOT NULL DEFAULT 0");
-    }
-
-    private static PageMeta? ReadPageMeta(SqliteTransaction tx,string draftId)
-    {
-        bool extended=Scalar(tx,"SELECT 1 FROM pragma_table_info('progress_pages') WHERE name='board_rev'") is not null;
-        if (!extended)
-            return Select(tx,"SELECT final FROM progress_pages WHERE draft=$p0",
-                r=>new PageMeta(r.GetInt64(0)!=0,0,0,0,null,0),draftId).SingleOrDefault();
-        return Select(tx,"SELECT final,board_rev,catalog_rev,generation,fingerprint,written_at FROM progress_pages WHERE draft=$p0",
-            r=>new PageMeta(r.GetInt64(0)!=0,r.GetInt64(1),r.GetInt64(2),r.GetInt64(3),OptionalText(r,4),r.GetInt64(5)),draftId).SingleOrDefault();
+        var existing = Select(tx, "SELECT name FROM pragma_table_info('progress_pages')", r => r.GetString(0));
+        foreach (string name in new[] { "board_rev", "catalog_rev", "generation", "fingerprint", "written_at" })
+        {
+            if (existing.Contains(name)) continue;
+            string type = name == "fingerprint" ? "TEXT" : "INTEGER NOT NULL DEFAULT 0";
+            Execute(tx, $"ALTER TABLE progress_pages ADD COLUMN {name} {type}");
+        }
     }
 
     internal void SavePage(PlanProgress progress) => TrySavePage(progress);
@@ -281,7 +231,7 @@ internal sealed partial class DispatchCatalog
         PlanProgress normalized = effectiveState == progress.State ? progress : progress with { State = effectiveState };
         long boardRev = Math.Max(progress.Display.EventRevision, SnapshotEventRevision(normalized));
         long catalogRev = progress.Display.CatalogRevision;
-        string fingerprint = ProgressPage.Fingerprint(normalized, effectiveComplete, boardRev, catalogRev);
+        var page = new ProgressPage(normalized, effectiveComplete, boardRev, catalogRev);
 
         return InTransaction(tx=>
         {
@@ -293,23 +243,21 @@ internal sealed partial class DispatchCatalog
             if (dbState != normalized.State && !(dbState == "complete" && normalized.State == "running" && (HasOpenTasks(normalized) || liveBoard.HasUnfinished)))
                 return false;
 
-            var saved = ReadPageMeta(tx, normalized.DraftId);
+            var saved = Select(tx, """
+                SELECT final,board_rev,catalog_rev,generation,fingerprint,written_at FROM progress_pages WHERE draft=$p0
+                """, r => new PageMeta(r.GetBoolean(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), Optional(r,4), r.GetInt64(5)),
+                normalized.DraftId).SingleOrDefault();
             if (saved is not null)
             {
-                if (boardRev < saved.BoardRev) return false;
-                if (boardRev == saved.BoardRev && catalogRev < saved.CatalogRev) return false;
-                if (boardRev == saved.BoardRev && !saved.Final && effectiveComplete && liveBoard.HasUnfinished) return false;
-
-                bool filesPresent = File.Exists(normalized.Display!.Page) && File.Exists(ProgressPage.StateScriptPath(normalized.Display.Page));
-                bool sameContent = saved.Fingerprint == fingerprint && saved.Final == effectiveComplete &&
-                                   saved.BoardRev == boardRev && saved.CatalogRev == catalogRev && filesPresent;
-                if (sameContent && (effectiveComplete || Now - saved.WrittenAt < 25_000))
-                    return false;
+                int order = (boardRev, catalogRev).CompareTo((saved.BoardRev, saved.CatalogRev));
+                if (order < 0) return false;
+                if (order == 0 && saved.Final == effectiveComplete && saved.Fingerprint == page.Fingerprint &&
+                    (effectiveComplete || Now - saved.WrittenAt < 25_000) && page.FilesPresent) return false;
             }
 
             long nextGeneration = (saved?.Generation ?? 0) + 1;
             long writtenAt = Now;
-            ProgressPage.Write(normalized, nextGeneration, boardRev, catalogRev, fingerprint, effectiveComplete);
+            page.Write(nextGeneration);
             Execute(tx,"""
                 INSERT INTO progress_pages(draft,final,board_rev,catalog_rev,generation,fingerprint,written_at)
                 VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6)
@@ -320,7 +268,7 @@ internal sealed partial class DispatchCatalog
                     generation=excluded.generation,
                     fingerprint=excluded.fingerprint,
                     written_at=excluded.written_at
-                """, normalized.DraftId, effectiveComplete ? 1 : 0, boardRev, catalogRev, nextGeneration, fingerprint, writtenAt);
+                """, normalized.DraftId, effectiveComplete ? 1 : 0, boardRev, catalogRev, nextGeneration, page.Fingerprint, writtenAt);
             return true;
         });
     }
@@ -336,15 +284,16 @@ internal sealed partial class DispatchCatalog
         // Only sweep a bounded, rate-limited slice of closed pages for legacy no-notification writers.
         if (Now < nextClosedPageAudit) return set.ToList();
         const int batchSize = 8;
-        bool extended=Scalar(tx,"SELECT 1 FROM pragma_table_info('progress_pages') WHERE name='board_rev'") is not null;
-        string closedQuery=extended
-            ? "SELECT d.rowid,p.draft,p.board_rev,d.spec FROM progress_pages p JOIN drafts d ON d.id=p.draft WHERE p.final=1 AND d.rowid>$p0 ORDER BY d.rowid LIMIT $p1"
-            : "SELECT d.rowid,p.draft,0,d.spec FROM progress_pages p JOIN drafts d ON d.id=p.draft WHERE p.final=1 AND d.rowid>$p0 ORDER BY d.rowid LIMIT $p1";
+        bool extended=HasColumn(tx,"progress_pages","board_rev");
+        string closedQuery=$"""
+            SELECT d.rowid,p.draft,{(extended ? "p.board_rev" : "0")},d.spec FROM progress_pages p
+            JOIN drafts d ON d.id=p.draft WHERE p.final=1 AND d.rowid>$p0 ORDER BY d.rowid LIMIT $p1
+            """;
         var batch=Select(tx,closedQuery,r=>(Row:r.GetInt64(0),Draft:r.GetString(1),BoardRev:r.GetInt64(2),Spec:r.GetString(3)),closedPageCursor,batchSize);
         foreach (var item in batch)
         {
             if (set.Contains(item.Draft)) continue;
-            var content=System.Text.Json.JsonSerializer.Deserialize<DraftContent>(item.Spec);
+            var content=JsonSerializer.Deserialize<DraftContent>(item.Spec);
             if (content is null) continue;
             string runProject=content.PublishedBoard ? content.Project : "HB-"+item.Draft;
             var live=ReadBoardState(runProject);

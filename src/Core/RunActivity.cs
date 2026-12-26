@@ -43,11 +43,6 @@ internal sealed partial class ProjectStore
             throw new InvalidOperationException("原交付已有不同的文件或权限记录。新版本请使用新的消息编号。");
     }
 
-    private static void SaveEvidence(SqliteTransaction tx,long seq,string? data)
-    {
-        if (data is not null) Execute(tx,"INSERT INTO delivery_evidence(seq,data) VALUES($p0,$p1)",seq,data);
-    }
-
     private static RunActivity Activity(SqliteTransaction tx,string lead,List<WorkStatus> tasks)
     {
         var members=Select(tx,"SELECT name,host FROM members ORDER BY name",r=>new AgentRole(r.GetString(0),r.GetString(1)));
@@ -67,7 +62,7 @@ internal sealed partial class ProjectStore
             """,ReadEvent,lead);
         messages.Reverse();
         var evidence=new List<HandoffEvent>();
-        bool hasEvidence=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='delivery_evidence'") is not null;
+        bool hasEvidence=HasSchema(tx,"delivery_evidence");
         if (hasEvidence)
             evidence=Select(tx,"""
                 SELECT e.seq,e.task,e.actor,m.host,e.kind,d.data FROM delivery_evidence d JOIN events e ON e.seq=d.seq
@@ -76,7 +71,7 @@ internal sealed partial class ProjectStore
                 """,r=>new HandoffEvent(r.GetInt64(0),r.GetString(1),r.GetString(2),r.GetString(3),
                     r.GetString(4) is "completed" or "previous_delivery"?"work_finish":"project_send",JsonSerializer.Deserialize<TaskEvidence>(r.GetString(5))!),lead);
         var open=tasks.Where(t=>t.State!="done").Select(t=>t.Task.Id).ToHashSet();
-        bool clocks=Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='event_clock'") is not null;
+        bool clocks=HasSchema(tx,"event_clock");
         string stamp=clocks?"(SELECT at FROM event_clock WHERE seq=e.seq)":"NULL";
         var actions=Select(tx,$"""
             SELECT e.task,e.actor,e.kind,e.seq,{stamp},substr(e.body,1,220) FROM events e JOIN
@@ -85,7 +80,7 @@ internal sealed partial class ProjectStore
             """,r=>new ObservedWork(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt64(3),
                 r.IsDBNull(4)?null:DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4)),r.GetString(5)),lead);
         var history=new List<DeliveryVersion>();
-        if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='task_reviews'") is not null)
+        if (HasSchema(tx,"task_reviews"))
             history=Select(tx,$"""
                 SELECT e.task,e.seq,e.actor,e.body,{(hasEvidence?"(SELECT data FROM delivery_evidence WHERE seq=e.seq)":"NULL")},r.request,msg.body FROM events e
                 LEFT JOIN task_reviews r ON r.completion=e.seq

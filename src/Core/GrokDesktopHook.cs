@@ -30,11 +30,11 @@ public static class GrokDesktopHook
         internal void Leave(string folder,string server,string agent,string chat,string generation)=>InTransaction(tx=>
             Execute(tx,"DELETE FROM standby WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND chat=$p3 AND generation=$p4",folder,server,agent,chat,generation));
         internal List<(string Agent,string Chat)> ListActive(string folder)=>InTransaction(tx=>
-            Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='standby'") is null?[]:Select(tx,
+            !HasSchema(tx,"standby")?[]:Select(tx,
                 "SELECT s.agent,s.chat FROM standby s JOIN listener l USING(folder,server,agent,chat) WHERE s.folder=$p0 AND s.seen>=$p1",
                 r=>(r.GetString(0),r.GetString(1)),folder,DateTimeOffset.UtcNow.AddSeconds(-15).ToUnixTimeMilliseconds()),true);
         internal List<(string Agent,string Signal,GrokDesktopObservation Seen)> Offers(string folder,string prefix)=>InTransaction(tx=>
-            Scalar(tx,"SELECT 1 FROM pragma_table_info('offered') WHERE name='at'") is null?[]:Select(tx,
+            !HasColumn(tx,"offered","at")?[]:Select(tx,
                 "SELECT agent,signal,chat,at FROM offered WHERE folder=$p0 AND signal LIKE $p1 AND at IS NOT NULL ORDER BY at DESC",
                 r=>(r.GetString(0),r.GetString(1),new GrokDesktopObservation("offered",r.GetString(2),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(3)))),folder,prefix+"%"),true);
 
@@ -44,7 +44,7 @@ public static class GrokDesktopHook
                 if ((string?)Scalar(tx,"SELECT chat FROM listener WHERE folder=$p0 AND server=$p1 AND agent=$p2",folder,server,agent)!=chat) return null;
                 var earlier=(string?)Scalar(tx,"SELECT prompt FROM offered WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND chat=$p3 AND generation=$p4",folder,server,agent,chat,generation);
                 if (earlier is not null) return earlier;
-                if(Scalar(tx,"SELECT 1 FROM pragma_table_info('offered') WHERE name='at'") is null)Execute(tx,"ALTER TABLE offered ADD COLUMN at INTEGER");
+                if(!HasColumn(tx,"offered","at"))Execute(tx,"ALTER TABLE offered ADD COLUMN at INTEGER");
                 return Execute(tx,"INSERT OR IGNORE INTO offered(folder,server,agent,chat,generation,signal,prompt,at) VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7)",folder,server,agent,chat,generation,signal,prompt,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())==1?prompt:null;
             });
     }

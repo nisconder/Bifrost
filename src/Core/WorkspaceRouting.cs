@@ -74,7 +74,7 @@ internal sealed partial class DispatchCatalog
             WHERE w.chat IN ($p0,$p1) AND d.state='running' AND w.state NOT IN ('complete','abandoned')
             ORDER BY w.rowid LIMIT 1
             """,destination,chat);
-        if (active is not null || Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='draft_routes'") is null) return active;
+        if (active is not null || !HasSchema(tx,"draft_routes")) return active;
         return (string?)Scalar(tx,"""
             SELECT d.id FROM draft_routes r JOIN drafts d ON d.id=r.draft
             LEFT JOIN dedicated_chats c ON c.destination=r.destination
@@ -152,7 +152,7 @@ internal sealed partial class DispatchCatalog
         return new(dedicated,candidates.Count==0?"no_workspace_chat":"dedicated_worker",candidates,TargetTitle(Destination(dedicated,folder),folder,agent,host));
     }
 
-    internal bool HasWorkspaceIndex() => InTransaction(tx=>Scalar(tx,"SELECT 1 FROM pragma_table_info('drafts') WHERE name='workspace'") is not null,true);
+    internal bool HasWorkspaceIndex() => InTransaction(tx=>HasColumn(tx,"drafts","workspace"),true);
     internal bool WorkspaceBoardFinished(string id) => Board(ReadDraft(id),true).Finished();
 
     internal TargetChoice Choices(string workspace,string agent,List<WorkspaceChat>? live=null) =>
@@ -189,7 +189,7 @@ internal sealed partial class DispatchCatalog
     internal string[]? ReportedFolders(string chat) => InTransaction(tx=>ReportedFolders(tx,chat),true);
 
     private static string[]? ReportedFolders(SqliteTransaction tx,string chat) =>
-        Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='chat_workspace_reports'") is not null &&
+        HasSchema(tx,"chat_workspace_reports") &&
         Scalar(tx,"SELECT paths FROM chat_workspace_reports WHERE chat=$p0",chat) is string json
             ? System.Text.Json.JsonSerializer.Deserialize<string[]>(json) : null;
 

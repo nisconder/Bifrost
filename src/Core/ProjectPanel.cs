@@ -131,20 +131,20 @@ internal sealed partial class DispatchCatalog
     internal List<PanelRun> PanelRuns(string? workspace) => InTransaction(tx=>
     {
         const string columns="SELECT id,json_extract(spec,'$.Project'),json_extract(spec,'$.Workspace'),revision,created,json_extract(spec,'$.CoordinatorHost'),state,COALESCE(json_extract(spec,'$.PublishedBoard'),0) FROM drafts ";
-        bool indexed=workspace is not null && Scalar(tx,"SELECT 1 FROM pragma_table_info('drafts') WHERE name='workspace'") is not null;
+        bool indexed=workspace is not null && HasColumn(tx,"drafts","workspace");
         string filter=workspace is null ? "" : indexed?"WHERE workspace=$p0 ":"WHERE json_extract(spec,'$.Workspace')=$p0 COLLATE NOCASE ";
         string sql=columns+filter+"ORDER BY created DESC,rowid DESC"+(workspace is null?" LIMIT 100":"");
-        return Select(tx,sql,r=>new PanelRun(Origin,r.GetString(0),r.GetString(1),OptionalText(r,2),
-            r.GetInt32(3),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4))) { CoordinatorHost=OptionalText(r,5)??Origin,
+        return Select(tx,sql,r=>new PanelRun(Origin,r.GetString(0),r.GetString(1),Optional(r,2),
+            r.GetInt32(3),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4))) { CoordinatorHost=Optional(r,5)??Origin,
                 CatalogState=r.GetString(6), Published=r.GetBoolean(7) },
             workspace is null?[]:[indexed?FolderKey(Folder(workspace)):Folder(workspace)]);
     },true);
 
     private static InferenceSettings WorkspaceSettings(SqliteTransaction tx,string folder)
     {
-        if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='workspace_inference'") is null) return InferenceSettings.Inherit;
+        if (!HasSchema(tx,"workspace_inference")) return InferenceSettings.Inherit;
         return Select(tx,"SELECT model,effort FROM workspace_inference WHERE workspace=$p0",
-            r=>new InferenceSettings(OptionalText(r,0),OptionalText(r,1)),FolderKey(Folder(folder))).SingleOrDefault()??InferenceSettings.Inherit;
+            r=>new InferenceSettings(Optional(r,0),Optional(r,1)),FolderKey(Folder(folder))).SingleOrDefault()??InferenceSettings.Inherit;
     }
 
     internal InferenceSettings WorkspaceSettings(string folder) => InTransaction(tx=>WorkspaceSettings(tx,folder),true);
@@ -173,7 +173,7 @@ internal sealed partial class ProjectStore
 {
     internal List<ObservedWork> PanelEvents(string lead) => InTransaction(tx=>
     {
-        if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE name='event_clock'") is null) return [];
+        if (!HasSchema(tx,"event_clock")) return [];
         return Select(tx,"""
             WITH activity AS (
               SELECT e.task,e.actor,e.kind,e.seq,c.at,
