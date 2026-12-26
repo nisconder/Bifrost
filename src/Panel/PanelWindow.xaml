@@ -6,6 +6,11 @@
     <Window.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries><ResourceDictionary Source="/HarnessBridge.Panel;component/PanelTheme.xaml"/></ResourceDictionary.MergedDictionaries>
+            <Style x:Key="OptionalText" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                <Style.Triggers>
+                    <Trigger Property="DataContext" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                </Style.Triggers>
+            </Style>
             <Style x:Key="ClearFilter" TargetType="Button" BasedOn="{StaticResource Plain}">
                 <Setter Property="DockPanel.Dock" Value="Right"/>
                 <Setter Property="ToolTip" Value="清空搜索"/>
@@ -365,11 +370,8 @@
                                                     <Ellipse Grid.Column="1" Width="10" Height="10" VerticalAlignment="Top" Margin="0,5,0,0" Stroke="White" StrokeThickness="2" Fill="{Binding Tone,Converter={StaticResource Hue}}"/>
                                                     <StackPanel Grid.Column="2" Margin="7,0,0,12">
                                                         <TextBlock Text="{Binding Text}" TextWrapping="Wrap" Foreground="#394969" FontSize="12.5"/>
-                                                        <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" FontSize="12" Foreground="#65728B">
-                                                            <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Sub}">
-                                                                <Style.Triggers><DataTrigger Binding="{Binding Detail}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
-                                                            </Style></TextBlock.Style>
-                                                        </TextBlock>
+                                                        <TextBlock DataContext="{Binding Detail}" Text="{Binding}" Style="{StaticResource OptionalText}"
+                                                            FontSize="12" Foreground="#65728B"/>
                                                     </StackPanel>
                                                 </Grid>
                                             </DataTemplate></ItemsControl.ItemTemplate>
@@ -416,11 +418,8 @@
                                                         <TextBlock Text="{Binding Heading}" Style="{StaticResource Section}"/>
                                                     </DockPanel>
                                                     <TextBlock Text="{Binding Result}" TextWrapping="Wrap" Foreground="#3F506C" LineHeight="21" Margin="0,10,0,0"/>
-                                                    <TextBlock Text="{Binding Review, StringFormat=退回原因  {0}}" TextWrapping="Wrap" Margin="0,9,0,0" Foreground="#A74437">
-                                                        <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
-                                                            <Style.Triggers><DataTrigger Binding="{Binding IsCurrent}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers>
-                                                        </Style></TextBlock.Style>
-                                                    </TextBlock>
+                                                    <TextBlock DataContext="{Binding Review}" Text="{Binding StringFormat=退回原因  {0}}" Style="{StaticResource OptionalText}"
+                                                        Margin="0,9,0,0" Foreground="#A74437"/>
                                                     <ItemsControl ItemsSource="{Binding Files}" ItemTemplate="{StaticResource FileRow}" Margin="0,5,0,0"/>
                                                 </StackPanel>
                                             </Border>
@@ -525,13 +524,8 @@
                                                             <ListBox x:Name="Models" SelectionChanged="PickModel" PreviewMouseLeftButtonUp="PickModel" ItemContainerStyle="{StaticResource ListRow}"
                                                                      AutomationProperties.Name="工作会话模型" IsTextSearchEnabled="True" TextSearch.TextPath="Name">
                                                                 <ListBox.ItemTemplate><DataTemplate><DockPanel ToolTip="{Binding Model}">
-                                                                    <b:Symbol Kind="check" DockPanel.Dock="Right" Foreground="{StaticResource Accent}" Margin="6,0,3,0">
-                                                                        <b:Symbol.Style><Style TargetType="b:Symbol" BasedOn="{StaticResource {x:Type b:Symbol}}">
-                                                                            <Style.Triggers><DataTrigger Binding="{Binding IsSelected,RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="False">
-                                                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                                            </DataTrigger></Style.Triggers>
-                                                                        </Style></b:Symbol.Style>
-                                                                    </b:Symbol>
+                                                                    <b:Symbol Kind="check" DockPanel.Dock="Right" Foreground="{StaticResource Accent}" Margin="6,0,3,0"
+                                                                        Visibility="{Binding IsSelected,RelativeSource={RelativeSource AncestorType=ListBoxItem},Converter={StaticResource When}}"/>
                                                                     <TextBlock Text="{Binding Name}" Style="{StaticResource Single}" FontWeight="SemiBold"/>
                                                                 </DockPanel></DataTemplate></ListBox.ItemTemplate>
                                                             </ListBox>
