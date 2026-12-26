@@ -91,6 +91,7 @@ internal static class HostCheck
         BusyRoutes(Path.Combine(root,"routes"),workspace);
         DirectedWake(Path.Combine(root,"receipt"));
         MixedReceipts(Path.Combine(root,"mixed"));
+        MixedJoins(Path.Combine(root,"joins"));
         LegacyRead(Path.Combine(root,"legacy"),workspace);
         Console.WriteLine("PASS three stdio adapters, ID-free confirmed workspace dispatch, host and owner pinning, versioned files, permission gate, downstream evidence, question and answer consumption, final release.");
         return 0;
@@ -169,6 +170,42 @@ internal static class HostCheck
             catalog.Status(draft.DraftId).Continuations!.Any(c=>c.State=="permission_blocked"),
             "a host-denied task received another automatic work prompt");
         Console.WriteLine("PASS lost native reminder retried once on the same ticket, bounded auto-resend, event cursor required for receipt.");
+    }
+
+    private static void MixedJoins(string root)
+    {
+        var catalog=new DispatchCatalog(root);
+        ChatTarget[] targets=[new("reader",Host:"cli"),new("absent",Host:"cli"),
+            new("matched",Guid.NewGuid().ToString("D")),new("other",Guid.NewGuid().ToString("D")),
+            new("busy",Guid.NewGuid().ToString("D")),new("missing",Guid.NewGuid().ToString("D"))];
+        var draft=catalog.SaveDraft("join","lead","p","c",targets.Select(t=>new WorkItem("task-"+t.Agent,t.Agent,"go","ok")).ToArray(),targets,null,null);
+        catalog.PublishApproved(catalog.Approve(draft.DraftId,1));
+        var path=Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(draft.RunProject));
+        var board=new ProjectStore(path);
+        foreach(var t in targets.Where(t=>t.Agent is not ("absent" or "missing")))
+            board.Join(t.Agent,t.Host,new(12341,t.Agent,"test"));
+        while(catalog.Claim() is {} job) catalog.MarkSend(job,"sent","pending");
+        static void Sql(string file,string statement)
+        {
+            using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=file}.ToString());
+            db.Open();
+            using var cmd=db.CreateCommand();
+            cmd.CommandText=statement;
+            cmd.ExecuteNonQuery();
+        }
+        // Old boards may include a member of the same name under a different host.
+        Sql(Path.Combine(path,"project.sqlite"),"UPDATE members SET host='different' WHERE name='other'");
+        Sql(Path.Combine(root,"dispatch.sqlite"),"""
+            INSERT INTO continuations(ticket,task,signal,due,state)
+            SELECT ticket,'task-busy',1,0,'sending' FROM wakes WHERE agent='busy'
+            """);
+        catalog.Reconcile();
+        catalog.Reconcile();
+        var jobs=catalog.Status(draft.DraftId,true).Deliveries.ToDictionary(job=>job.Agent);
+        Check(jobs["matched"] is {State:"started",Detail:null} && jobs["reader"].State=="started" &&
+            jobs["absent"].State=="awaiting_join" && new[]{"other","busy","missing"}.All(a=>jobs[a] is {State:"sent",Detail:"pending"}),
+            "reconciliation crossed hosts, confirmed absent workers or consumed an active continuation");
+        Console.WriteLine("PASS mixed native/MCP joins, mismatched identities, missing workers and in-flight continuations.");
     }
 
     private static void MixedReceipts(string root)
