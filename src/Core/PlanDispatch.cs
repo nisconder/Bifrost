@@ -103,28 +103,22 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         string folder=DispatchCatalog.Folder(workspace);
         if (agent is not null) agent=ProjectStore.Name(agent);
         RejectInputIf(waitSeconds is <0 or >45, "单次等候时间为 0 至 45 秒。");
-        var elapsed=System.Diagnostics.Stopwatch.StartNew();
-        while (true)
+        var open=await DispatchSignal.PollAsync(TimeSpan.FromSeconds(waitSeconds),750,ct,()=>
         {
-            ct.ThrowIfCancellationRequested();
-            var open=(from db in DispatchCatalog.Readers(Root,catalog.Peer).Prepend(catalog)
-                      from offer in db.Offers(folder,options.Side!,agent)
-                      where options.Side!="pi" || DispatchCatalog.MatchesPi(offer.Draft,offer.Agent,options.Pi)
-                      where !db.WorkspaceBoardFinished(offer.Draft)
-                      select (offer.Draft,offer.Agent,db.Origin)).ToArray();
-            if (agent is null && open.Select(o=>o.Agent).Distinct().ToArray() is { Length:>1 } roles)
-                throw new ArgumentException("本目录有多个适合本宿主的角色，请提供 agent："+string.Join("、",roles));
-            if (open.Length>0)
-            {
-                var (draft,role,origin)=open[0];
-                var participant=await projects.JoinAsync(draft.RunProject,role,ct);
-                new DispatchCatalog(Root,origin:origin).JoinedOffer(draft.DraftId,role);
-                return new("joined",draft.DraftId,participant);
-            }
-            var remaining=TimeSpan.FromSeconds(waitSeconds)-elapsed.Elapsed;
-            if (remaining<=TimeSpan.Zero) return new("timeout");
-            await Task.Delay(remaining<TimeSpan.FromMilliseconds(750)?remaining:TimeSpan.FromMilliseconds(750),ct);
-        }
+            var offers=(from db in DispatchCatalog.Readers(Root,catalog.Peer).Prepend(catalog)
+                        from offer in db.Offers(folder,options.Side!,agent)
+                        where options.Side!="pi" || DispatchCatalog.MatchesPi(offer.Draft,offer.Agent,options.Pi)
+                        where !db.WorkspaceBoardFinished(offer.Draft)
+                        select (offer.Draft,offer.Agent,db.Origin)).ToArray();
+            return (offers,offers.Length==0);
+        });
+        if (open.Length==0) return new("timeout");
+        if (agent is null && open.Select(o=>o.Agent).Distinct().ToArray() is { Length:>1 } roles)
+            throw new ArgumentException("本目录有多个适合本宿主的角色，请提供 agent："+string.Join("、",roles));
+        var (draft,role,origin)=open[0];
+        var participant=await projects.JoinAsync(draft.RunProject,role,ct);
+        new DispatchCatalog(Root,origin:origin).JoinedOffer(draft.DraftId,role);
+        return new("joined",draft.DraftId,participant);
     }
 
     private static TargetChoice JoinedTarget(string root,string workspace,string agent,string host)

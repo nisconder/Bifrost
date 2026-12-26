@@ -52,6 +52,25 @@ internal sealed class DispatchSignal : IDisposable
         finally { registration.Unregister(null); }
     }
 
+    // Always read once, including on a zero timeout. Polling repairs missed cross-process wakes.
+    internal static async Task<T> PollAsync<T>(TimeSpan timeout,int retryMs,CancellationToken ct,
+        Func<(T Result,bool Pending)> read,Func<Task>? listen=null,DispatchSignal? pulse=null)
+    {
+        var start=Stopwatch.GetTimestamp();
+        var interval=TimeSpan.FromMilliseconds(retryMs);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var signal=listen?.Invoke(); // Arm before the read so a commit cannot be missed before suspension.
+            var (result,pending)=read();
+            var left=pending ? timeout-Stopwatch.GetElapsedTime(start) : TimeSpan.Zero;
+            if (left<=TimeSpan.Zero) return result;
+            var delay=left<interval?left:interval;
+            try { await (signal?.WaitAsync(delay,ct) ?? pulse?.WaitAsync(delay,ct) ?? Task.Delay(delay,ct)); }
+            catch (TimeoutException) when (signal is not null) { }
+        }
+    }
+
     public void Dispose() => pulse.Dispose();
 }
 

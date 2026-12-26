@@ -7,10 +7,10 @@ public static class GrokDesktopHook
     private const string FileName="grok-listeners.sqlite";
     private sealed class Registrations(string root) : SqliteStore(root,FileName,readOnly:true)
     {
-        internal List<(string Agent,string Chat)> ListActive(string folder)=>Read(tx=>
-            !HasSchema(tx,"standby")?[]:Select(tx,
-                "SELECT s.agent,s.chat FROM standby s JOIN listener l USING(folder,server,agent,chat) WHERE s.folder=$p0 AND s.seen>=$p1",
-                r=>(r.GetString(0),r.GetString(1)),folder,Now-15_000));
+        internal Dictionary<string,string> Active(string folder)=>Read(tx=>!HasSchema(tx,"standby") ? [] : Select(tx,"""
+            SELECT s.agent,MIN(s.chat) FROM standby s JOIN listener l USING(folder,server,agent,chat)
+            WHERE s.folder=$p0 AND s.seen>=$p1 GROUP BY s.agent HAVING COUNT(DISTINCT s.chat)=1
+            """,r=>(r.GetString(0),r.GetString(1)),folder,Now-15_000).ToDictionary());
         internal List<(string Agent,string Signal,GrokDesktopObservation Seen)> Offers(string folder,string prefix)=>Read(tx=>
             !HasColumn(tx,"offered","at")?[]:Select(tx,
                 "SELECT agent,signal,chat,at FROM offered WHERE folder=$p0 AND signal LIKE $p1 AND at IS NOT NULL ORDER BY at DESC",
@@ -53,8 +53,7 @@ public static class GrokDesktopHook
 
     internal static Dictionary<string,string> Active(string root,string? folder)=>
         folder is not null && File.Exists(Path.Combine(root,FileName))?
-        new Registrations(root).ListActive(DispatchCatalog.FolderKey(DispatchCatalog.Folder(folder)))
-            .GroupBy(p=>p.Agent).Where(g=>g.Select(p=>p.Chat).Distinct().Count()==1).ToDictionary(g=>g.Key,g=>g.First().Chat):[];
+        new Registrations(root).Active(DispatchCatalog.FolderKey(DispatchCatalog.Folder(folder))):[];
 
     internal static void IncludeOffers(string root,string origin,PlanProgress p,Dictionary<string,GrokDesktopObservation> observations)
     {
@@ -125,11 +124,9 @@ public static class GrokDesktopHook
         try
         {
             using var pulse=new DispatchSignal(root,DispatchChannel.Grok);
-            var elapsed=Stopwatch.StartNew();
-            while (true)
+            return await DispatchSignal.PollAsync<string?>(standby,5000,ct,()=>
             {
-                ct.ThrowIfCancellationRequested();
-                if (!listener.Pulse()) return null;
+                if (!listener.Pulse()) return (null,false);
                 foreach (var (catalog,draft) in Candidates())
                 {
                     if (catalog.WorkspaceBoardFinished(draft)) continue;
@@ -137,13 +134,11 @@ public static class GrokDesktopHook
                     {
                         string signal=$"{catalog.Origin}/{draft.DraftId}/{work.Task.Id}/{work.Timing?.Ready?.Event}";
                         string prompt=$"Bifrost 已收到本工程确认的派工。用 {server}.project_join 加入 {JsonSerializer.Serialize(draft.RunProject)}，agent 为 {JsonSerializer.Serialize(agent)}。用自己的 member 调用 work_next 领取任务，按原任务要求执行并通过 work_finish 交付。";
-                        if (listener.Offer(signal,prompt) is {} followup) return followup;
+                        if (listener.Offer(signal,prompt) is {} followup) return (followup,false);
                     }
                 }
-                var remaining=standby-elapsed.Elapsed;
-                if (remaining<=TimeSpan.Zero) return null;
-                await pulse.WaitAsync(remaining<TimeSpan.FromSeconds(5)?remaining:TimeSpan.FromSeconds(5),ct);
-            }
+                return (null,true);
+            },pulse:pulse);
         }
         finally {listener.Leave();}
     }

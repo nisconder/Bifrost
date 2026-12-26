@@ -174,27 +174,17 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     {
         RejectInputIf(waitSeconds is < 0 or > 45, "单次阻塞等待可设为 0 至 45 秒。");
         var p = await ResolveAsync(member,ct);
-        var deadline = TimeSpan.FromSeconds(waitSeconds);
-        var clock = Stopwatch.StartNew();
-        while (true)
+        var turn=await DispatchSignal.PollAsync(TimeSpan.FromSeconds(waitSeconds),3000,ct,()=>
         {
-            ct.ThrowIfCancellationRequested();
-            // Arm before reading. A commit between the read and suspension completes this exact signal.
-            Task signal = p.Board.Listen();
-            var turn = p.Board.Store.Next(p.Name,after);
-            if (turn.Status=="work")
-            {
-                DispatchSignal.Notify(dataRoot,DispatchChannel.Progress);
-                if (options.Pi is not null) WithPiWake(p.Board.Store,turn.Status,wake:false);
-            }
-            if (turn.Status != "idle") return ForChat(p,turn);
-            var remaining = deadline - clock.Elapsed;
-            if (remaining <= TimeSpan.Zero) return ForChat(p,turn with { Status = "timeout" });
-            // Recover the interval between a remote commit and a lost wake or a process crash.
-            var interval = remaining < TimeSpan.FromSeconds(3) ? remaining : TimeSpan.FromSeconds(3);
-            try { await signal.WaitAsync(interval,ct); }
-            catch (TimeoutException) { }
+            var next=p.Board.Store.Next(p.Name,after);
+            return (next,next.Status=="idle");
+        },p.Board.Listen);
+        if (turn.Status=="work")
+        {
+            DispatchSignal.Notify(dataRoot,DispatchChannel.Progress);
+            if (options.Pi is not null) WithPiWake(p.Board.Store,turn.Status,wake:false);
         }
+        return ForChat(p,turn.Status=="idle"?turn with {Status="timeout"}:turn);
     }
 
     public async ValueTask DisposeAsync()
