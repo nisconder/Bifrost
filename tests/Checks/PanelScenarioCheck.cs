@@ -183,6 +183,7 @@ internal static class PanelScenarioCheck
             outFilter.Text="v1.txt";
             Check(outputs.Items.Count==1 && !((DeliveredWork)outputs.Items[0]).IsCurrent,"previous version search");
             screen.Click("ClearOutput");
+            Check(outFilter.Text=="" && outputs.Items.Count==2,"clearing text should retain the file filter");
             screen.Control<TabItem>("TasksTab").IsSelected=true;
             search.Text="T10 "+chat;
             screen.Wait(()=>runs.Items.Count==1 && Equals(work.SelectedValue,"T10"));
@@ -193,6 +194,9 @@ internal static class PanelScenarioCheck
             Check(work.Items.Count==0 && !screen.Control<Border>("Inspector").IsVisible,"task search left stale inspector");
             workSearch.Clear();
             Check(work.Items.Count==3 && Equals(work.SelectedValue,"T10"),"search lost current task");
+            workSearch.Text="T9";
+            screen.Click("ClearWork");
+            Check(workSearch.Text=="" && work.Items.Count==3,"clear task filter did not restore the list");
             search.Text="文档 pi";
             screen.Wait(()=>runs.Items.Count==1 && Current()?.Id==draft.DraftId && screen.Text("TitleText")==draft.Content.Project);
             Check(screen.Control<TabItem>("QuestionsTab").Visibility==Visibility.Collapsed,"questions from another run");
@@ -204,6 +208,19 @@ internal static class PanelScenarioCheck
             var models=screen.Control<ListBox>("Models");
             var depths=screen.Control<ListBox>("Efforts");
             models.SelectedIndex=2;depths.SelectedIndex=2;
+            var menu=screen.Control<System.Windows.Controls.Primitives.Popup>("ModelMenu");
+            var filter=screen.Control<TextBox>("ModelSearch");
+            screen.Click("ModelPicker");
+            screen.Wait(()=>menu.IsOpen);
+            filter.Text="FAST local";
+            Check(models.Items.Count==1 && models.SelectedIndex==-1,"model search changed the selected model");
+            screen.Click("ClearModels");
+            Check(filter.Text=="" && models.SelectedIndex==2,"clear model search lost the staged choice");
+            filter.Text="no_such_model";
+            Check(models.Items.Count==0,"unknown model matched the catalog");
+            menu.IsOpen=false;
+            screen.Wait(()=>filter.Text=="" && models.SelectedIndex==2);
+            Check(depths.SelectedIndex==2,"closing the picker changed the staged depth");
             Check(settings.PiSettings(docs)==InferenceSettings.Inherit,"viewing changed saved defaults");
             screen.Click("SaveButton");
             Check(settings.PiSettings(docs)==new InferenceSettings("local/strong","high") &&
