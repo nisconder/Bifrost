@@ -172,6 +172,14 @@ internal static class Program
         await CheckTaskPages(root);
         var a = Pair.Create("codex", "test", true, root, port);
         var b = Pair.Create("antigravity", "test", true, root, port);
+        var keys=await Task.WhenAll(Enumerable.Range(0,24).Select(i=>Task.Run((i%2==0?a:b).GetKey)));
+        Check(keys.Distinct().Count()==1 && keys[0].Length==64 && keys[0].All(Uri.IsHexDigit) &&
+            !Directory.EnumerateFiles(a.DirectoryPath,"*.tmp").Any(),"并发创建配对密钥出现竞争或临时文件残留");
+        var damaged=Pair.Create("codex","损坏",true,root,port);
+        var keyFile=Path.Combine(damaged.DirectoryPath,"pair.key");
+        File.WriteAllText(keyFile,"invalid");
+        try { damaged.GetKey(); throw new Exception("无效密钥被静默替换"); }
+        catch (InvalidDataException) { Check(File.ReadAllText(keyFile)=="invalid","损坏的密钥文件被改写"); }
         var loss = new LoseAck();
         await using var first = await Endpoint.OpenAsync(a, loss);
         Check((await first.InboxAsync()).PeerNotice is null, "空收件箱不应连接离线的对端");
