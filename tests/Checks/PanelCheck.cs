@@ -154,7 +154,16 @@ internal static class PanelCheck
         Check(wake?.Contains(next.RunProject)==true && await Hook(Stop("A","3"))==wake && await Hook(Stop("A","4")) is null,"native follow-up identity/dedup");
         Check(panel.Status(panel.Runs(folder).Single(r=>r.Id==next.DraftId)).Tasks!.Single().State=="queued","hook claimed work for Grok");
         string cfg=Directory.CreateDirectory(Path.Combine(folder,".cursor")).FullName;
-        File.WriteAllText(Path.Combine(cfg,"mcp.json"),JsonSerializer.Serialize(new {mcpServers=new {test_bridge=new {args=new[]{"--side","grok-build","--data",root}}}}));
+        string config=Path.Combine(cfg,"mcp.json");
+        object Entry(params string?[] args)=>new {args};
+        var match=Entry("--data",root,"--side","grok-build","--data",other);
+        File.WriteAllText(config,JsonSerializer.Serialize(new {mcpServers=new {first=match,second=match}}));
+        try { GrokHookInstall.ProjectServer(folder,root); throw new Exception("accepted two matching Grok servers"); }
+        catch (InvalidOperationException e) when (e.Message.Contains("--side grok-build")) { }
+        var servers=new {test_bridge=match,other=Entry("--side","grok-build","--data",other),
+            duplicate=Entry("--side","pi","--side","grok-build","--data",root),partial=Entry("--side"),empty=new {args="invalid"}};
+        File.WriteAllText(config,"// local servers\n{\"mcpServers\":"+JsonSerializer.Serialize(servers)+",}");
+        Check(GrokHookInstall.ProjectServer(folder,root)=="test_bridge","Grok config ignored flag ordering, folder or first occurrence");
         File.WriteAllText(Path.Combine(cfg,"hooks.json"),"""{"version":1,"hooks":{"stop":[{"command":"existing-hook"}]}}""");
         GrokHookInstall.Install(folder,root,Environment.ProcessPath!,"grok");
         string before=File.ReadAllText(Path.Combine(cfg,"hooks.json"));
