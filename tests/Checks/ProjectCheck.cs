@@ -99,12 +99,38 @@ internal static class ProjectCheck
             "replayed dependency created multiple waiting events");
     }
 
+    private static async Task CheckListeners(string root,CancellationToken ct)
+    {
+        await using var coordinator=new ProjectCoordinator(new("codex","listeners",Path.Combine(root,"listeners"),null));
+        async Task<string> Join(string who,string project="work") => (await coordinator.JoinAsync(project,who,ct)).Member;
+        string lead=await Join("lead"),a=await Join("a"),b=await Join("b"),other=await Join("a","second");
+        using var cancel=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var first=coordinator.NextAsync(a,null,10,ct);
+        var second=coordinator.NextAsync(b,null,10,ct);
+        var cancelled=coordinator.NextAsync(a,null,10,cancel.Token);
+        var unrelated=coordinator.NextAsync(other,null,10,ct);
+        cancel.Cancel();
+        try { await cancelled; throw new InvalidOperationException("wait ignored cancellation"); }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        Verify(!first.IsCompleted && !second.IsCompleted && !unrelated.IsCompleted,"pre-publication wake");
+        await coordinator.PublishAsync(lead,"plan","context",[new("A","a","build","ok"),new("B","b","test","ok")],ct);
+        // An independent poll would only repair a missing wake after three seconds.
+        var replies=await Task.WhenAll(first,second).WaitAsync(TimeSpan.FromSeconds(2),ct);
+        Verify(replies[0] is {Status:"work",Assignment.Work.Task.Id:"A"} &&
+            replies[1] is {Status:"work",Assignment.Work.Task.Id:"B"} && !unrelated.IsCompleted,
+            "publication did not wake all remaining readers of its own project");
+        await coordinator.PublishAsync(other,"plan","context",[new("C","a","read","ok")],ct);
+        Verify((await unrelated.WaitAsync(TimeSpan.FromSeconds(2),ct)).Assignment?.Work.Task.Id=="C","unrelated reader lost its signal");
+        Console.WriteLine("PASS cancelled and concurrent work_next readers, two isolated project broadcasts.");
+    }
+
     internal static async Task<int> RunAsync(string root,string exe)
     {
         CheckPublication(root);
         CheckDependencyErrors(root);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(100));
         var ct = limit.Token;
+        await CheckListeners(root,ct);
         Task<McpClient> Start(string host) => McpClient.CreateAsync(new StdioClientTransport(new()
             { Name=host,Command=exe,Arguments=["--side",host,"--data",root] }),cancellationToken:ct);
         await using var lead = await Start("codex");
