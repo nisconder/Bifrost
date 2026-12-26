@@ -4,37 +4,34 @@ internal sealed record PendingStart(string Ticket,string Draft,string Agent,stri
 
 internal sealed partial class DispatchCatalog
 {
-    internal List<PendingStart> PendingAntigravityStarts(string? draft=null) => ReadRows("""
+    private const string PendingStartFilter = """
+        d.state='running' AND w.state IN ('sent','uncertain') AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=w.ticket)
+        """;
+
+    internal List<PendingStart> PendingAntigravityStarts(string? draft=null) => ReadRows($"""
         SELECT w.ticket,w.draft,w.agent,w.chat,w.attempts,
             COALESCE((SELECT e.at FROM progress_events e WHERE e.draft=w.draft AND e.agent=w.agent AND e.state='queued'
                       ORDER BY e.id DESC LIMIT 1),w.touched),
             (SELECT s.host_step FROM start_denials s WHERE s.ticket=w.ticket AND s.attempt<=w.attempts)
         FROM wakes w JOIN drafts d ON d.id=w.draft
-        WHERE d.state='running' AND w.state IN ('sent','uncertain') AND w.attempts>0 AND length(w.chat)=36
+        WHERE {PendingStartFilter} AND w.attempts>0 AND length(w.chat)=36
           AND ($p0 IS NULL OR w.draft=$p0)
           AND EXISTS(SELECT 1 FROM json_each(d.spec,'$.Targets') t WHERE json_extract(t.value,'$.Agent')=w.agent
                      AND COALESCE(json_extract(t.value,'$.Host'),'antigravity')='antigravity')
-          AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=w.ticket)
         """,r=>new PendingStart(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt32(4),r.GetInt64(5),
             r.IsDBNull(6)?null:r.GetInt32(6)),draft);
 
-    internal bool RecordStartDenial(PendingStart start,StartPermissionDenial receipt) => Write(tx=>
-    {
-        // A real claim, a retry or another observer may have won the race while the transcript was read.
-        int changed=Execute(tx,"""
-            INSERT INTO start_denials(ticket,attempt,server,at,host_step)
-            SELECT w.ticket,w.attempts,$p4,$p5,$p6 FROM wakes w JOIN drafts d ON d.id=w.draft
-            WHERE w.ticket=$p0 AND w.draft=$p1 AND w.chat=$p2 AND w.attempts=$p3 AND w.agent=$p7 AND d.state='running'
-              AND w.state IN ('sent','uncertain') AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=w.ticket)
-            ON CONFLICT(ticket) DO UPDATE SET attempt=excluded.attempt,server=excluded.server,at=excluded.at,host_step=excluded.host_step
-            WHERE start_denials.attempt<excluded.attempt
-               OR (start_denials.attempt=excluded.attempt AND start_denials.host_step<excluded.host_step)
-            """,start.Ticket,start.Draft,start.Chat,start.Attempt,receipt.Server,receipt.At.ToUnixTimeMilliseconds(),receipt.HostStep,start.Agent);
-        if (changed==0) return false;
-        Execute(tx,"INSERT INTO progress_events(draft,agent,state,detail,at) VALUES($p0,$p1,'start_denied',$p2,$p3)",
-            start.Draft,start.Agent,$"原聊天在宿主记录第 {receipt.HostStep} 步被拒绝调用 mcp({receipt.Server}/work_start)。",receipt.At.ToUnixTimeMilliseconds());
-        return true;
-    });
+    // Recheck the attempt after reading the transcript. Only a new denial may advance the page revision.
+    internal bool RecordStartDenial(PendingStart start,StartPermissionDenial receipt) => Write($"""
+        INSERT INTO start_denials(ticket,attempt,server,at,host_step)
+        SELECT w.ticket,w.attempts,$p4,$p5,$p6 FROM wakes w JOIN drafts d ON d.id=w.draft
+        WHERE w.ticket=$p0 AND w.draft=$p1 AND w.chat=$p2 AND w.attempts=$p3 AND w.agent=$p7 AND {PendingStartFilter}
+        ON CONFLICT(ticket) DO UPDATE SET attempt=excluded.attempt,server=excluded.server,at=excluded.at,host_step=excluded.host_step
+        WHERE (start_denials.attempt,start_denials.host_step)<(excluded.attempt,excluded.host_step);
+        INSERT INTO progress_events(draft,agent,state,detail,at)
+        SELECT $p1,$p7,'start_denied',$p8,$p5 WHERE changes()=1
+        """,start.Ticket,start.Draft,start.Chat,start.Attempt,receipt.Server,receipt.At.ToUnixTimeMilliseconds(),receipt.HostStep,
+        start.Agent,$"原聊天在宿主记录第 {receipt.HostStep} 步被拒绝调用 mcp({receipt.Server}/work_start)。")>0;
 }
 
 // A permission failure before work_start never reaches the MCP server. The Antigravity App records
@@ -54,8 +51,7 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
     internal int Recover(DispatchCatalog catalog,string? draft=null)
     {
         var pending=catalog.PendingAntigravityStarts(draft);
-        var current=pending.Select(p=>p.Ticket).ToHashSet(StringComparer.Ordinal);
-        foreach (string key in inspected.Keys.Where(key=>!current.Contains(key)).ToArray()) inspected.Remove(key);
+        foreach (string key in inspected.Keys.Except(pending.Select(p=>p.Ticket)).ToArray()) inspected.Remove(key);
         int recorded=0;
         foreach (var start in pending)
         {

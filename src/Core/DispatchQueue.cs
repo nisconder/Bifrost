@@ -89,20 +89,20 @@ internal sealed partial class DispatchCatalog
     {
         // Only consumption via work_next acknowledges the event that prompted a wake.
         Execute(tx,"DELETE FROM codex_queue_notices WHERE ticket=$p0; DELETE FROM idle_chats WHERE chat=$p1",job.Ticket,job.Chat);
-        int opened=Execute(tx,"UPDATE continuations SET state='opened',detail=NULL WHERE ticket=$p0 AND state IN ('sending','sent','uncertain')",job.Ticket);
-        return opened+Execute(tx,"""
+        return Execute(tx,"""
+            UPDATE continuations SET state='opened',detail=NULL WHERE ticket=$p0 AND state IN ('sending','sent','uncertain');
             UPDATE wakes SET state='started',detail=NULL,touched=$p1
             WHERE ticket=$p0 AND attempts>0 AND state IN ('queued','sending','sent','uncertain')
               AND NOT EXISTS(SELECT 1 FROM continuations WHERE ticket=$p0 AND state IN ('queued','sending'))
             """,job.Ticket,Now);
     });
 
-    internal void RecordTurnError(WakeJob job,string detail) => UpdateProgress(tx =>
-    {
-        if (Execute(tx,"UPDATE wakes SET detail=$p1,state=CASE WHEN state='sent' THEN 'uncertain' ELSE state END WHERE ticket=$p0 AND state IN ('sent','started') AND detail IS NOT $p1",job.Ticket,detail)==0) return 0;
-        Execute(tx,"INSERT INTO turn_interruptions(ticket,detail,at) VALUES($p0,$p1,$p2) ON CONFLICT(ticket) DO UPDATE SET detail=excluded.detail,at=excluded.at",job.Ticket,detail,Now);
-        return 1;
-    });
+    internal void RecordTurnError(WakeJob job,string detail) => UpdateProgress(tx=>Execute(tx,"""
+        UPDATE wakes SET detail=$p1,state=CASE WHEN state='sent' THEN 'uncertain' ELSE state END
+        WHERE ticket=$p0 AND state IN ('sent','started') AND detail IS NOT $p1;
+        INSERT INTO turn_interruptions(ticket,detail,at) SELECT $p0,$p1,$p2 WHERE changes()=1
+        ON CONFLICT(ticket) DO UPDATE SET detail=excluded.detail,at=excluded.at
+        """,job.Ticket,detail,Now));
 
     internal void Retry(string id,string agent) => Write(tx =>
     {
