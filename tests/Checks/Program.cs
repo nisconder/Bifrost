@@ -196,8 +196,33 @@ internal static class Program
             && reopened.History().Count == 2, "read marks or duplicate rejection failed to persist");
     }
 
+    private static void CheckIdentifiers(string root,int port)
+    {
+        static string Digest(string text)=>Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(text)));
+        const string composed="工程-é",decomposed="工程-e\u0301";
+        string scope=Digest(composed)[..32];
+        var pair=Pair.Create("codex"," "+decomposed+" ",true,root,port);
+        Check(pair.Session==composed && Path.GetFileName(pair.DirectoryPath)==scope &&
+            ProjectCoordinator.ProjectScope(decomposed)==scope, "normalized project or pair identity changed");
+
+        string folder=Path.Combine(root,"Docs"),agent="测试";
+        string Key(string path)=>OperatingSystem.IsWindows()?path.ToUpperInvariant():path;
+        string source=Key(folder)+"\0"+agent;
+        var choice=(TargetChoice)PlanDispatch.ReadWorkspace(root,"targets",folder,agent);
+        Check(choice.CreatedTitle=="Harness-Bridge-"+Digest(source)[..12],"dedicated chat title changed");
+        Check(PiSessions.DedicatedId(root,folder+Path.DirectorySeparatorChar,agent)==
+            "bifrost-"+Digest(Key(root)+"\0"+source)[..24].ToLowerInvariant(),"Pi session identity changed");
+
+        const string ticket="fa50196e646149d480b434e0a87c0419";
+        var job=new WakeJob(ticket,"",agent,"");
+        Check(CodexDispatch.MessageId(job)==Guid.Parse(ticket) && CodexDispatch.MessageId(job with {Signal=42})==
+            new Guid(Convert.FromHexString(Digest(ticket+"/42")[..32])),"Codex message identity changed");
+    }
+
     private static async Task<int> Reliability(string root, int port)
     {
+        CheckIdentifiers(root,port);
         CheckMailReplay(root);
         await CheckTaskPages(root);
         var a = Pair.Create("codex", "test", true, root, port);
