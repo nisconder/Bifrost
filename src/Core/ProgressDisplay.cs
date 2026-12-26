@@ -87,7 +87,7 @@ internal sealed partial class DispatchCatalog
     // The board may be missing, or temporarily unavailable while another process upgrades it.
     private T InspectBoard<T>(string project, Func<SqliteTransaction,T> query) where T : struct
     {
-        string path = Path.Combine(root, "projects", ProjectCoordinator.ProjectScope(project), "project.sqlite");
+        string path = Path.Combine(ProjectCoordinator.BoardPath(root,project), "project.sqlite");
         if (!File.Exists(path)) return default;
         try { return new SqliteStore(path, readOnly:true, timeout:2, pragmas:"PRAGMA query_only=ON").InTransaction(query,true); }
         catch (Exception e) when (e is SqliteException or IOException) { return default; }

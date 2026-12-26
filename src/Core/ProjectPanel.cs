@@ -44,20 +44,13 @@ public sealed class ProjectPanel(string dataRoot)
     public string DataRoot { get; } = Path.GetFullPath(dataRoot);
     public static string DefaultRoot => ProjectCoordinator.DataRoot(new(null,"default",null,null));
 
-    public List<string> Workspaces() => new[]{"codex","antigravity"}
-        .Where(origin=>File.Exists(Path.Combine(DataRoot,DispatchCatalog.FileName(origin))))
-        .SelectMany(origin=>new DispatchCatalog(DataRoot,true,origin).PanelFolders())
+    public List<string> Workspaces() => DispatchCatalog.Readers(DataRoot).SelectMany(db => db.PanelFolders())
         .Where(Path.IsPathFullyQualified).Select(folder=>Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)))
         .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToList();
 
-    public List<PanelRun> Runs(string? workspace=null)
-    {
-        var runs=new List<PanelRun>();
-        foreach (string origin in new[]{"codex","antigravity"})
-            if (File.Exists(Path.Combine(DataRoot,DispatchCatalog.FileName(origin))))
-                runs.AddRange(new DispatchCatalog(DataRoot,true,origin).PanelRuns(workspace));
-        return runs.OrderByDescending(run=>run.Created).ThenBy(run=>run.Id,StringComparer.Ordinal).ToList();
-    }
+    public List<PanelRun> Runs(string? workspace=null) => DispatchCatalog.Readers(DataRoot)
+        .SelectMany(db => db.PanelRuns(workspace)).OrderByDescending(run => run.Created)
+        .ThenBy(run => run.Id,StringComparer.Ordinal).ToList();
 
     public PlanProgress Status(PanelRun run) => new DispatchCatalog(DataRoot,true,run.Origin).Status(run.Id,true);
 
@@ -65,14 +58,14 @@ public sealed class ProjectPanel(string dataRoot)
     public (int Revision,string State,long Main,long Wal,long Size) ChangeStamp(PanelRun run)
     {
         var project=run.Published ? run.Project : "HB-"+run.Id;
-        var path=Path.Combine(DataRoot,"projects",ProjectCoordinator.ProjectScope(project),"project.sqlite");
+        var path=Path.Combine(ProjectCoordinator.BoardPath(DataRoot,project),"project.sqlite");
         var file=new FileInfo(path);
         var wal=new FileInfo(path+"-wal");
         return (run.Revision,run.CatalogState,file.LastWriteTimeUtc.Ticks,wal.LastWriteTimeUtc.Ticks,wal.Exists?wal.Length:0);
     }
 
     public string BoardDirectory(PlanProgress progress)=>
-        Path.Combine(DataRoot,"projects",ProjectCoordinator.ProjectScope(progress.RunProject));
+        ProjectCoordinator.BoardPath(DataRoot,progress.RunProject);
 
     // Keep tool arguments, private messages and task source out of the panel's activity stream.
     public List<ObservedWork> Timeline(PlanProgress progress)

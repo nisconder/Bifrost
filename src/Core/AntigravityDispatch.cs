@@ -261,52 +261,33 @@ public static class AntigravitySidecar
     {
         using var changed=new DispatchSignal(root,DispatchChannel.Returns);
         var catalog=new DispatchCatalog(root,origin:"antigravity");
-        var active=new Dictionary<string,Task>(StringComparer.Ordinal);
         long nextGrant=0;
         async Task SendGrant(string draft,string chat)
         {
-            try
-            {
-                string grantPrompt="Harness Bridge workspace grant "+Guid.ParseExact(draft,"N").ToString("N")+
-                    ". The operator approved workspace-write for the original project directory of this run. Answer the pending worker question with work_answer so the same Codex chat resumes. File handoffs use paths, checksums and test summaries. Check plan_status and await the actual workspace receipt and delivery.";
-                if ((await SendNativeAsync(chat,grantPrompt,stop)).State=="queued") catalog.RearmWorkspaceNotice(draft);
-            }
-            finally { changed.Set(); }
+            string prompt="Harness Bridge workspace grant "+Guid.ParseExact(draft,"N").ToString("N")+
+                ". The operator approved workspace-write for the original project directory of this run. Answer the pending worker question with work_answer so the same Codex chat resumes. File handoffs use paths, checksums and test summaries. Check plan_status and await the actual workspace receipt and delivery.";
+            if ((await SendNativeAsync(chat,prompt,stop)).State=="queued") catalog.RearmWorkspaceNotice(draft);
         }
         async Task SendReturn(CoordinatorNotice notice)
         {
-            try
-            {
-                string id=Guid.ParseExact(notice.Draft,"N").ToString("N");
-                string prompt="Harness Bridge coordinator update "+id+". Codex posted new work in this approved run. "+
-                    "Use plan_status with this draftId and work_next with your coordinator member in this original chat. "+
-                    "Answer pending questions and verify the returned work. Finish your assigned tasks and report actual results here.";
-                var result=await SendNativeAsync(notice.Chat,prompt,stop);
-                catalog.RecordReturn(notice,result.State);
-            }
-            finally { changed.Set(); }
+            string id=Guid.ParseExact(notice.Draft,"N").ToString("N");
+            string prompt="Harness Bridge coordinator update "+id+". Codex posted new work in this approved run. "+
+                "Use plan_status with this draftId and work_next with your coordinator member in this original chat. "+
+                "Answer pending questions and verify the returned work. Finish your assigned tasks and report actual results here.";
+            var result=await SendNativeAsync(notice.Chat,prompt,stop);
+            catalog.RecordReturn(notice,result.State);
         }
-        try
+        await new DispatchPump(changed).ProcessAsync(pump =>
         {
-            while (!stop.IsCancellationRequested)
+            if (pump.HasRoom && Environment.TickCount64>=nextGrant && catalog.ClaimWorkspaceNotice() is {} grant)
             {
-                foreach (string chat in active.Keys.Where(k=>active[k].IsCompleted).ToArray())
-                {
-                    await active[chat];
-                    active.Remove(chat);
-                }
-                if (active.Count<DispatchPump.Capacity && Environment.TickCount64>=nextGrant && catalog.ClaimWorkspaceNotice() is {} grant)
-                {
-                    nextGrant=Environment.TickCount64+2000;
-                    if (active.ContainsKey(grant.Chat)) catalog.RearmWorkspaceNotice(grant.Draft);
-                    else active.Add(grant.Chat,SendGrant(grant.Draft,grant.Chat));
-                }
-                while (active.Count<DispatchPump.Capacity && catalog.ClaimReturn(active.Keys) is {} notice)
-                    active.Add(notice.Chat,SendReturn(notice));
-                await changed.WaitAsync(TimeSpan.FromSeconds(2),stop);
+                nextGrant=Environment.TickCount64+2000;
+                if (pump.Keys.Contains(grant.Chat)) catalog.RearmWorkspaceNotice(grant.Draft);
+                else pump.Start(grant.Chat, () => SendGrant(grant.Draft,grant.Chat));
             }
-        }
-        finally { await Task.WhenAll(active.Values); }
+            while (pump.HasRoom && catalog.ClaimReturn(pump.Keys) is {} notice)
+                pump.Start(notice.Chat, () => SendReturn(notice));
+        },stop);
     }
 
     private static Task RunForwardAsync(string root,CancellationToken stop) =>

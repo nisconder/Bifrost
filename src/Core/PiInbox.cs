@@ -82,15 +82,8 @@ internal sealed partial class DispatchCatalog
 public static class PiInbox
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private static IEnumerable<PiNotice> Pending(string root,PiConnection link)
-    {
-        foreach (string origin in new[]{"codex","antigravity"})
-        {
-            if (!File.Exists(Path.Combine(root,DispatchCatalog.FileName(origin)))) continue;
-            var catalog=new DispatchCatalog(root,true,origin);
-            foreach (var notice in catalog.PiOffers(link)) yield return notice;
-        }
-    }
+    private static IEnumerable<PiNotice> Pending(string root,PiConnection link) =>
+        DispatchCatalog.Readers(root).SelectMany(db => db.PiOffers(link));
 
     private sealed record Response(string Type,string? Key=null,string? Model=null,string? Effort=null,bool Busy=false,
         string? Tool=null,string? Reason=null,PiModel[]? Models=null,string? Workspace=null);

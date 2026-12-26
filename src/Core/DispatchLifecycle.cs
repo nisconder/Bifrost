@@ -23,33 +23,28 @@ internal sealed partial class DispatchCatalog
         };
     }
 
-    internal PlanProgress? ProgressForProject(string project,string coordinator)
-    {
-        string? id=InTransaction(tx=>(string?)Scalar(tx,"""
-            SELECT id FROM drafts WHERE json_extract(spec,'$.Coordinator')=$p1 AND
-              ((COALESCE(json_extract(spec,'$.PublishedBoard'),0)=0 AND ('HB-' || id)=$p0)
-                OR (json_extract(spec,'$.PublishedBoard')=1 AND json_extract(spec,'$.Project')=$p0))
+    // A published board keeps its original name. Managed drafts use the generated HB- identifier.
+    private const string ProjectMatch = """
+        ((COALESCE(json_extract(spec,'$.PublishedBoard'),0)=0 AND ('HB-' || id)=$p0)
+          OR (json_extract(spec,'$.PublishedBoard')=1 AND json_extract(spec,'$.Project')=$p0))
+        """;
+
+    internal PlanProgress? ProgressForProject(string project,string coordinator) =>
+        InTransaction(tx => (string?)Scalar(tx, $"""
+            SELECT id FROM drafts WHERE json_extract(spec,'$.Coordinator')=$p1 AND {ProjectMatch}
             ORDER BY created DESC LIMIT 1
-            """,project,coordinator),true);
-        return id is null?null:Status(id,readOnly:true);
-    }
+            """,project,coordinator),true) is {} id ? Status(id,readOnly:true) : null;
 
     // Called after the assignment transaction commits. Name matching also covers adopted project boards.
     internal static void AssignmentCommitted(string dataRoot,string? project)
     {
         if (project is null) return;
-        foreach (string origin in new[]{"codex","antigravity"})
+        foreach (var reader in Readers(dataRoot))
         {
-            if (!File.Exists(Path.Combine(dataRoot,FileName(origin)))) continue;
-            var reader=new DispatchCatalog(dataRoot,true,origin);
-            string? id=reader.InTransaction(tx=>(string?)Scalar(tx,"""
-                SELECT id FROM drafts WHERE state IN ('complete','running') AND
-                ((COALESCE(json_extract(spec,'$.PublishedBoard'),0)=0 AND ('HB-' || id)=$p0)
-                  OR (json_extract(spec,'$.PublishedBoard')=1 AND json_extract(spec,'$.Project')=$p0))
-                LIMIT 1
-                """,project),true);
+            var id = reader.InTransaction(tx => (string?)Scalar(tx,
+                $"SELECT id FROM drafts WHERE state IN ('complete','running') AND {ProjectMatch} LIMIT 1",project),true);
             if (id is null) continue;
-            var catalog=new DispatchCatalog(dataRoot,origin:origin);
+            var catalog=new DispatchCatalog(dataRoot,origin:reader.Origin);
             var draft=catalog.ReadDraft(id);
             catalog.ReopenPending(draft,catalog.Board(draft,true));
             if (draft.Content.PiCoordinatorSession is not null || draft.Content.Targets.Any(t=>t.Host=="pi"))
@@ -73,7 +68,7 @@ internal sealed partial class DispatchCatalog
                 Execute(tx,"INSERT INTO progress_pages(draft,final) VALUES($p0,0) ON CONFLICT(draft) DO UPDATE SET final=0",draft.DraftId);
                 Execute(tx,"DELETE FROM final_return_due WHERE draft=$p0",draft.DraftId);
                 // Older builds kept unsatisfied notification rows after completing the previous round.
-                Execute(tx,"UPDATE continuations SET state='closed' WHERE ticket IN (SELECT ticket FROM wakes WHERE draft=$p0) AND state IN ('waiting','queued','sending','sent','opened','uncertain')",draft.DraftId);
+                CloseContinuations(tx,draft.DraftId);
             }
             foreach (var owner in owners)
             {

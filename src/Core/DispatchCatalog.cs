@@ -70,6 +70,13 @@ internal sealed partial class DispatchCatalog : SqliteStore
         "antigravity" => "dispatch-from-antigravity.sqlite",
         _ => throw new ArgumentException("该宿主不能发起桌面派工。")
     };
+    // Enumerating the opposite direction must never create or migrate its catalog.
+    internal static IEnumerable<DispatchCatalog> Readers(string root, string? only = null)
+    {
+        foreach (string origin in only is null ? new[] { "codex", "antigravity" } : [only])
+            if (File.Exists(Path.Combine(root, FileName(origin)))) yield return new(root, true, origin);
+    }
+
     internal string Origin { get; }
     internal string Peer => Origin=="codex" ? "antigravity" : "codex";
     internal DispatchCatalog(string dataRoot,bool readOnly=false,string origin="codex") : base(dataRoot,FileName(origin),readOnly)
@@ -346,7 +353,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
     });
 
     private ProjectStore Board(PlanProposal draft,bool readOnly=false) =>
-        new(Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(draft.RunProject)),readOnly);
+        new(ProjectCoordinator.BoardPath(root,draft.RunProject),readOnly);
 
     internal void PublishApproved(PlanProposal draft)
     {
@@ -371,8 +378,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
         {
             if (spec.Targets.Any(t=>t.Host=="pi")) WakePi(draft with {State="running"});
             if (spec.PiCoordinatorSession is not null) DispatchSignal.Notify(root,DispatchChannel.Pi);
-            DispatchSignal.Notify(root,DispatchSignal.ForOrigin(Origin));
-            DispatchSignal.Notify(root,DispatchChannel.Progress);
+            SignalQueue();
         }
     }
 
@@ -402,20 +408,24 @@ internal sealed partial class DispatchCatalog : SqliteStore
         }
     }
 
+    private static void CloseContinuations(SqliteTransaction tx, string id) => Execute(tx, """
+        UPDATE continuations SET state='closed' WHERE ticket IN (SELECT ticket FROM wakes WHERE draft=$p0)
+        AND state IN ('waiting','queued','sending','sent','opened','uncertain')
+        """, id);
+
     private void Complete(string id,ProjectStore board)
     {
         bool closed=InTransaction(tx =>
         {
             if (!board.Finished() || Execute(tx,"UPDATE drafts SET state='complete' WHERE id=$p0 AND state='running'",id)==0) return false;
             if (Origin=="antigravity") ScheduleFinalReturn(tx,id);
-            Execute(tx,"UPDATE continuations SET state='closed' WHERE ticket IN (SELECT ticket FROM wakes WHERE draft=$p0) AND state IN ('waiting','queued','sending','sent','opened','uncertain')",id);
+            CloseContinuations(tx,id);
             Execute(tx,"UPDATE wakes SET state='complete',detail=NULL WHERE draft=$p0 AND state NOT IN ('complete','abandoned')",id);
             return true;
         });
         if (closed)
         {
-            DispatchSignal.Notify(root,DispatchSignal.ForOrigin(Origin));
-            DispatchSignal.Notify(root,DispatchChannel.Progress);
+            SignalQueue();
             if (Origin=="antigravity") DispatchSignal.Notify(root,DispatchChannel.Returns);
         }
     }
@@ -517,6 +527,12 @@ internal sealed partial class DispatchCatalog : SqliteStore
         if (Peer=="codex" && draft.Content.PiCoordinatorSession is {} piSession && draft.Content.Workspace is {} folder)
             progress=progress with { SidecarOnline=progress.SidecarOnline || PiSessions.Online(root,folder,piSession) };
         return progress with { Display=DescribeProgress(progress) };
+    }
+
+    internal void SignalQueue()
+    {
+        DispatchSignal.Notify(root, DispatchSignal.ForOrigin(Origin));
+        DispatchSignal.Notify(root, DispatchChannel.Progress);
     }
 
     internal bool ContainsPlan(string id) => InTransaction(tx=>Scalar(tx,"SELECT 1 FROM drafts WHERE id=$p0",Id(id)) is not null,true);

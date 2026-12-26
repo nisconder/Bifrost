@@ -49,12 +49,7 @@ internal sealed class DispatchSignal : IDisposable
 
     internal static void BoardChanged(string root)
     {
-        Notify(root, DispatchChannel.ToCodex);
-        Notify(root, DispatchChannel.ToAntigravity);
-        Notify(root, DispatchChannel.Returns);
-        Notify(root, DispatchChannel.Progress);
-        Notify(root, DispatchChannel.Grok);
-        Notify(root, DispatchChannel.Pi);
+        foreach (var channel in Enum.GetValues<DispatchChannel>()) Notify(root,channel);
     }
 
     internal void Set() => pulse.Set();
@@ -75,44 +70,62 @@ internal sealed class DispatchSignal : IDisposable
     public void Dispose() => pulse.Dispose();
 }
 
-internal static class DispatchPump
+// Each in-flight delivery owns its ticket (or return chat) until it has finished.
+// The durable claim runs only when we have a slot, and completion wakes the pump.
+internal sealed class DispatchPump(DispatchSignal signal)
 {
     internal const int Capacity = 4;
+    private readonly Dictionary<string,Task> active = new(StringComparer.Ordinal);
+    internal bool HasRoom => active.Count < Capacity;
+    internal IReadOnlyCollection<string> Keys => active.Keys;
 
-    internal static async Task RunAsync(string root, string origin,
-        Func<DispatchCatalog,WakeJob,CancellationToken,Task> deliver, CancellationToken stop,PiConnection? pi=null)
+    internal void Start(string key, Func<Task> send)
     {
-        var catalog = new DispatchCatalog(root, origin: origin);
-        using var signal = new DispatchSignal(root, DispatchSignal.ForOrigin(origin));
-        var active = new Dictionary<string,Task>(StringComparer.Ordinal);
-        long nextBeat = 0;
-        async Task Deliver(WakeJob job)
+        async Task Run()
         {
-            try { await deliver(catalog, job, stop); }
+            try { await send(); }
             finally { signal.Set(); }
         }
+        active.Add(key,Run());
+    }
+
+    internal async Task ProcessAsync(Action<DispatchPump> fill, CancellationToken stop)
+    {
         try
         {
             while (!stop.IsCancellationRequested)
             {
-                if (pi is null && Environment.TickCount64 >= nextBeat)
+                foreach (var (key,task) in active.Where(pair => pair.Value.IsCompleted).ToArray())
                 {
-                    catalog.Beat();
-                    nextBeat = Environment.TickCount64 + 3000;
+                    await task;
+                    active.Remove(key);
                 }
-                foreach (string ticket in active.Keys.Where(t => active[t].IsCompleted).ToArray())
-                {
-                    await active[ticket];
-                    active.Remove(ticket);
-                }
-                catalog.Reconcile(pi);
-                // Claim serializes tickets for the same chat across all sidecars.
-                while (active.Count < Capacity && catalog.Claim(active.Keys,pi) is {} job)
-                    active.Add(job.Ticket, Deliver(job));
+                fill(this);
                 await signal.WaitAsync(TimeSpan.FromSeconds(2), stop);
             }
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         finally { await Task.WhenAll(active.Values); }
+    }
+
+    internal static async Task RunAsync(string root, string origin,
+        Func<DispatchCatalog,WakeJob,CancellationToken,Task> deliver, CancellationToken stop, PiConnection? pi=null)
+    {
+        var catalog = new DispatchCatalog(root, origin: origin);
+        using var signal = new DispatchSignal(root, DispatchSignal.ForOrigin(origin));
+        long nextBeat = 0;
+        void Fill(DispatchPump pump)
+        {
+            if (pi is null && Environment.TickCount64 >= nextBeat)
+            {
+                catalog.Beat();
+                nextBeat = Environment.TickCount64 + 3000;
+            }
+            catalog.Reconcile(pi);
+            // Claim serializes tickets for the same chat across all sidecars.
+            while (pump.HasRoom && catalog.Claim(pump.Keys,pi) is {} job)
+                pump.Start(job.Ticket, () => deliver(catalog, job, stop));
+        }
+        try { await new DispatchPump(signal).ProcessAsync(Fill,stop); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
 }

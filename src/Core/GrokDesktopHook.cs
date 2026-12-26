@@ -94,16 +94,10 @@ public static class GrokDesktopHook
             return GrokDesktopIntake.Observe(root,folder,server,agent,input,kind,chat);
         if (string.IsNullOrWhiteSpace(chat) || chat.Length>200) return null;
         string key=OperatingSystem.IsWindows()?folder.ToUpperInvariant():folder;
-        IEnumerable<(DispatchCatalog Catalog,PlanProposal Draft)> Candidates()
-        {
-            foreach (string origin in new[]{"codex","antigravity"})
-            {
-                if (!File.Exists(Path.Combine(root,DispatchCatalog.FileName(origin)))) continue;
-                var catalog=new DispatchCatalog(root,true,origin);
-                foreach (var offer in catalog.Offers(folder,"grok-build",agent))
-                    yield return (catalog,catalog.ReadDraft(offer.Draft));
-            }
-        }
+        IEnumerable<(DispatchCatalog Catalog,PlanProposal Draft)> Candidates() =>
+            from db in DispatchCatalog.Readers(root)
+            from offer in db.Offers(folder,"grok-build",agent)
+            select (db, db.ReadDraft(offer.Draft));
         if (kind=="afterMCPExecution")
         {
             if (Field(input,"mcp_server_name")!=server || Field(input,"tool_name") is not ("work_listen" or "project_join") ||

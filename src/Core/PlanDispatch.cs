@@ -9,16 +9,18 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     public const string ExecuteTool = "plan_execute";
     private readonly DispatchCatalog catalog = new(ProjectCoordinator.DataRoot(options),origin:options.Side is "antigravity" or "pi"?"antigravity":"codex");
 
+    private string Root => ProjectCoordinator.DataRoot(options);
+
     private void RequirePlanner()
     {
         if (!HarnessHost.For(options).PlanCoordinator) throw new InvalidOperationException("此宿主未提供原生派工入口。");
-        if (options.Pi is {} pi && !PiSessions.Owns(ProjectCoordinator.DataRoot(options),pi))
+        if (options.Pi is {} pi && !PiSessions.Owns(Root,pi))
             throw new InvalidOperationException("当前 Pi 会话还没有连接此任务板。");
     }
 
     // The two native queues are indexed by destination. Pi's actual identity stays in the approved plan.
     private DispatchCatalog ForPeer(string? peer) => options.Pi is not null && peer=="antigravity"
-        ? new DispatchCatalog(ProjectCoordinator.DataRoot(options)) : catalog;
+        ? new DispatchCatalog(Root) : catalog;
 
     private DispatchCatalog ForPlan(string draftId) => ForPlan(draftId,out _);
 
@@ -55,7 +57,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         if (run.State!="running" || !Directory.Exists(workspace) || !CodexAppServer.SameFolder(run.Content.Workspace,workspace))
             throw new ArgumentException("仅可授权正在运行的原计划所绑定的确切工程目录。");
         catalog.AllowWorkspace(id,DispatchCatalog.Folder(workspace));
-        DispatchSignal.BoardChanged(ProjectCoordinator.DataRoot(options));
+        DispatchSignal.BoardChanged(Root);
     }
 
     private void RequireHost(string host)
@@ -90,7 +92,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         CheckFolder(workspace);
         host ??= agent=="pi" && options.Side!="pi" ? "pi":catalog.Peer;
         if (host==options.Side) throw new ArgumentException("请选择对端宿主。");
-        if (!HarnessHost.Describe(host).NativeChatWake) return JoinedTarget(ProjectCoordinator.DataRoot(options),workspace,agent,host);
+        if (!HarnessHost.Describe(host).NativeChatWake) return JoinedTarget(Root,workspace,agent,host);
         var live=host=="codex"?CodexAppServer.DiscoverAsync(workspace,CancellationToken.None,projects.CodexDiscovery).GetAwaiter().GetResult():null;
         return ForPeer(host).Choices(workspace,agent,live);
     }
@@ -113,9 +115,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var catalogs=new List<DispatchCatalog>{catalog};
-            if (File.Exists(Path.Combine(ProjectCoordinator.DataRoot(options),DispatchCatalog.FileName(catalog.Peer))))
-                catalogs.Add(new DispatchCatalog(ProjectCoordinator.DataRoot(options),true,catalog.Peer));
+            var catalogs=DispatchCatalog.Readers(Root,catalog.Peer).Prepend(catalog);
             var open=catalogs.SelectMany(c=>c.Offers(folder,options.Side!,agent)
                 .Where(o=>options.Side!="pi" || DispatchCatalog.MatchesPi(c.ReadDraft(o.Draft),o.Agent,options.Pi))
                 .Where(o=>!c.WorkspaceBoardFinished(o.Draft)).Select(o=>(o.Draft,o.Agent,Catalog:c))).ToArray();
@@ -125,7 +125,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
             {
                 var first=open[0];
                 var participant=await projects.JoinAsync(first.Catalog.ReadDraft(first.Draft).RunProject,first.Agent,ct);
-                new DispatchCatalog(ProjectCoordinator.DataRoot(options),origin:first.Catalog.Origin).JoinedOffer(first.Draft,first.Agent);
+                new DispatchCatalog(Root,origin:first.Catalog.Origin).JoinedOffer(first.Draft,first.Agent);
                 return new("joined",first.Draft,participant);
             }
             var remaining=TimeSpan.FromSeconds(waitSeconds)-elapsed.Elapsed;
@@ -194,7 +194,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
             throw new ArgumentException("请提供已发布工程的实际绝对目录 workspace。");
         if (project.StartsWith("HB-",StringComparison.Ordinal) && Guid.TryParseExact(project[3..],"N",out _))
             throw new ArgumentException("这个项目已有派工编号，请沿用原 draftId 和 revision。");
-        var path=Path.Combine(ProjectCoordinator.DataRoot(options),"projects",ProjectCoordinator.ProjectScope(project));
+        var path=ProjectCoordinator.BoardPath(Root,project);
         if (!File.Exists(Path.Combine(path,"project.sqlite"))) throw new ArgumentException("找不到已发布的原项目。");
         var board=new ProjectStore(path,true);
         var (plan,tasks)=board.PublishedBy(options.Side!);
@@ -214,36 +214,31 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
             return await ExecuteAsync(draftId,revision.Value,ct,reasoningEffort);
         if (project is null || workspace is null || draftId is not null || revision is not null)
             throw new ArgumentException("请传草案的 draftId、revision，或已发布原项目的 project、workspace。");
-        var run=await ConfirmPublishedAsync(project,workspace,ct,reasoningEffort);
-        var lead=await projects.JoinAsync(run.Progress.RunProject,run.Coordinator,ct);
-        return new(lead.Member,run.Progress,run.Desktop);
+        return await JoinConfirmed(await ConfirmPublishedAsync(project,workspace,ct,reasoningEffort),ct);
     }
 
     public async Task<ConfirmedPlan> ExecuteAsync(string draftId,int revision,CancellationToken ct,string? reasoningEffort=null)
     {
         ct.ThrowIfCancellationRequested();
-        var run=Confirm(draftId,revision,reasoningEffort);
+        return await JoinConfirmed(Confirm(draftId,revision,reasoningEffort),ct);
+    }
+
+    private async Task<ConfirmedPlan> JoinConfirmed(QueuedPlan run, CancellationToken ct)
+    {
         var lead=await projects.JoinAsync(run.Progress.RunProject,run.Coordinator,ct);
         return new(lead.Member,run.Progress,run.Desktop);
     }
 
-    public PlanProgress Status(string draftId)
+    public PlanProgress Status(string draftId) => Refresh(draftId, queue => queue.Status(draftId));
+    public PlanProgress Resume(string draftId,string agent) => Refresh(draftId, queue => queue.Resume(draftId,ProjectStore.Name(agent)));
+
+    private PlanProgress Refresh(string draftId, Func<DispatchCatalog,PlanProgress> query)
     {
         RequirePlanner();
         var queue=ForPlan(draftId);
-        var progress=queue.Status(draftId);
+        var progress=query(queue);
         queue.SavePiPage(progress);
         // The desktop may have exited immediately after a fresh heartbeat at confirmation time.
-        EnsureQueuedDesktop(queue,progress);
-        return progress;
-    }
-
-    public PlanProgress Resume(string draftId,string agent)
-    {
-        RequirePlanner();
-        var queue=ForPlan(draftId);
-        var progress=queue.Resume(draftId,ProjectStore.Name(agent));
-        queue.SavePiPage(progress);
         EnsureQueuedDesktop(queue,progress);
         return progress;
     }
@@ -255,7 +250,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     public async Task<ProjectMember> StartAsync(string ticket,CancellationToken ct)
     {
         RequirePlanner();
-        var sender=new DispatchCatalog(ProjectCoordinator.DataRoot(options),origin:catalog.Peer);
+        var sender=new DispatchCatalog(Root,origin:catalog.Peer);
         var (plan,job) = sender.ReadTicket(ticket);
         RequireHost(plan.Content.Targets.Single(t=>t.Agent==job.Agent).Host);
         if (options.Side=="codex" && Environment.GetEnvironmentVariable("CODEX_THREAD_ID") is { Length:>0 } caller &&
@@ -273,7 +268,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         if (queue.ReadDraft(draftId).Content.Targets.Any(t=>t.Host=="pi" && t.Agent==agent))
             return Resume(draftId,agent);
         queue.Retry(draftId,agent);
-        DispatchSignal.Notify(ProjectCoordinator.DataRoot(options),DispatchSignal.ForOrigin(queue.Origin));
+        DispatchSignal.Notify(Root,DispatchSignal.ForOrigin(queue.Origin));
         return queue.Status(draftId);
     }
 }

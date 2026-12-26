@@ -148,11 +148,7 @@ internal sealed partial class DispatchCatalog
                 Execute(tx,"UPDATE wakes SET state='queued',touched=$p1,detail=NULL WHERE ticket=$p0",worker.Ticket,Now);
                 return true;
             });
-            if (queued && expediteAgent is not null)
-            {
-                DispatchSignal.Notify(root,DispatchSignal.ForOrigin(Origin));
-                DispatchSignal.Notify(root,DispatchChannel.Progress);
-            }
+            if (queued && expediteAgent is not null) SignalQueue();
         }
     }
 }

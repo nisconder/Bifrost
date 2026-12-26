@@ -23,7 +23,8 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"HarnessBridge");
     internal static string ProjectScope(string project) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ProjectStore.Name(project))))[..32];
-    private readonly string root = Path.Combine(DataRoot(options),"projects");
+    internal static string BoardPath(string root, string project) => Path.Combine(root,"projects",ProjectScope(project));
+    private readonly string dataRoot = DataRoot(options);
     private readonly ConcurrentDictionary<string,Lazy<Board>> boards = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string,Participant> members = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim startup = new(1);
@@ -31,7 +32,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     private ProjectTransport? transport;
 
     private Board OpenBoard(string project) => boards.GetOrAdd(project,id =>
-        new Lazy<Board>(() => new Board(Path.Combine(root,id)))).Value;
+        new Lazy<Board>(() => new Board(Path.Combine(dataRoot,"projects",id)))).Value;
 
     private async Task<ProjectTransport> TransportAsync(CancellationToken ct)
     {
@@ -52,11 +53,10 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     {
         if (!project.StartsWith("HB-",StringComparison.Ordinal) || !Guid.TryParseExact(project[3..],"N",out var managed)) return project;
         string id=managed.ToString("N");
-        if (options.Pi is {} pi && !PiSessions.Owns(DataRoot(options),pi))
+        if (options.Pi is {} pi && !PiSessions.Owns(dataRoot,pi))
             throw new InvalidOperationException("当前 Pi 会话尚未连接或已经失去任务板连接。");
-        foreach (string origin in new[]{"codex","antigravity"})
-            if (File.Exists(Path.Combine(DataRoot(options),DispatchCatalog.FileName(origin))) &&
-                new DispatchCatalog(DataRoot(options),true,origin).CheckManagedJoin(id,agent,options.Side!,options.Pi)) return "HB-"+id;
+        if (DispatchCatalog.Readers(dataRoot).Any(db => db.CheckManagedJoin(id,agent,options.Side!,options.Pi)))
+            return "HB-"+id;
         throw new InvalidOperationException("当前适配器找不到这个已派工的工程。请在发出该派工的桥实例上按原票据接单。");
     }
 
@@ -77,14 +77,14 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     {
         if (members.TryGetValue(key,out var existing))
         {
-            if (options.Pi is {} pi && !PiSessions.Owns(DataRoot(options),pi))
+            if (options.Pi is {} pi && !PiSessions.Owns(dataRoot,pi))
                 throw new InvalidOperationException("当前 Pi 会话已经失去任务板连接。");
             return existing;
         }
         if (key.Length != 81 || key[32] != '.' || !key[..32].All(Uri.IsHexDigit) || !key[33..].All(Uri.IsHexDigit))
             throw new ArgumentException("请传入 project_join 返回的 member 句柄。");
         string scope = key[..32];
-        if (!File.Exists(Path.Combine(root,scope,"project.sqlite"))) throw new ArgumentException("未找到该项目。");
+        if (!File.Exists(Path.Combine(dataRoot,"projects",scope,"project.sqlite"))) throw new ArgumentException("未找到该项目。");
         var board = OpenBoard(scope);
         string name = board.Store.Identify(key[33..],options.Side!);
         if (board.Store.RegisteredName() is { } registered && ProjectScope(CheckProject(registered,name))!=scope)
@@ -108,7 +108,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         ct.ThrowIfCancellationRequested();
         var result = write(p.Board.Store,p.Name);
         p.Board.Wake();
-        DispatchSignal.BoardChanged(DataRoot(options));
+        DispatchSignal.BoardChanged(dataRoot);
         var server = await TransportAsync(ct);
         var routes = p.Board.Store.Routes().Where(r => r.Instance != server.Route.Instance);
         bool[] receipts = await Task.WhenAll(routes.Select(r => server.NotifyAsync(p.Project,r)));
@@ -139,7 +139,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         ChangeAsync(member,(s,a) =>
         {
             string id=s.Assign(a,task);
-            DispatchCatalog.AssignmentCommitted(DataRoot(options),s.RegisteredName());
+            DispatchCatalog.AssignmentCommitted(dataRoot,s.RegisteredName());
             return (id,null);
         },ct);
     public Task<ProjectChange> SendAsync(string member,string key,string text,string? to,string? task,CancellationToken ct,TaskEvidence? evidence=null) =>
@@ -150,7 +150,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         ChangeAsync(member,(s,a)=>
         {
             long seq=s.RequestRework(a,task,completion,feedback);
-            DispatchCatalog.AssignmentCommitted(DataRoot(options),s.RegisteredName());
+            DispatchCatalog.AssignmentCommitted(dataRoot,s.RegisteredName());
             return ("feedback_recorded",seq);
         },ct,attach:false);
     public Task<ProjectChange> BlockAsync(string member,string task,string questionId,string to,string question,CancellationToken ct) =>
@@ -160,23 +160,26 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
 
     private (string,long?) WithPiWake(ProjectStore board,string state,bool wake=true)
     {
-        var data=DataRoot(options);
-        if (File.Exists(Path.Combine(data,"pi-sessions.sqlite")) && board.RegisteredName() is {} name &&
-            name.StartsWith("HB-",StringComparison.Ordinal) && Guid.TryParseExact(name[3..],"N",out _))
-        {
-            foreach (string origin in new[]{"codex","antigravity"})
-            {
-                if (!File.Exists(Path.Combine(data,DispatchCatalog.FileName(origin)))) continue;
-                var catalog=new DispatchCatalog(data,true,origin);
-                if (!catalog.HasPiParticipant(name[3..])) continue;
-                new DispatchCatalog(data,origin:origin).PiChanged(name[3..],wake);
-                break;
-            }
-        }
+        if (File.Exists(Path.Combine(dataRoot,"pi-sessions.sqlite")) && board.RegisteredName() is {} name &&
+            name.StartsWith("HB-",StringComparison.Ordinal) && Guid.TryParseExact(name[3..],"N",out _) &&
+            DispatchCatalog.Readers(dataRoot).FirstOrDefault(db => db.HasPiParticipant(name[3..])) is {} reader)
+            new DispatchCatalog(dataRoot,origin:reader.Origin).PiChanged(name[3..],wake);
         return (state,null);
     }
     public Task<ProjectChange> DeferAsync(string member,string task,string[] dependsOn,CancellationToken ct) =>
         ChangeAsync(member,(s,a) => (s.Defer(a,task,dependsOn),null),ct);
+
+    private WorkTurn ForChat(Participant p, WorkTurn reply)
+    {
+        if (options.Side is not ("codex" or "antigravity" or "pi") || p.Board.Store.CoordinatedProject(p.Name) is not {} project)
+            return reply;
+        var progress = DispatchCatalog.Readers(dataRoot, options.Pi is null ? options.Side : null)
+            .Select(db => db.ProgressForProject(project,p.Name))
+            .FirstOrDefault(run => run is not null && (options.Pi is null || run.CoordinatorHost == "pi"));
+        if (progress is null) return reply;
+        if (options.Pi is not null && reply.Events.Count > 0) PiSessions.ObserveReturn(dataRoot,project,reply.Cursor);
+        return reply with { Chat = progress.Chat };
+    }
 
     public async Task<WorkTurn> NextAsync(string member,long? after,int waitSeconds,CancellationToken ct)
     {
@@ -192,33 +195,12 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
             var turn = p.Board.Store.Next(p.Name,after);
             if (turn.Status=="work")
             {
-                DispatchSignal.Notify(DataRoot(options),DispatchChannel.Progress);
+                DispatchSignal.Notify(dataRoot,DispatchChannel.Progress);
                 if (options.Pi is not null) WithPiWake(p.Board.Store,turn.Status,wake:false);
             }
-            WorkTurn ForChat(WorkTurn reply)
-            {
-                if (options.Side is not ("codex" or "antigravity" or "pi") || p.Board.Store.CoordinatedProject(p.Name) is not {} project)
-                    return reply;
-                string data=DataRoot(options);
-                if (options.Pi is not null)
-                {
-                    foreach (string origin in new[]{"codex","antigravity"})
-                    {
-                        if (!File.Exists(Path.Combine(data,DispatchCatalog.FileName(origin)))) continue;
-                        var progressForPi=new DispatchCatalog(data,true,origin).ProgressForProject(project,p.Name);
-                        if (progressForPi?.CoordinatorHost!="pi") continue;
-                        if (reply.Events.Count>0) PiSessions.ObserveReturn(data,project,reply.Cursor);
-                        return reply with { Chat=progressForPi.Chat };
-                    }
-                    return reply;
-                }
-                if (!File.Exists(Path.Combine(data,DispatchCatalog.FileName(options.Side)))) return reply;
-                var reader=new DispatchCatalog(data,true,options.Side);
-                return reader.ProgressForProject(project,p.Name) is {} progress?reply with {Chat=progress.Chat}:reply;
-            }
-            if (turn.Status != "idle") return ForChat(turn);
+            if (turn.Status != "idle") return ForChat(p,turn);
             var remaining = deadline - clock.Elapsed;
-            if (remaining <= TimeSpan.Zero) return ForChat(turn with { Status = "timeout" });
+            if (remaining <= TimeSpan.Zero) return ForChat(p,turn with { Status = "timeout" });
             // Recover the interval between a remote commit and a lost wake or a process crash.
             var interval = remaining < TimeSpan.FromSeconds(3) ? remaining : TimeSpan.FromSeconds(3);
             try { await signal.WaitAsync(interval,ct); }
