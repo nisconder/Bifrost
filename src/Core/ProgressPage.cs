@@ -30,21 +30,18 @@ internal sealed class ProgressPage
     {
         var d=p.Display!;
         var tasks=new List<TaskRowView>();
-        var chatWork=ChatProgress.Rows(p).ToDictionary(row=>row.Live.TaskId);
         var submissions=p.OriginalHandoff?.Tasks.ToLookup(o=>o.TaskId);
         var revisions=p.Activity?.Revisions.Where(v=>v.Review is not null).ToLookup(v=>v.TaskId);
-        foreach (var task in p.Tasks??[])
+        foreach (var (task,live,pending,receiptPi,memberHost) in ChatProgress.Rows(p))
         {
             var t=task.Task;
-            var (live,pending,receiptPi)=chatWork[t.Id];
             var receipt=submissions?[t.Id].FirstOrDefault();
-            string state=task.State=="queued" ? pending.Length>0?"等待 "+string.Join("、",pending):"已就绪，待领取" : Label(task.State);
+            string state=live.State=="阻塞" || (task.State=="queued" && live.State=="待原负责人续办")?live.State :
+                task.State!="queued"?Label(task.State):pending.Length>0?"等待 "+string.Join("、",pending):"已就绪，待领取";
             long? completion=receipt?.CompletionEvent??task.Timing?.Completed?.Event;
-            string? host=receipt?.SubmittedFrom??p.Activity?.Members.FirstOrDefault(m=>m.Name==t.Assignee)?.Host;
-            string evidence=completion is {} n?$"事件 {n} · {host??t.Assignee}":"";
+            string evidence=completion is {} n?$"事件 {n} · {receipt?.SubmittedFrom??memberHost??t.Assignee}":"";
             static string Stamp(WorkMoment? moment) => moment is null?"—":(moment.Time?.ToLocalTime().ToString("HH:mm:ss.fff")+" #"+moment.Event).Trim();
             var details=new List<DetailLine>();
-            if (live.State=="阻塞" || (task.State=="queued" && task.Timing?.Claimed is not null && pending.Length==0)) state=live.State;
             if (live.LastAction is {} a) details.Add(new($"{a.At?.ToLocalTime():yyyy-MM-dd HH:mm:ss} · #{a.Event} · {a.Actor} · {a.Detail}"));
             if (live.ChatUrl is {} url) details.Add(new("查看原 Codex 回合的工具日志与 diff",url));
             if (live.Host=="pi" && live.TargetChat is {} piChat)
@@ -75,6 +72,7 @@ internal sealed class ProgressPage
             Files(task.Evidence);
             tasks.Add(new(t.Id,t.Assignee,state,$"{Stamp(task.Timing?.Ready)} → {Stamp(task.Timing?.Claimed)}",evidence,details));
         }
+        string? projectUrl=null;
         var peers=p.Deliveries.ConvertAll(peer=>
         {
             string who=peer.Agent==peer.Host?peer.Host:peer.Agent+" · "+peer.Host;
@@ -83,7 +81,7 @@ internal sealed class ProgressPage
                     peer.ConversationId is {} chat?"对话 ID "+chat:null}.OfType<string>()) :
                 peer.Pi is {} pi ? $"Pi · {pi.Chat} · {pi.State} · {peer.ReportedModel??pi.Model} / {peer.ReportedEffort??pi.Effort}" : null;
             return new PeerView(who,Label(peer.State)+(peer.StartDenied is null?"":" · 接单权限被拒"),peer.Attempts,
-                peer.Host=="codex"?p.CodexProjectUrl:null,peer.CodexChatUrl,
+                peer.Host=="codex"?(projectUrl??=p.CodexProjectUrl):null,peer.CodexChatUrl,
                 peer.Host=="codex",p.ReasoningEffort??"沿用原聊天",peer.ReportedEffort??"尚未取得",peer.Desktop?.Issue,chatReference,
                 p.Model??"沿用原聊天",peer.ReportedModel??"尚未取得");
         });
