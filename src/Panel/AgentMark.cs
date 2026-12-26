@@ -9,18 +9,14 @@ namespace HarnessBridge.Panel;
 // Only the four bundled product assets are loaded. Every mark has an adjacent text label.
 public sealed class AgentMark : FrameworkElement
 {
-    public static readonly DependencyProperty HostProperty = DependencyProperty.Register(
-        nameof(Host), typeof(string), typeof(AgentMark),
-        new FrameworkPropertyMetadata("", FrameworkPropertyMetadataOptions.AffectsRender));
+    public static readonly DependencyProperty HostProperty = Ink.Property<AgentMark>(nameof(Host),"");
     public string Host { get => (string)GetValue(HostProperty); set => SetValue(HostProperty, value); }
 
-    private static readonly ImageSource Codex = Png("codex.png");
-    private static readonly ImageSource Antigravity = Png("antigravity.png");
-    private static readonly ImageSource Pi = Vector("pi.svg");
-    private static readonly ImageSource Grok = Vector("grok.svg");
-    private static readonly Pen Rim = new(Ink.Brush("#DFE4ED"), 1);
-
-    static AgentMark() => Rim.Freeze();
+    private static readonly ImageSource Codex = Load("codex.png");
+    private static readonly ImageSource Antigravity = Load("antigravity.png");
+    private static readonly ImageSource Pi = Load("pi.svg");
+    private static readonly ImageSource Grok = Load("grok.svg");
+    private static readonly Pen Rim=Ink.Frozen(new Pen(Ink.Brush("#DFE4ED"),1));
 
     public AgentMark()
     {
@@ -28,22 +24,14 @@ public sealed class AgentMark : FrameworkElement
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
     }
 
-    private static Stream Resource(string name) =>
-        typeof(AgentMark).Assembly.GetManifestResourceStream("Hosts." + name)
-        ?? throw new InvalidOperationException($"Missing panel asset {name}");
-
-    private static ImageSource Png(string name)
+    private static ImageSource Load(string name)
     {
-        using var stream = Resource(name);
-        var image = new PngBitmapDecoder(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];
-        image.Freeze();
-        return image;
-    }
+        using var stream=typeof(AgentMark).Assembly.GetManifestResourceStream("Hosts."+name)
+            ?? throw new InvalidOperationException($"Missing panel asset {name}");
+        if (name.EndsWith(".png",StringComparison.Ordinal))
+            return Ink.Frozen(new PngBitmapDecoder(stream,BitmapCreateOptions.None,BitmapCacheOption.OnLoad).Frames[0]);
 
-    // Pi and Grok contain only filled paths. Keep their original geometry and colors.
-    private static ImageSource Vector(string name)
-    {
-        using var stream = Resource(name);
+        // Pi and Grok contain only filled paths. Keep their original geometry and colors.
         var svg = XElement.Load(stream);
         var group = new DrawingGroup();
         foreach (var element in svg.Elements(svg.Name.Namespace + "path"))
@@ -53,9 +41,7 @@ public sealed class AgentMark : FrameworkElement
             var shape = Geometry.Parse("F1 " + element.Attribute("d")!.Value);
             group.Children.Add(new GeometryDrawing(brush, null, shape));
         }
-        var image = new DrawingImage(group);
-        image.Freeze();
-        return image;
+        return Ink.Frozen(new DrawingImage(group));
     }
 
     protected override void OnRender(DrawingContext dc)

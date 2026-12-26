@@ -3,20 +3,22 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
+using static System.Windows.Media.Geometry;
 
 namespace HarnessBridge.Panel;
 
 internal static class Ink
 {
-    private static readonly Dictionary<string,SolidColorBrush> BrushesByColor=new();
-    public static SolidColorBrush Brush(string hex)
-    {
-        if(BrushesByColor.TryGetValue(hex,out var value))return value;
-        var brush=new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
-        brush.Freeze();
-        BrushesByColor.Add(hex,brush);
-        return brush;
-    }
+    internal static DependencyProperty Property<TOwner>(string name,object initial) =>
+        DependencyProperty.Register(name,initial.GetType(),typeof(TOwner),
+            new FrameworkPropertyMetadata(initial,FrameworkPropertyMetadataOptions.AffectsRender));
+
+    internal static T Frozen<T>(T value) where T:Freezable { value.Freeze(); return value; }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,SolidColorBrush> BrushesByColor=new();
+    public static SolidColorBrush Brush(string hex) => BrushesByColor.GetOrAdd(hex,
+        static color=>Frozen(new SolidColorBrush((Color)ColorConverter.ConvertFromString(color))));
+
     public static Brush Tone(string? tone,string? variant=null) => Brush((tone,variant) switch
     {
         ("green","soft")=>"#E1F6EC",("green","nav")=>"#61DBB9",("green",_)=>"#08795E",
@@ -38,38 +40,38 @@ public sealed class StatusBrush : IValueConverter
 // Scalable, theme-aware strokes on a 24-unit grid. No dependency on an icon font.
 public sealed class Symbol : Control
 {
-    public static readonly DependencyProperty KindProperty=DependencyProperty.Register(nameof(Kind),typeof(string),typeof(Symbol),new FrameworkPropertyMetadata("",FrameworkPropertyMetadataOptions.AffectsRender));
+    public static readonly DependencyProperty KindProperty=Ink.Property<Symbol>(nameof(Kind),"");
     public string Kind {get=>(string)GetValue(KindProperty);set=>SetValue(KindProperty,value);}
     public Symbol(){Focusable=false;IsHitTestVisible=false;}
     private static readonly Dictionary<string,Geometry> Shapes=new()
     {
-        ["folder"]=Geometry.Parse("M3,19 L3,5 Q3,4 4,4 L9,4 11,7 H20 Q21,7 21,8 V18 Q21,20 19,20 H5 Q3,20 3,19 M3,10 H21"),
-        ["search"]=Geometry.Parse("M17,10.5 A6.8,6.8 0 1 1 3.4,10.5 A6.8,6.8 0 1 1 17,10.5 M15.3,15.3 L21,21"),
-        ["down"]=Geometry.Parse("M6,9 L12,15 18,9"),
-        ["right"]=Geometry.Parse("M9,6 L15,12 9,18"),
-        ["back"]=Geometry.Parse("M10,5 L3,12 10,19 M3,12 H21"),
-        ["close"]=Geometry.Parse("M6,6 L18,18 M18,6 L6,18"),
-        ["plus"]=Geometry.Parse("M5,12 H19 M12,5 V19"),
-        ["external"]=Geometry.Parse("M13,4 H20 V11 M20,4 L10,14 M9,5 H5 Q3,5 3,7 V18 Q3,20 5,20 H17 Q19,20 19,18 V15"),
-        ["refresh"]=Geometry.Parse("M20,9 A8.2,8.2 0 1 0 20,15 M20,3 L20,9 14,9"),
-        ["tasks"]=Geometry.Parse("M3,6 L5,8 8,4 M12,6 H21 M3,13 L5,15 8,11 M12,13 H21 M4,20 H7 M12,20 H21"),
-        ["box"]=Geometry.Parse("M3,7 L12,2 21,7 V17 L12,22 3,17 Z M3,7 L12,12 21,7 M12,12 V22 M7.5,4.5 L16.5,9.5"),
-        ["settings"]=Geometry.Parse("M3,7 H7 M13,7 H21 M3,17 H12 M18,17 H21 M13,7 A3,3 0 1 1 7,7 A3,3 0 1 1 13,7 M18,17 A3,3 0 1 1 12,17 A3,3 0 1 1 18,17"),
-        ["clock"]=Geometry.Parse("M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M12,7 V12 L15,14"),
-        ["check"]=Geometry.Parse("M4,12 L9,17 20,6"),
-        ["alert"]=Geometry.Parse("M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M12,7 V13 M12,16 V16.3"),
-        ["link"]=Geometry.Parse("M10,14 A4,4 0 0 1 10,8 L14,4 A4,4 0 0 1 20,10 L17,13 M14,10 A4,4 0 0 1 14,16 L10,20 A4,4 0 0 1 4,14 L7,11"),
-        ["pulse"]=Geometry.Parse("M2,12 H7 L10,4 14,20 17,12 H22"),
-        ["copy"]=Geometry.Parse("M10,9 H19 Q21,9 21,11 V19 Q21,21 19,21 H10 Q8,21 8,19 V11 Q8,9 10,9 M15,5 Q15,3 13,3 H5 Q3,3 3,5 V13 Q3,15 5,15"),
-        ["file"]=Geometry.Parse("M5,3 H14 L20,9 V20 Q20,21 19,21 H5 Q4,21 4,20 V4 Q4,3 5,3 M14,3 V9 H20 M8,13 H16 M8,17 H14"),
-        ["chat"]=Geometry.Parse("M7,18 L3,21 V6 Q3,3 6,3 H18 Q21,3 21,6 V15 Q21,18 18,18 Z M8,8 H16 M8,13 H13"),
-        ["database"]=Geometry.Parse("M20,6 A8,3 0 1 1 4,6 A8,3 0 1 1 20,6 M4,6 V18 A8,3 0 0 0 20,18 V6 M4,12 A8,3 0 0 0 20,12"),
-        ["panel"]=Geometry.Parse("M4,4 H20 Q21,4 21,5 V19 Q21,20 20,20 H4 Q3,20 3,19 V5 Q3,4 4,4 M9,4 V20"),
-        ["layers"]=Geometry.Parse("M3,7 L12,2 21,7 12,12 Z M3,12 L12,17 21,12 M3,17 L12,22 21,17"),
-        ["code"]=Geometry.Parse("M8,7 L3,12 8,17 M16,7 L21,12 16,17 M14,4 L10,20"),
-        ["activity"]=Geometry.Parse("M3,4 V19 Q3,21 5,21 H21 M7,15 L11,10 15,13 21,5"),
-        ["question"]=Geometry.Parse("M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M9.5,9 A2.5,2.5 0 1 1 13,11.3 Q12,12 12,13.5 M12,16.5 V16.7"),
-        ["play"]=Geometry.Parse("M7,4 L20,12 7,20 Z")
+        ["folder"]=Parse("M3,19 L3,5 Q3,4 4,4 L9,4 11,7 H20 Q21,7 21,8 V18 Q21,20 19,20 H5 Q3,20 3,19 M3,10 H21"),
+        ["search"]=Parse("M17,10.5 A6.8,6.8 0 1 1 3.4,10.5 A6.8,6.8 0 1 1 17,10.5 M15.3,15.3 L21,21"),
+        ["down"]=Parse("M6,9 L12,15 18,9"),
+        ["right"]=Parse("M9,6 L15,12 9,18"),
+        ["back"]=Parse("M10,5 L3,12 10,19 M3,12 H21"),
+        ["close"]=Parse("M6,6 L18,18 M18,6 L6,18"),
+        ["plus"]=Parse("M5,12 H19 M12,5 V19"),
+        ["external"]=Parse("M13,4 H20 V11 M20,4 L10,14 M9,5 H5 Q3,5 3,7 V18 Q3,20 5,20 H17 Q19,20 19,18 V15"),
+        ["refresh"]=Parse("M20,9 A8.2,8.2 0 1 0 20,15 M20,3 L20,9 14,9"),
+        ["tasks"]=Parse("M3,6 L5,8 8,4 M12,6 H21 M3,13 L5,15 8,11 M12,13 H21 M4,20 H7 M12,20 H21"),
+        ["box"]=Parse("M3,7 L12,2 21,7 V17 L12,22 3,17 Z M3,7 L12,12 21,7 M12,12 V22 M7.5,4.5 L16.5,9.5"),
+        ["settings"]=Parse("M3,7 H7 M13,7 H21 M3,17 H12 M18,17 H21 M13,7 A3,3 0 1 1 7,7 A3,3 0 1 1 13,7 M18,17 A3,3 0 1 1 12,17 A3,3 0 1 1 18,17"),
+        ["clock"]=Parse("M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M12,7 V12 L15,14"),
+        ["check"]=Parse("M4,12 L9,17 20,6"),
+        ["alert"]=Parse("M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M12,7 V13 M12,16 V16.3"),
+        ["link"]=Parse("M10,14 A4,4 0 0 1 10,8 L14,4 A4,4 0 0 1 20,10 L17,13 M14,10 A4,4 0 0 1 14,16 L10,20 A4,4 0 0 1 4,14 L7,11"),
+        ["pulse"]=Parse("M2,12 H7 L10,4 14,20 17,12 H22"),
+        ["copy"]=Parse("M10,9 H19 Q21,9 21,11 V19 Q21,21 19,21 H10 Q8,21 8,19 V11 Q8,9 10,9 M15,5 Q15,3 13,3 H5 Q3,3 3,5 V13 Q3,15 5,15"),
+        ["file"]=Parse("M5,3 H14 L20,9 V20 Q20,21 19,21 H5 Q4,21 4,20 V4 Q4,3 5,3 M14,3 V9 H20 M8,13 H16 M8,17 H14"),
+        ["chat"]=Parse("M7,18 L3,21 V6 Q3,3 6,3 H18 Q21,3 21,6 V15 Q21,18 18,18 Z M8,8 H16 M8,13 H13"),
+        ["database"]=Parse("M20,6 A8,3 0 1 1 4,6 A8,3 0 1 1 20,6 M4,6 V18 A8,3 0 0 0 20,18 V6 M4,12 A8,3 0 0 0 20,12"),
+        ["panel"]=Parse("M4,4 H20 Q21,4 21,5 V19 Q21,20 20,20 H4 Q3,20 3,19 V5 Q3,4 4,4 M9,4 V20"),
+        ["layers"]=Parse("M3,7 L12,2 21,7 12,12 Z M3,12 L12,17 21,12 M3,17 L12,22 21,17"),
+        ["code"]=Parse("M8,7 L3,12 8,17 M16,7 L21,12 16,17 M14,4 L10,20"),
+        ["activity"]=Parse("M3,4 V19 Q3,21 5,21 H21 M7,15 L11,10 15,13 21,5"),
+        ["question"]=Parse("M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M9.5,9 A2.5,2.5 0 1 1 13,11.3 Q12,12 12,13.5 M12,16.5 V16.7"),
+        ["play"]=Parse("M7,4 L20,12 7,20 Z")
     };
     protected override void OnRender(DrawingContext dc)
     {
@@ -93,9 +95,7 @@ public sealed class BridgeMark : FrameworkElement
             DrawArches(dc);
             dc.Pop();
         }
-        var result=new DrawingImage(group);
-        result.Freeze();
-        return result;
+        return Ink.Frozen(new DrawingImage(group));
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -105,19 +105,22 @@ public sealed class BridgeMark : FrameworkElement
         dc.Pop();
     }
 
+    private static readonly (string Color,Geometry Path)[] Arches = [
+        ("#73E3ED",Parse("M3,27 C9,4 24,2 36,26")),
+        ("#8D96FF",Parse("M4,31 C13,13 24,10 36,29")),
+        ("#D2BAFF",Parse("M11,31 C20,21 28,20 36,31"))
+    ];
     private static void DrawArches(DrawingContext dc)
     {
-        dc.DrawGeometry(null,Ink.Stroke(Ink.Brush("#73E3ED"),4),Geometry.Parse("M3,27 C9,4 24,2 36,26"));
-        dc.DrawGeometry(null,Ink.Stroke(Ink.Brush("#8D96FF"),4),Geometry.Parse("M4,31 C13,13 24,10 36,29"));
-        dc.DrawGeometry(null,Ink.Stroke(Ink.Brush("#D2BAFF"),4),Geometry.Parse("M11,31 C20,21 28,20 36,31"));
+        foreach (var (color,path) in Arches) dc.DrawGeometry(null,Ink.Stroke(Ink.Brush(color),4),path);
     }
 }
 
 // The outbound path and the return path have independent receipts.
 public sealed class BridgeWire : FrameworkElement
 {
-    public static readonly DependencyProperty SentProperty=DependencyProperty.Register(nameof(Sent),typeof(bool),typeof(BridgeWire),new FrameworkPropertyMetadata(false,FrameworkPropertyMetadataOptions.AffectsRender));
-    public static readonly DependencyProperty ToneProperty=DependencyProperty.Register(nameof(Tone),typeof(string),typeof(BridgeWire),new FrameworkPropertyMetadata("",FrameworkPropertyMetadataOptions.AffectsRender));
+    public static readonly DependencyProperty SentProperty=Ink.Property<BridgeWire>(nameof(Sent),false);
+    public static readonly DependencyProperty ToneProperty=Ink.Property<BridgeWire>(nameof(Tone),"");
     public bool Sent {get=>(bool)GetValue(SentProperty);set=>SetValue(SentProperty,value);}
     public string Tone {get=>(string)GetValue(ToneProperty);set=>SetValue(ToneProperty,value);}
     protected override void OnRender(DrawingContext dc)
@@ -160,8 +163,8 @@ public sealed class BridgeWire : FrameworkElement
 
 public sealed class ProgressDial : FrameworkElement
 {
-    public static readonly DependencyProperty ValueProperty=DependencyProperty.Register(nameof(Value),typeof(double),typeof(ProgressDial),new FrameworkPropertyMetadata(0d,FrameworkPropertyMetadataOptions.AffectsRender));
-    public static readonly DependencyProperty ToneProperty=DependencyProperty.Register(nameof(Tone),typeof(string),typeof(ProgressDial),new FrameworkPropertyMetadata("",FrameworkPropertyMetadataOptions.AffectsRender));
+    public static readonly DependencyProperty ValueProperty=Ink.Property<ProgressDial>(nameof(Value),0d);
+    public static readonly DependencyProperty ToneProperty=Ink.Property<ProgressDial>(nameof(Tone),"");
     public string Tone {get=>(string)GetValue(ToneProperty);set=>SetValue(ToneProperty,value);}
     public double Value {get=>(double)GetValue(ValueProperty);set=>SetValue(ValueProperty,value);}
     protected override void OnRender(DrawingContext dc)
