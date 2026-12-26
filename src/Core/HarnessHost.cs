@@ -3,11 +3,11 @@ namespace HarnessBridge;
 public sealed record HarnessHost(string Id, bool ProjectTools, bool PlanCoordinator, bool NativeChatWake, bool PairMailbox)
 {
     public Guid CoreModuleId => typeof(HarnessHost).Module.ModuleVersionId;
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public string? DataRoot { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public AntigravityDesktopRoute? AntigravityDesktop => Id=="codex" ? new() : null;
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public string? PiSession { get; init; }
     public string PiTransport => "pi_extension";
     public static HarnessHost For(LaunchOptions options)

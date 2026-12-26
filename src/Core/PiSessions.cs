@@ -1,17 +1,13 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
-using Microsoft.Data.Sqlite;
 
 namespace HarnessBridge;
 
 public sealed record PiConnection(string Workspace, string Chat, Guid Pipe);
 public sealed record PiReceipt(string Task,long Signal,DateTimeOffset At,string? Model,string? Effort,string? Issue)
 {
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? FirstAt { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public string? ReportedWorkspace { get; init; }
 }
 internal sealed record PiModel(string Id,string[] Efforts)
@@ -23,14 +19,14 @@ internal sealed record PiModel(string Id,string[] Efforts)
 public sealed record PiRoute(string State, string Chat, DateTimeOffset? LastSeen = null,
     string? Model = null, string? Effort = null, string? Issue = null)
 {
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string,PiReceipt>? Receipts { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public string? RefusedTask { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public InferenceSettings? Preferences { get; init; }
     // Model and Effort describe the session, even when it is offline. Only the panel stores a project choice.
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public string? ModelSelection => Preferences is null ? null :
         Preferences == InferenceSettings.Inherit ? "choose_in_panel" : "project_preference";
     public string? Workspace { get; init; }

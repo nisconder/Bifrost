@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace HarnessBridge;
 
 public static class AntigravityWorkspaceHook

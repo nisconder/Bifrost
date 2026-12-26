@@ -36,7 +36,7 @@ internal sealed partial class DispatchCatalog
                    OR (w.chat LIKE 'new:%' AND previous.attempts>0)))
             ORDER BY w.rowid LIMIT 1
             """,r => new WakeJob(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),Now,
-            activeTickets is {Count:>0}?System.Text.Json.JsonSerializer.Serialize(activeTickets):"[]",
+            activeTickets is {Count:>0}?JsonSerializer.Serialize(activeTickets):"[]",
             pi is null?null:FolderKey(pi.Workspace),pi?.Chat).SingleOrDefault();
         if (job is not null)
         {

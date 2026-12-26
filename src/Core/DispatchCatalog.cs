@@ -1,12 +1,9 @@
-using Microsoft.Data.Sqlite;
-using System.Text.Json;
-
 namespace HarnessBridge;
 
 public sealed record ChatTarget(string Agent,string? ConversationId=null,bool Dedicated=false,string Host="antigravity",int Slot=0);
 public sealed record DraftContent(string Project,string Coordinator,string Plan,string Context,WorkItem[] Tasks,ChatTarget[] Targets,string? Workspace=null,DivisionPreview? Division=null,string CoordinatorHost="codex",bool PublishedBoard=false,string? WorkspaceAccess=null,string? ReasoningEffort=null,string? Model=null)
 {
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public string? PiCoordinatorSession { get; init; }
 }
 public sealed record ExecuteDraftArguments(string DraftId,int Revision);
@@ -14,7 +11,7 @@ public sealed record ExecuteDraftCall(string Tool,ExecuteDraftArguments Argument
 public sealed record PlanProposal(string DraftId,int Revision,string State,DraftContent Content)
 {
     public string RunProject => Content.PublishedBoard ? Content.Project : "HB-" + DraftId;
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public ExecuteDraftCall? AfterConfirmation => State=="draft"
         ? new(PlanDispatch.ExecuteTool,new(DraftId,Revision)) : null;
 }
@@ -24,7 +21,7 @@ public sealed record ChatDelivery(string Agent,string? ConversationId,string Sta
     string Host="antigravity",string? WaitingForDraft=null)
 {
     public string Mode => Host=="pi" && Pi is not null ? "pi_extension" : HarnessHost.Describe(Host).NativeChatWake?"native_chat":"mcp_listen";
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public PiRoute? Pi { get; init; }
     public string? CodexChatUrl => Host=="codex" && Guid.TryParse(ConversationId,out var id)?"codex://threads/"+id.ToString("D"):null;
     public bool TurnInterrupted { get; init; }
@@ -33,9 +30,9 @@ public sealed record ChatDelivery(string Agent,string? ConversationId,string Sta
     public string? ReportedEffort { get; init; }
     public string? ReportedModel { get; init; }
     public StartPermissionDenial? StartDenied { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public GrokDesktopObservation? GrokDesktop { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public string? GrokStandbyChat { get; init; }
 }
 public sealed record OwnerSubmission(string TaskId,string Owner,string ExpectedHost,string State,

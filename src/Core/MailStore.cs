@@ -1,4 +1,3 @@
-using Microsoft.Data.Sqlite;
 using static HarnessBridge.SqliteStore;
 
 namespace HarnessBridge;

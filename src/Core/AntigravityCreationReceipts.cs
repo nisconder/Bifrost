@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace HarnessBridge;
 
 // agentapi can acknowledge creation on stdout without printing the UUID. Its own sidecar also receives

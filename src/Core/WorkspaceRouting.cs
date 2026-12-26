@@ -1,8 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json.Serialization;
-using Microsoft.Data.Sqlite;
-
 namespace HarnessBridge;
 
 public sealed record WorkspaceChat(string ConversationId,DateTimeOffset LastSeen,string? Title=null,string? Model=null,string? ReasoningEffort=null);
@@ -167,7 +162,7 @@ internal sealed partial class DispatchCatalog
             {
                 var folders=workspaces.Select(Folder).DistinctBy(FolderKey).ToArray();
                 Execute(tx,"INSERT INTO chat_workspace_reports(chat,paths,seen) VALUES($p0,$p1,$p2) ON CONFLICT(chat) DO UPDATE SET paths=excluded.paths,seen=excluded.seen",
-                    chat,System.Text.Json.JsonSerializer.Serialize(folders),Now);
+                    chat,JsonSerializer.Serialize(folders),Now);
                 Execute(tx,"DELETE FROM observed_chats WHERE chat=$p0",chat);
                 foreach (string folder in folders)
                     Execute(tx,"INSERT INTO observed_chats(workspace,chat,seen) VALUES($p0,$p1,$p2)",FolderKey(folder),chat,Now);
@@ -191,7 +186,7 @@ internal sealed partial class DispatchCatalog
     private static string[]? ReportedFolders(SqliteTransaction tx,string chat) =>
         HasSchema(tx,"chat_workspace_reports") &&
         Scalar(tx,"SELECT paths FROM chat_workspace_reports WHERE chat=$p0",chat) is string json
-            ? System.Text.Json.JsonSerializer.Deserialize<string[]>(json) : null;
+            ? JsonSerializer.Deserialize<string[]>(json) : null;
 
     internal void LearnCreated(WakeJob job,string chat) => InTransaction(tx=>LearnCreated(tx,job,Conversation(chat)));
 

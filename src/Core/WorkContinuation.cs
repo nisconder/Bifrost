@@ -1,5 +1,3 @@
-using Microsoft.Data.Sqlite;
-
 namespace HarnessBridge;
 
 public sealed record ContinuationReceipt(string Agent,string TaskId,long EventSequence,string State,string? Detail,int Attempts=0);

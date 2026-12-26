@@ -1,6 +1,4 @@
 using System.IO.Pipes;
-using System.Text;
-using System.Text.Json;
 
 namespace HarnessBridge;
 
@@ -227,7 +225,7 @@ public static class PiInbox
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) {}
-        catch (Exception e) when (e is IOException or TimeoutException or JsonException or Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or TimeoutException or JsonException or SqliteException or UnauthorizedAccessException)
         {
             Console.Error.WriteLine("Pi 收件通道已断开："+e.GetType().Name);
         }
@@ -251,7 +249,7 @@ public static class PiInbox
             var writer=new DispatchCatalog(root,origin:notice.Origin);
             writer.SavePiPage(writer.Status(notice.Draft));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException)
         { Console.Error.WriteLine("Pi 派工回执已记录，进度页更新待重试："+e.GetType().Name); }
     }
 }

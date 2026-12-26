@@ -1,6 +1,3 @@
-using Microsoft.Data.Sqlite;
-using System.Text.Json;
-
 namespace HarnessBridge;
 
 public sealed record ProgressEvent(DateTimeOffset Time,string Agent,string State,string? Detail);

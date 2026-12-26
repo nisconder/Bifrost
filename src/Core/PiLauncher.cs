@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json;
 
 namespace HarnessBridge;
 
@@ -91,7 +90,7 @@ internal sealed partial class DispatchCatalog
     {
         if (progress.CoordinatorHost!="pi" && progress.Deliveries.All(d=>d.Pi is null)) return;
         try { SavePage(progress); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException)
         { Console.Error.WriteLine("未能更新 Pi 工程进度页："+e.GetType().Name); }
     }
 
@@ -104,7 +103,7 @@ internal sealed partial class DispatchCatalog
             if (wake) WakePi(draft);
             SavePiPage(Status(id));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException)
         {
             // The board mutation has already committed. A notification failure must not turn it into a failed work_finish.
             Console.Error.WriteLine("Pi 任务已记入任务板，通知待恢复："+e.GetType().Name);

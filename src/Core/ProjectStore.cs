@@ -1,7 +1,3 @@
-using Microsoft.Data.Sqlite;
-using System.Security.Cryptography;
-using System.Text.Json;
-
 namespace HarnessBridge;
 
 internal sealed partial class ProjectStore : SqliteStore

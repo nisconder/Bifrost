@@ -1,20 +1,13 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Text;
 using A2A;
-using A2A.AspNetCore;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
 
 namespace HarnessBridge;
 
 public sealed class Endpoint : IAsyncDisposable
 {
-    private readonly WebApplication server;
+    private readonly LoopbackAgent server;
     private readonly HttpClient http;
     private readonly A2ACardResolver resolver;
     private readonly string key;
@@ -36,24 +29,9 @@ public sealed class Endpoint : IAsyncDisposable
             { Timeout = TimeSpan.FromSeconds(6) };
         // Discovery is public. Only the separate, fixed-origin RPC client gets a bearer token.
         resolver = new A2ACardResolver(pair.PeerUrl, http);
-        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [] });
-        builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, pair.LocalUrl.Port));
-        server = builder.Build();
-        var expected = Encoding.UTF8.GetBytes("Bearer " + key);
-        server.Use(async (context, next) =>
-        {
-            if (context.Request.Path.StartsWithSegments("/a2a") &&
-                !CryptographicOperations.FixedTimeEquals(expected, Encoding.UTF8.GetBytes(context.Request.Headers.Authorization.ToString())))
-            {
-                context.Response.StatusCode = 401;
-                context.Response.Headers.WWWAuthenticate = "Bearer";
-                return;
-            }
-            await next();
-        });
-        server.MapWellKnownAgentCard(CreateCard(pair));
-        server.MapA2A(new ProtocolMailbox(Store, message => Changed?.Invoke(message)), "/a2a");
+        server = new(pair.LocalUrl.Port, key, pair.CardName(pair.Side),
+            new AgentSkill { Id="mail", Name="接收文本", Description="保存请求，供配对对话查收并回复。", Tags=["text"] },
+            new ProtocolMailbox(Store, message => Changed?.Invoke(message)));
     }
 
     public static Task<Endpoint> OpenAsync(Pair pair, CancellationToken ct = default) => OpenAsync(pair, null, ct);
@@ -64,16 +42,6 @@ public sealed class Endpoint : IAsyncDisposable
         try { await endpoint.server.StartAsync(ct); return endpoint; }
         catch { await endpoint.DisposeAsync(); throw; }
     }
-
-    private static AgentCard CreateCard(Pair pair) => new()
-    {
-        Name = pair.CardName(pair.Side), Description = "本机双向文本收件箱", Version = "1.0.0",
-        SupportedInterfaces = [new AgentInterface { Url = new Uri(pair.LocalUrl, "a2a").AbsoluteUri, ProtocolVersion = "1.0", ProtocolBinding = "JSONRPC" }],
-        Capabilities = new(), DefaultInputModes = ["text/plain"], DefaultOutputModes = ["text/plain"],
-        Skills = [new AgentSkill { Id = "mail", Name = "接收文本", Description = "保存请求，供配对对话查收并回复。", Tags = ["text"] }],
-        SecuritySchemes = new() { ["pair"] = new SecurityScheme { HttpAuthSecurityScheme = new HttpAuthSecurityScheme { Scheme = "Bearer" } } },
-        SecurityRequirements = [new SecurityRequirement { Schemes = new() { ["pair"] = new StringList() } }]
-    };
 
     private async Task<A2AClient> ResolveAsync(CancellationToken ct)
     {
@@ -190,9 +158,7 @@ public sealed class Endpoint : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-        try { await server.StopAsync(stop.Token); }
-        catch (OperationCanceledException) { }
-        finally { await server.DisposeAsync(); http.Dispose(); rpcHttp?.Dispose(); }
+        try { await server.DisposeAsync(); }
+        finally { http.Dispose(); rpcHttp?.Dispose(); }
     }
 }

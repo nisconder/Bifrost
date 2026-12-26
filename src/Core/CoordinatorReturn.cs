@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace HarnessBridge;
 
 internal sealed record CoordinatorNotice(string Draft,string Chat,long Signal);
@@ -70,7 +68,7 @@ internal sealed partial class DispatchCatalog
         if (idle && changed>0) DispatchSignal.Notify(root,DispatchChannel.Returns);
     }
 
-    private static void ScheduleFinalReturn(Microsoft.Data.Sqlite.SqliteTransaction tx,string id) =>
+    private static void ScheduleFinalReturn(SqliteTransaction tx,string id) =>
         Execute(tx,"INSERT OR IGNORE INTO final_return_due(draft,due) SELECT draft,$p1 FROM coordinator_returns WHERE draft=$p0",id,Now+15_000);
 
     internal CoordinatorNotice? ClaimReturn(IReadOnlyCollection<string>? busyChats=null)

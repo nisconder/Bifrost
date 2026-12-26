@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace HarnessBridge;
 
 // Grok invokes these hooks in a real desktop conversation. The hook can offer an approved ticket;

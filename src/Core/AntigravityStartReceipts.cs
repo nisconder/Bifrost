@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace HarnessBridge;
 
 internal sealed record PendingStart(string Ticket,string Draft,string Agent,string Chat,int Attempt,long QueuedAt,int? LastDenialStep);
