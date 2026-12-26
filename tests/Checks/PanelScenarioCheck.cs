@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using HarnessBridge.Panel;
 
 namespace HarnessBridge.Checks;
@@ -111,6 +112,16 @@ internal static class PanelScenarioCheck
         try
         {
             window.Show();
+            screen.Wait(()=>runs.Items.Count==3);
+            var pickerScope=screen.Control<ComboBox>("WorkspacePicker");
+            Check(pickerScope.Items.Count==3,"workspace choices");
+            pickerScope.SelectedIndex=1; // Docs
+            screen.Wait(()=>runs.Items.Count==2 && runs.Items.OfType<PanelRun>().All(r=>r.Workspace==docs));
+            search.Text="Prism";
+            screen.Wait(()=>runs.Items.Count==0);
+            screen.Click("ClearSearch");
+            screen.Wait(()=>search.Text=="" && runs.Items.Count==2);
+            pickerScope.SelectedIndex=0;
             screen.Wait(()=>runs.Items.Count==3);
             runs.SelectedItem=runs.Items.OfType<PanelRun>().Single(r=>r.Id==project.DraftId);
             screen.Wait(()=>screen.Text("TitleText")==project.Content.Project && Current()?.Stage=="complete" && Task("T1")?.State=="已交付");
@@ -225,6 +236,24 @@ internal static class PanelScenarioCheck
             files.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(outputs.Items.Count==2 && screen.Text("OutputMessage").StartsWith("2 "),"file receipt filter");
             screen.Capture("versions.png");
+            var artifact=versions[0].Files.Single().Path;
+            File.Move(artifact,artifact+".moved");
+            try
+            {
+                screen.Click("PrimaryAction");
+                Check(screen.Text("Notice")=="此交付文件已移动。"+artifact,"missing file did not block the primary action");
+                Button? LocateButton(DependencyObject parent)
+                {
+                    if (parent is Button {Tag:string path} button && path==artifact) return button;
+                    for (int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++)
+                        if (LocateButton(VisualTreeHelper.GetChild(parent,i)) is {} found) return found;
+                    return null;
+                }
+                var locate=LocateButton(outputs)??throw new InvalidOperationException("missing file location button");
+                locate.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(screen.Text("Notice")=="文件已移动或当前无法访问。"+artifact,"missing file did not block the location action");
+            }
+            finally {File.Move(artifact+".moved",artifact);}
             var outFilter=screen.Control<TextBox>("OutputSearch");
             outFilter.Text="T9 v2.txt";
             Check(outputs.Items.Count==1 && ((DeliveredWork)outputs.Items[0]).IsCurrent,"combined file and task search");
