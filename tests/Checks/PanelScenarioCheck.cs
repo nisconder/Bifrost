@@ -326,6 +326,29 @@ internal static class PanelScenarioCheck
             screen.Wait(()=>!menu.IsOpen && filter.Text=="" && models.SelectedIndex==2);
             Check(esc.Handled && depths.SelectedIndex==2 && screen.Text("ChosenModel")=="local/strong",
                 "dismissal committed the highlighted model or changed effort");
+            var modelPicker=screen.Control<Button>("ModelPicker");
+            KeyEventArgs PickerKey(Key key)=>new(Keyboard.PrimaryDevice,PresentationSource.FromVisual(modelPicker),Environment.TickCount,key)
+                {RoutedEvent=Keyboard.PreviewKeyDownEvent};
+            var letter=PickerKey(Key.F);
+            modelPicker.RaiseEvent(letter);
+            Check(!menu.IsOpen && !letter.Handled,"plain F opened the model picker");
+            foreach (var key in new[]{Key.Down,Key.F4})
+            {
+                var trigger=PickerKey(key);
+                modelPicker.RaiseEvent(trigger);
+                Check(trigger.Handled && menu.IsOpen,"model picker ignored "+key);
+                menu.IsOpen=false;
+                screen.Wait(()=>!filter.IsVisible);
+            }
+            // Window.KeyPressed has already consumed Ctrl+F. Exercise its handoff without synthesizing system input.
+            var shortcut=PickerKey(Key.F);
+            shortcut.Handled=true;
+            var open=typeof(PanelWindow).GetMethod("OpenModelPicker",
+                System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
+            open.Invoke(window,[window,shortcut]);
+            Check(menu.IsOpen,"the settings tab ignored the forwarded Ctrl+F");
+            menu.IsOpen=false;
+            screen.Wait(()=>!filter.IsVisible);
             screen.Click("ResetModel");screen.Click("SaveButton");
             Check(settings.PiSettings(docs)==InferenceSettings.Inherit,"reset did not remove custom default");
             CheckModelSwitch(screen,root,docs);
