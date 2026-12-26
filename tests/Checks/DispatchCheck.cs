@@ -126,6 +126,7 @@ internal static class DispatchCheck
         FastDependencyWake(Path.Combine(root,"dependency-wake"));
         FastDependencyWake(Path.Combine(root,"confirmed-idle"),confirmedIdle:true);
         await ConcurrentChatsAsync(Path.Combine(root,"concurrent-chats"));
+        ReopenSeveralOwners(Path.Combine(root,"several-owners"));
         OriginalOwners(Path.Combine(root,"original-owners"));
         await CompatibilityAsync(Path.Combine(root,"legacy"),exe,ct);
         await WorkspaceRoutingCheck.Run(root,exe,ct);
@@ -244,6 +245,43 @@ internal static class DispatchCheck
         catalog.Reconcile();
         Assert(catalog.Claim() is null && catalog.Resume(draft.DraftId,"builder").Continuations is [{State:"received"}],
             "an active MCP waiter received a duplicate native wake");
+    }
+
+    private static void ReopenSeveralOwners(string root)
+    {
+        var catalog=new DispatchCatalog(root);
+        string[] owners=["z-worker","a-worker","m-worker"];
+        string[] chats=[Guid.NewGuid().ToString("D"),Guid.NewGuid().ToString("D")];
+        var tasks=owners.Select(agent=>new WorkItem("task-"+agent,agent,"build","owner review")).ToArray();
+        var draft=catalog.SaveDraft("shared","lead","run","handoff",tasks,
+            [new(owners[0],chats[0]),new(owners[1],chats[1]),new(owners[2],Host:"grok-build")],null,null);
+        catalog.PublishApproved(catalog.Approve(draft.DraftId,1));
+        var board=new ProjectStore(Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(draft.RunProject)));
+        var tickets=new List<WakeJob>();
+        while (catalog.Claim() is {} wake)
+        {
+            tickets.Add(wake);
+            catalog.MarkSend(wake,"sent",null);
+            catalog.Started(wake);
+        }
+        Assert(tickets.Select(job=>job.Chat).SequenceEqual(chats.Reverse()),"native dispatch did not follow pinned owner order");
+        foreach (var owner in owners)
+        {
+            board.Join(owner,owner==owners[2]?"grok-build":"antigravity",new(12341,"several-"+owner,"test"));
+            Assert(board.Next(owner,null).Assignment?.Work.Task.Assignee==owner,"assigned work changed owner");
+            board.Finish(owner,"task-"+owner,"ok");
+        }
+        Assert(catalog.Status(draft.DraftId).State=="complete","mixed run did not close");
+        foreach (var owner in owners) board.Assign("lead",new("append-"+owner,owner,"another","ok"));
+        DispatchCatalog.AssignmentCommitted(root,draft.RunProject);
+        var active=catalog.Status(draft.DraftId,true);
+        Assert(active.State=="running" && active.Deliveries.All(d=>d.State=="started") && active.Deliveries.Count==3,
+            "some original owners were not reopened");
+        Assert(tickets.All(job=>catalog.ReadTicket(job.Ticket).Job==job),"reopen replaced original tickets or routes");
+        foreach (var owner in owners)
+            Assert(board.Next(owner,null).Assignment?.Work.Task.Id=="append-"+owner,"append did not return to the original owner");
+        var follow=catalog.SaveDraft("shared","lead","next","ctx",tasks[..2],null,null,null);
+        Assert(follow.Content.Targets.Select(t=>t.ConversationId).SequenceEqual(chats.Reverse()),"project bindings were not preserved");
     }
 
     private static async Task ConcurrentChatsAsync(string root)
