@@ -263,6 +263,32 @@ internal static class ReverseDispatchCheck
         query.Parameters.AddWithValue("$p0",closed);
         query.Parameters.AddWithValue("$p1",other);
         Check(query.ExecuteScalar() is 1L,"wrong final return recipient");
+
+        foreach (string name in new[]{"HB-"+direct,"other","final"})
+        {
+            var board=new ProjectStore(Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(name)));
+            board.Join("sender","codex",new(12341,"peer","local"));
+            board.Publish("lead","plan","context",[new("work","sender","complete","ok")]);
+            board.Next("sender",null);
+            board.Finish("sender","work","ok");
+        }
+        query.CommandText="UPDATE final_return_due SET due=0";
+        query.ExecuteNonQuery();
+        catalog.IdleCoordinator("first",true);
+        var race=Enumerable.Range(0,6).AsParallel().Select(_=>catalog.ClaimReturn(["first"])).OfType<CoordinatorNotice>().ToList();
+        Check(race is [{Chat:"second",Signal:>0}] && race[0].Draft==closed,"final return lost or claimed twice");
+        catalog.RecordReturn(race[0],"queued");
+        Check(catalog.ClaimReturn(["first"]) is null,"retry ignored cooldown");
+        query.CommandText="UPDATE coordinator_returns SET due=0 WHERE draft=$p0";
+        query.ExecuteNonQuery();
+        Check(catalog.ClaimReturn(["first"])==race[0],"retry changed chat, draft or signal");
+        var a=catalog.ClaimReturn();
+        Check(a?.Chat=="first" && catalog.ClaimReturn(["first"]) is null,"overlap on same-chat return");
+        var b=catalog.ClaimReturn();
+        Check(b?.Chat=="first" && new[]{a?.Draft,b.Draft}.ToHashSet().SetEquals([direct,other])
+            && catalog.ClaimReturn() is null,"one chat lost a project or received an extra return");
+        query.CommandText="SELECT COUNT(*) FROM final_return_due";
+        Check(query.ExecuteScalar() is 0L,"claimed return left a final notice pending");
     }
 
     internal static async Task<int> RunAsync(string root,string exe)
