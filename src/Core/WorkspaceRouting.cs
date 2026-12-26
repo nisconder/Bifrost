@@ -59,9 +59,8 @@ internal sealed partial class DispatchCatalog
         ? (string?)Scalar(tx,"SELECT chat FROM dedicated_chats WHERE destination=$p0",key) ?? key
         : key;
 
-    private static string? Occupied(SqliteTransaction tx,string destination)
+    private static string? Occupied(SqliteTransaction tx,string destination,string chat)
     {
-        string chat=KnownDestination(tx,destination);
         string? active=(string?)Scalar(tx,"""
             SELECT w.draft FROM wakes w JOIN drafts d ON d.id=w.draft
             WHERE w.chat IN ($p0,$p1) AND d.state='running' AND w.state NOT IN ('complete','abandoned')
@@ -86,50 +85,44 @@ internal sealed partial class DispatchCatalog
         return !Path.IsPathRooted(relative) && relative!=".." && !relative.StartsWith(".."+Path.DirectorySeparatorChar,StringComparison.Ordinal);
     }
 
-    private static bool CanUseWorkspaceChat(SqliteTransaction tx,string folder,string chat,List<WorkspaceChat> candidates,bool liveList)
+    // A draft can have many members. Load the same workspace snapshot only once, and only for unpinned members.
+    private Func<string,TargetChoice> TargetResolver(SqliteTransaction tx,string project,string? folder,bool useSingle,List<WorkspaceChat>? live)
     {
-        if (IsDedicated(chat) || candidates.Any(c=>c.ConversationId==chat)) return true;
-        if (liveList) return false;
-        // Antigravity hooks report one chat at a time. An unseen chat may still be valid. A report that
-        // removed this chat from the workspace index is positive evidence that its old binding is stale.
-        var mounts=ReportedFolders(tx,chat);
-        return mounts is null || mounts.Any(mounted=>CoversWorkspace(mounted,folder));
-    }
-
-    private static TargetChoice Available(SqliteTransaction tx,string folder,TargetChoice choice,List<WorkspaceChat>? live=null)
-    {
-        bool Stale(string key) => !CanUseWorkspaceChat(tx,folder,KnownDestination(tx,key),choice.Candidates,live is not null);
-        string destination=Destination(choice.Target,folder);
-        var busy=Occupied(tx,destination);
-        if (busy is null && !Stale(destination)) return choice;
-        for (int slot=1;;slot++)
+        var candidates=live;
+        return agent=>
         {
-            var alternate=new ChatTarget(choice.Target.Agent,Dedicated:true,Host:choice.Target.Host,Slot:slot);
-            var route=Destination(alternate,folder);
-            if (Occupied(tx,route) is null && !Stale(route))
-                return new(alternate,busy is null?"replaced_workspace_chat":"busy_workspace_chat",choice.Candidates,TargetTitle(route,folder,alternate.Agent,alternate.Host,slot),busy);
-        }
-    }
-
-    private TargetChoice ResolveTarget(SqliteTransaction tx,string project,string? folder,string agent,bool useSingleObserved,List<WorkspaceChat>? live=null)
-    {
-        if (folder is null)
-        {
-            string? legacy=(string?)Scalar(tx,"SELECT chat FROM bindings WHERE project=$p0 AND agent=$p1",project,agent);
-            RejectInputIf(legacy is null, "请从当前 Codex 工程取得绝对路径并传入 workspace，即可自动匹配或新建 Antigravity 对话。");
-            return new(new(agent,legacy,Host:Peer),"project_binding",[]);
-        }
-        string key=FolderKey(folder);
-        var candidates=live ?? Select(tx,"SELECT chat,seen FROM observed_chats WHERE workspace=$p0 ORDER BY seen DESC,chat",
-            r=>new WorkspaceChat(r.GetString(0),Timestamp(r,1)),key);
-        string? pinned=(string?)Scalar(tx,"SELECT destination FROM workspace_bindings WHERE workspace=$p0 AND agent=$p1",key,agent);
-        if (pinned is not null && KnownDestination(tx,pinned) is {} chat && CanUseWorkspaceChat(tx,folder,chat,candidates,live is not null))
-        {
-            string? route=IsDedicated(pinned)?pinned:(string?)Scalar(tx,"SELECT destination FROM dedicated_chats WHERE chat=$p0",chat);
-            return Available(tx,folder,new(IsDedicated(chat)?new(agent,null,true,Peer):new(agent,chat,Host:Peer),"workspace_binding",candidates,
-                route is null?null:TargetTitle(route,folder,agent,Peer)),live);
-        }
-        return Available(tx,folder,DefaultTarget(folder,agent,candidates,Peer,useSingleObserved),live);
+            if (folder is null)
+            {
+                string? legacy=(string?)Scalar(tx,"SELECT chat FROM bindings WHERE project=$p0 AND agent=$p1",project,agent);
+                RejectInputIf(legacy is null, "请从当前 Codex 工程取得绝对路径并传入 workspace，即可自动匹配或新建 Antigravity 对话。");
+                return new(new(agent,legacy,Host:Peer),"project_binding",[]);
+            }
+            string key=FolderKey(folder);
+            candidates??=Select(tx,"SELECT chat,seen FROM observed_chats WHERE workspace=$p0 ORDER BY seen DESC,chat",
+                r=>new WorkspaceChat(r.GetString(0),Timestamp(r,1)),key);
+            // A live list is authoritative. An unseen Antigravity chat may still be usable until its own hook reports otherwise.
+            bool CanUse(string chat) => IsDedicated(chat) || candidates.Exists(c=>c.ConversationId==chat) ||
+                live is null && ReportedFolders(tx,chat)?.Any(path=>CoversWorkspace(path,folder))!=false;
+            TargetChoice choice;
+            if (Scalar(tx,"SELECT destination FROM workspace_bindings WHERE workspace=$p0 AND agent=$p1",key,agent) is string pinned &&
+                KnownDestination(tx,pinned) is {} chat && CanUse(chat))
+            {
+                string? route=IsDedicated(pinned)?pinned:(string?)Scalar(tx,"SELECT destination FROM dedicated_chats WHERE chat=$p0",chat);
+                choice=new(IsDedicated(chat)?new(agent,null,true,Peer):new(agent,chat,Host:Peer),"workspace_binding",candidates,
+                    route is null?null:TargetTitle(route,folder,agent,Peer));
+            }
+            else choice=DefaultTarget(folder,agent,candidates,Peer,useSingle);
+            string? busy=null;
+            for (int slot=0;;slot++)
+            {
+                var target=slot==0 ? choice.Target : new ChatTarget(agent,Dedicated:true,Host:Peer,Slot:slot);
+                string route=Destination(target,folder),resolved=KnownDestination(tx,route);
+                string? owner=Occupied(tx,route,resolved);
+                if (slot==0) busy=owner;
+                if (owner is null && CanUse(resolved)) return slot==0 ? choice :
+                    new(target,busy is null?"replaced_workspace_chat":"busy_workspace_chat",candidates,TargetTitle(route,folder,agent,Peer,slot),busy);
+            }
+        };
     }
 
     internal static TargetChoice DefaultTarget(string folder,string agent,List<WorkspaceChat> candidates,string host,bool useSingle=true)
@@ -143,7 +136,7 @@ internal sealed partial class DispatchCatalog
     internal bool WorkspaceBoardFinished(PlanProposal draft) => Board(draft,true).Finished();
 
     internal TargetChoice Choices(string workspace,string agent,List<WorkspaceChat>? live=null) =>
-        Read(tx=>ResolveTarget(tx,"",Folder(workspace),ProjectStore.Name(agent),true,live));
+        Read(tx=>TargetResolver(tx,"",Folder(workspace),true,live)(ProjectStore.Name(agent)));
 
     internal void ObserveWorkerIdle(string chat,bool idle)=>ObserveChat(chat,null,null,idle);
 

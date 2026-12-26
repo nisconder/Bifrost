@@ -255,8 +255,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
             RejectInputIf(prior?.Content.Workspace is { } previous && !StringComparer.OrdinalIgnoreCase.Equals(previous,folder),
                 "这份草案已绑定到另一个工作目录。");
             foreach (var savedTarget in prior?.Content.Targets??[]) provided.TryAdd(savedTarget.Agent,savedTarget);
-            var pinned = workers.Select(agent => provided.GetValueOrDefault(agent)
-                ?? ResolveTarget(tx,project,folder,agent,workers.Length==1,codexChats).Target)
+            var resolve=TargetResolver(tx,project,folder,workers.Length==1,codexChats);
+            var pinned = workers.Select(agent => provided.GetValueOrDefault(agent) ?? resolve(agent).Target)
                 .Select(t=>t.Host!="pi"?t:Directory.Exists(folder)?PiSessions.Target(root,folder!,t.Agent,t.ConversationId).Target
                     :throw new ArgumentException("Pi 派工需要已存在的工程绝对目录 workspace。")).ToArray();
             RejectInputIf(pinned.Where(t=>t.Host=="pi").GroupBy(t=>t.ConversationId).Any(g=>g.Count()>1), "同一 Pi 会话不能兼任同一计划中的多个角色。");
