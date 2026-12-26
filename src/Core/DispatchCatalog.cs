@@ -229,6 +229,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
         var validated = ProjectStore.ValidateTasks(tasks);
         var workers = ProjectCoordinator.RemoteOwners(validated,coordinator).Order(StringComparer.Ordinal).ToArray();
         RejectInputIf(workers.Length == 0, "计划中至少需要一项交给远端成员的工作。");
+        var live=codexChats?.Select(c=>c.ConversationId).ToHashSet();
         var provided = new Dictionary<string,ChatTarget>();
         foreach (var t in targets ?? [])
         {
@@ -239,7 +240,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 "原生派工需指定聊天或专用对话。仅 MCP 的成员使用 host 和 agent 加入。");
             RejectInputIf(t.Slot<0 || (t.Slot>0 && !t.Dedicated), "无效的专用对话序号。");
             var target=t.ConversationId is null ? t : t with { ConversationId=host.Id=="pi"?PiSessions.ChatId(t.ConversationId):Conversation(t.ConversationId) };
-            RejectInputIf(host.Id=="codex" && target.ConversationId is { } id && codexChats?.Any(c=>c.ConversationId==id)!=true,
+            RejectInputIf(host.Id=="codex" && target.ConversationId is { } id && live?.Contains(id)!=true,
                 "指定的 Codex 聊天不属于当前工程的活动聊天。");
             RejectInputIf(!provided.TryAdd(t.Agent,target), "同一成员有多个目标。");
         }
@@ -264,25 +265,22 @@ internal sealed partial class DispatchCatalog : SqliteStore
             RejectInputIf(pi is not null && !CodexAppServer.SameFolder(folder,pi.Workspace), "Pi 会话只能在当前工程目录发起协作。");
             RejectInputIf(prior?.Content.Workspace is { } previous && !StringComparer.OrdinalIgnoreCase.Equals(previous,folder),
                 "这份草案已绑定到另一个工作目录。");
+            foreach (var savedTarget in prior?.Content.Targets??[]) provided.TryAdd(savedTarget.Agent,savedTarget);
             var pinned = workers.Select(agent => provided.GetValueOrDefault(agent)
-                ?? prior?.Content.Targets.FirstOrDefault(t => t.Agent == agent)
                 ?? ResolveTarget(tx,project,folder,agent,workers.Length==1,codexChats).Target)
                 .Select(t=>t.Host!="pi"?t:Directory.Exists(folder)?PiSessions.Target(root,folder!,t.Agent,t.ConversationId).Target
                     :throw new ArgumentException("Pi 派工需要已存在的工程绝对目录 workspace。")).ToArray();
             RejectInputIf(pinned.Where(t=>t.Host=="pi").GroupBy(t=>t.ConversationId).Any(g=>g.Count()>1), "同一 Pi 会话不能兼任同一计划中的多个角色。");
-            RejectInputIf(codexChats is not null && pinned.Any(t=>t.Host=="codex" && t.ConversationId is { } id && !codexChats.Any(c=>c.ConversationId==id)),
+            RejectInputIf(live is not null && pinned.Any(t=>t.Host=="codex" && t.ConversationId is {} id && !live.Contains(id)),
                 "草案中的 Codex 聊天已归档或移出此工程，请重新预览目标。");
             var routes=pinned.Select(t=>(Target:t,Key:Destination(t,folder))).ToArray();
             RejectInputIf(routes.Select(r=>KnownDestination(tx,r.Key)).Distinct().Count()!=routes.Length,
                 "同一轮计划里的不同成员应使用不同对话。");
             string sharedContext=!publishedBoard && folder is not null && !context.Contains(folder,StringComparison.OrdinalIgnoreCase)
                 ? ProjectStore.Body($"工程工作目录 {folder}\n\n{context}") : context;
-            if (prior?.Content.Division is { } approvedDivision && division is null)
-            {
-                RejectInputIf(JsonSerializer.Serialize(prior.Content.Tasks)!=JsonSerializer.Serialize(validated),
-                    "修订这份结构化计划时请提交完整的负责人、产物和依赖。");
-                division=approvedDivision;
-            }
+            RejectInputIf(division is null && prior?.Content.Division is not null &&
+                JsonSerializer.Serialize(prior.Content.Tasks)!=JsonSerializer.Serialize(validated),
+                "修订这份结构化计划时请提交完整的负责人、产物和依赖。");
             bool targetsCodex=pinned.Any(t=>t.Host=="codex");
             workspaceAccess??=prior?.Content.WorkspaceAccess;
             RejectInputIf(workspaceAccess is not (null or "host-default" or "workspace-write") ||
@@ -298,14 +296,12 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 "此宿主沿用原聊天设置。模型和推理深度可指定给 Codex 或仅派给 Pi 的计划。");
             RejectInputIf(piOnly && chosenModel is not null && (!chosenModel.Contains('/') || chosenModel.StartsWith('/') || chosenModel.EndsWith('/')),
                 "Pi 模型需要提供商/模型编号，例如 provider/model。");
-            var content = new DraftContent(project,coordinator,plan,sharedContext,validated,pinned,folder,division,pi is null?Origin:"pi",publishedBoard,workspaceAccess,effort,chosenModel)
+            var content = new DraftContent(project,coordinator,plan,sharedContext,validated,pinned,folder,
+                division??prior?.Content.Division,pi is null?Origin:"pi",publishedBoard,workspaceAccess,effort,chosenModel)
                 { PiCoordinatorSession=pi?.Chat };
             string serialized = JsonSerializer.Serialize(content);
-            if (prior is not null)
-            {
-                if (JsonSerializer.Serialize(prior.Content) == serialized) return prior;
-                RejectStateIf(baseRevision != prior.Revision, "草案已有新版本，请读取或重新审阅最新计划。");
-            }
+            if (prior is not null && JsonSerializer.Serialize(prior.Content)==serialized) return prior;
+            RejectStateIf(baseRevision!=prior?.Revision, "草案已有新版本，请读取或重新审阅最新计划。");
             string id = prior?.DraftId ?? Guid.NewGuid().ToString("N");
             int revision = (prior?.Revision ?? 0) + 1;
             Execute(tx,"""

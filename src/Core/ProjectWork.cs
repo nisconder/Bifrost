@@ -122,6 +122,7 @@ internal sealed partial class ProjectStore
     {
         var (work,activity)=BoardView(tx,approved.Coordinator);
         var byId=work.ToDictionary(w=>w.Task.Id);
+        var hosts=approved.Targets.ToLookup(t=>t.Agent,t=>t.Host);
         var members=activity.Members.ToDictionary(m=>m.Name,m=>m.Host);
         var completed=Select(tx,"SELECT task,actor,seq FROM events WHERE kind='completed' ORDER BY seq",
             r=>new { Task=r.GetString(0), Actor=r.GetString(1), Seq=r.GetInt64(2) }).ToDictionary(e=>e.Task);
@@ -129,9 +130,8 @@ internal sealed partial class ProjectStore
         {
             var delivery=completed.GetValueOrDefault(item.Id);
             string owner=item.Assignee;
-            string host=owner==approved.Coordinator ? approved.CoordinatorHost :
-                original ? approved.Target(owner).Host :
-                approved.Targets.FirstOrDefault(t=>t.Agent==owner)?.Host ?? members.GetValueOrDefault(owner,"unbound");
+            string host=owner==approved.Coordinator ? approved.CoordinatorHost : original ? hosts[owner].Single()
+                : hosts[owner].FirstOrDefault() ?? members.GetValueOrDefault(owner,"unbound");
             return new(item.Id,owner,host,byId.GetValueOrDefault(item.Id)?.State ?? "missing",
                 delivery?.Actor,delivery is null?null:members.GetValueOrDefault(delivery.Actor),delivery?.Seq);
         }
