@@ -61,6 +61,13 @@ internal static class PanelCheck
         var payload=JsonSerializer.Serialize(new {content=new[]{new {type="text",text=JsonSerializer.Serialize(offer,new JsonSerializerOptions(JsonSerializerDefaults.Web))}}});
         await Hook(JsonSerializer.SerializeToElement(new {conversation_id="A",generation_id="1",workspace_roots=new[]{folder},
             hook_event_name="afterMCPExecution",mcp_server_name="test_bridge",tool_name="work_listen",result_json=payload}));
+        async Task Register(string server,string chat) =>
+            await GrokDesktopHook.HandleAsync(JsonSerializer.SerializeToElement(new {conversation_id=chat,workspace_roots=new[]{folder},
+                hook_event_name="afterMCPExecution",mcp_server_name=server,tool_name="project_join",
+                result_json=new {structuredContent=new {agent="grok",project=first.RunProject}}}),
+                folder,root,server,"grok",until,CancellationToken.None);
+        await Register("same","A");
+        await Register("alternate","B");
         string member=offer.Participant!.Member;
         await grok.NextAsync(member,null,0,CancellationToken.None);
         await grok.FinishAsync(member,"T1","first result",CancellationToken.None);
@@ -72,11 +79,32 @@ internal static class PanelCheck
             var parked=GrokDesktopHook.HandleAsync(Stop("A","parked"),folder,root,"test_bridge","grok",TimeSpan.FromMinutes(1),cancel.Token);
             var route=(TargetChoice)PlanDispatch.ReadWorkspace(root,"targets",folder,"grok","grok-build");
             Check(route.GrokDesktop is {State:"desktop_standby",StandbyChat:"A",CanStartIdleChat:false},"real stop wait not advertised");
+            var twin=GrokDesktopHook.HandleAsync(Stop("A","same-turn"),folder,root,"same","grok",TimeSpan.FromMinutes(1),cancel.Token);
+            Check(GrokDesktopHook.Active(root,folder).GetValueOrDefault("grok")=="A","two servers in the same chat became ambiguous");
+            using var second=new CancellationTokenSource();
+            var alternate=GrokDesktopHook.HandleAsync(Stop("B","other-turn"),folder,root,"alternate","grok",TimeSpan.FromMinutes(1),second.Token);
+            Check(!GrokDesktopHook.Active(root,folder).ContainsKey("grok"),"different standby chats elected an arbitrary receiver");
+            second.Cancel();
+            try{await alternate;}catch(OperationCanceledException){}
+            Check(GrokDesktopHook.Active(root,folder).GetValueOrDefault("grok")=="A","unrelated cancellation removed live chat");
             cancel.Cancel();
+            try{await twin;}catch(OperationCanceledException){}
             try{await parked;}catch(OperationCanceledException){}
             route=(TargetChoice)PlanDispatch.ReadWorkspace(root,"targets",folder,"grok","grok-build");
             Check(route.GrokDesktop?.State=="desktop_turn_required","closed hook still advertised as a live chat");
         }
+        var listener=new PlanDispatch(new("grok-build","default",root,null),grok);
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        Check((await listener.ListenAsync(folder,"grok",1,CancellationToken.None)).State=="timeout" &&
+            clock.ElapsedMilliseconds>=900,"empty work_listen returned early");
+        using (var canceled=new CancellationTokenSource())
+        {
+            var call=listener.ListenAsync(folder,"grok",45,canceled.Token);
+            canceled.Cancel();
+            try { await call; throw new Exception("work_listen ignored cancellation"); }
+            catch(OperationCanceledException) { }
+        }
+        Console.WriteLine("PASS simultaneous standby chats, independent cancellation and listener timeouts.");
         var next=Queue("grok-second");
         var waiting=panel.Status(panel.Runs(folder).Single(r=>r.Id==next.DraftId));
         Check(waiting.Display?.Stage=="desktop_turn_required" && waiting.Chat.Work.Single().State=="待领取","cold desktop advertised as automatically dispatchable");
