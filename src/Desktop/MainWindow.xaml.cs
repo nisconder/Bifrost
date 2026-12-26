@@ -15,6 +15,9 @@ public partial class MainWindow : Window
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Endpoint? endpoint;
     private string? replyTo;
+    private BridgeMessage? Selected => Messages.SelectedItem as BridgeMessage;
+    private static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
+    private BridgeMessage? Find(bool incoming,string id) => messages.FirstOrDefault(m => m.Incoming==incoming && m.MessageId==id);
     private bool busy, closing, mayClose;
 
     public MainWindow(Pair pair)
@@ -76,53 +79,48 @@ public partial class MainWindow : Window
 
     private void Upsert(BridgeMessage row)
     {
-        var prior = messages.FirstOrDefault(m => m.Incoming == row.Incoming && m.MessageId == row.MessageId);
+        var prior = Find(row.Incoming,row.MessageId);
         if (prior is null) messages.Insert(0, row);
         else
         {
-            bool selected = ReferenceEquals(Messages.SelectedItem, prior);
+            bool selected = ReferenceEquals(Selected, prior);
             messages[messages.IndexOf(prior)] = row;
             if (selected) Messages.SelectedItem = row;
         }
     }
 
-    private void LoadHistory(IEnumerable<BridgeMessage> rows)
+    private void LoadHistory(IEnumerable<BridgeMessage> rows, BridgeMessage? focus=null)
     {
-        var selected = Messages.SelectedItem as BridgeMessage;
+        focus ??= Selected;
         messages.Clear();
         foreach (var row in rows) messages.Add(row);
-        if (selected is not null) Messages.SelectedItem = messages.FirstOrDefault(m => m.Incoming == selected.Incoming && m.MessageId == selected.MessageId);
+        if (focus is not null) Messages.SelectedItem = Find(focus.Incoming,focus.MessageId);
     }
 
     private void OnSelection(object sender, SelectionChangedEventArgs e)
     {
         if (DetailPanel is null) return;
-        var row = Messages.SelectedItem as BridgeMessage;
-        DetailPanel.Visibility = row is null ? Visibility.Collapsed : Visibility.Visible;
-        DetailBody.Text = row is null ? "" : row.Reply is null ? row.Body : row.Body + "\n\n回复\n" + row.Reply;
-        ReplyButton.Visibility = row is { Incoming: true, Reply: null } ? Visibility.Visible : Visibility.Collapsed;
-        RetryButton.Visibility = row is { Incoming: false, TaskId: null } ? Visibility.Visible : Visibility.Collapsed;
+        var row = Selected;
+        DetailPanel.Visibility = Visible(row is not null);
+        DetailBody.Text = row?.Reply is {} reply ? $"{row.Body}\n\n回复\n{reply}" : row?.Body ?? "";
+        ReplyButton.Visibility = Visible(row is { Incoming: true, Reply: null });
+        RetryButton.Visibility = Visible(row is { Incoming: false, TaskId: null });
         Buttons();
     }
 
-    private void OnChooseReply(object sender, RoutedEventArgs e)
+    private void OnReplyMode(object sender, RoutedEventArgs e)
     {
-        if (Messages.SelectedItem is not BridgeMessage { Incoming: true, Reply: null } selected) return;
-        replyTo = selected.TaskId;
-        ComposeLabel.Text = "回复 · " + selected.Preview[..Math.Min(24, selected.Preview.Length)];
-        CancelReplyButton.Visibility = Visibility.Visible;
-        SendButton.Content = "发送回复";
-        Draft.Focus();
+        if (sender == CancelReplyButton) Compose(null);
+        else if (Selected is { Incoming:true, Reply:null } row) Compose(row);
     }
 
-    private void OnCancelReply(object sender, RoutedEventArgs e) => ResetMode();
-
-    private void ResetMode()
+    private void Compose(BridgeMessage? row)
     {
-        replyTo = null;
-        ComposeLabel.Text = "写消息";
-        CancelReplyButton.Visibility = Visibility.Collapsed;
-        SendButton.Content = "发送";
+        replyTo = row?.TaskId;
+        ComposeLabel.Text = row is null ? "写消息" : "回复 · " + row.Preview[..Math.Min(24,row.Preview.Length)];
+        CancelReplyButton.Visibility = Visible(row is not null);
+        SendButton.Content = row is null ? "发送" : "发送回复";
+        if (row is not null) Draft.Focus();
     }
 
     private void OnDraft(object sender, TextChangedEventArgs e) => Buttons();
@@ -131,68 +129,48 @@ public partial class MainWindow : Window
         if (SendButton is null) return;
         bool enabled = endpoint is not null && !busy && !closing;
         SendButton.IsEnabled = enabled && !string.IsNullOrWhiteSpace(Draft.Text);
-        InboxButton.IsEnabled = enabled;
-        ReplyButton.IsEnabled = RetryButton.IsEnabled = CancelReplyButton.IsEnabled = enabled;
+        InboxButton.IsEnabled = ReplyButton.IsEnabled = RetryButton.IsEnabled = CancelReplyButton.IsEnabled = enabled;
         Draft.IsReadOnly = busy;
     }
 
-    private async Task RunAsync(Func<Endpoint,Task> action)
+    private async void OnAction(object sender, RoutedEventArgs e)
     {
-        if (busy || closing || endpoint is null) return;
+        if (busy || closing || endpoint is not {} bridge) return;
+        var retry = sender == RetryButton ? Selected : null;
+        if (sender == RetryButton && retry is not { Incoming:false, TaskId:null }) return;
         busy = true;
         Buttons();
-        try { await action(endpoint); }
-        catch (Exception ex) { if (!closing) StatusText.Text = ex.GetBaseException().Message; }
-        finally { busy = false; Buttons(); }
-    }
-
-    private async void OnSend(object sender, RoutedEventArgs e)
-    {
-        var text = Draft.Text;
-        await RunAsync(async bridge =>
+        try
         {
-            if (replyTo is { } taskId)
+            if (sender == InboxButton)
             {
-                await Task.Run(() => bridge.Reply(taskId, text));
+                var inbox = await Task.Run(() => bridge.InboxAsync(lifetime.Token));
+                LoadHistory(await Task.Run(bridge.Store.History), inbox.Requests.FirstOrDefault() ?? inbox.Replies.LastOrDefault());
+                StatusText.Text = $"待回复 {inbox.Requests.Count} 条  ·  新答复 {inbox.Replies.Count} 条" +
+                    (inbox.PeerNotice is null ? "" : "  ·  " + inbox.PeerNotice);
+                return;
+            }
+
+            var text = retry?.Body ?? Draft.Text;
+            if (retry is null && replyTo is {} taskId)
+            {
+                await Task.Run(() => bridge.Reply(taskId,text));
                 StatusText.Text = "已回复";
-                ResetMode();
+                Compose(null);
             }
             else
             {
-                StatusText.Text = "正在发送…";
-                var sent = await Task.Run(() => bridge.SendAsync(text, ct: lifetime.Token));
-                ShowReceipt(sent);
+                if (retry is null) StatusText.Text = "正在发送…";
+                var sent = await Task.Run(() => bridge.SendAsync(text,retry?.MessageId,lifetime.Token));
+                StatusText.Text = sent.Detail;
+                ConnectionText.Text = sent.TaskId is not null ? "两端已连接" : "本端已就绪";
+                if (sent.TaskId is null) Messages.SelectedItem = Find(false,sent.MessageId);
             }
-            // A failed send is retained in history with its id for the Retry button.
-            Draft.Clear();
-        });
-    }
-
-    private void ShowReceipt(Receipt sent)
-    {
-        StatusText.Text = sent.Detail;
-        ConnectionText.Text = sent.TaskId is not null ? "两端已连接" : "本端已就绪";
-        if (sent.TaskId is null)
-            Messages.SelectedItem = messages.FirstOrDefault(m => !m.Incoming && m.MessageId == sent.MessageId);
-    }
-
-    private async void OnRetry(object sender, RoutedEventArgs e)
-    {
-        if (Messages.SelectedItem is not BridgeMessage { Incoming: false, TaskId: null } row) return;
-        await RunAsync(async bridge => ShowReceipt(await Task.Run(() => bridge.SendAsync(row.Body, row.MessageId, lifetime.Token))));
-    }
-
-    private async void OnInbox(object sender, RoutedEventArgs e)
-    {
-        await RunAsync(async bridge =>
-        {
-            var inbox = await Task.Run(() => bridge.InboxAsync(lifetime.Token));
-            LoadHistory(await Task.Run(bridge.Store.History));
-            var newest = inbox.Requests.FirstOrDefault() ?? inbox.Replies.LastOrDefault();
-            if (newest is not null) Messages.SelectedItem = messages.FirstOrDefault(m => m.Incoming == newest.Incoming && m.MessageId == newest.MessageId);
-            StatusText.Text = $"待回复 {inbox.Requests.Count} 条  ·  新答复 {inbox.Replies.Count} 条" +
-                (inbox.PeerNotice is null ? "" : "  ·  " + inbox.PeerNotice);
-        });
+            // Retry uses the saved message, leaving any draft in the editor untouched.
+            if (retry is null) Draft.Clear();
+        }
+        catch (Exception ex) { if (!closing) StatusText.Text = ex.GetBaseException().Message; }
+        finally { busy = false; Buttons(); }
     }
 
     private async void OnClosing(object? sender, CancelEventArgs e)
@@ -207,10 +185,6 @@ public partial class MainWindow : Window
             if (!ready.Task.IsCompleted) { try { await ready.Task; } catch { } }
             if (endpoint is not null) { endpoint.Changed -= QueueUpdate; await endpoint.DisposeAsync(); }
         }
-        finally
-        {
-            mayClose = true;
-            _ = Dispatcher.InvokeAsync(Close);
-        }
+        finally { mayClose = true; _ = Dispatcher.InvokeAsync(Close); }
     }
 }

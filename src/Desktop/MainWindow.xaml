@@ -33,7 +33,7 @@
     </Border>
     <DockPanel Grid.Row="1" Margin="0,14,0,8" LastChildFill="False">
       <TextBlock Text="通信记录" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-      <Button DockPanel.Dock="Right" x:Name="InboxButton" Content="查收" AutomationProperties.Name="查收" Click="OnInbox"/>
+      <Button DockPanel.Dock="Right" x:Name="InboxButton" Content="查收" AutomationProperties.Name="查收" Click="OnAction"/>
     </DockPanel>
     <ListBox x:Name="Messages" Grid.Row="2" BorderBrush="#D1D9DD" BorderThickness="1" Background="White"
        SelectionChanged="OnSelection" ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.VirtualizationMode="Recycling">
@@ -46,15 +46,15 @@
     <StackPanel Grid.Row="3" Margin="0,9,0,7" x:Name="DetailPanel" Visibility="Collapsed">
       <TextBox x:Name="DetailBody" IsReadOnly="True" MaxHeight="90" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="选中消息"/>
       <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
-        <Button x:Name="ReplyButton" Content="回复此条" Click="OnChooseReply"/><Button x:Name="RetryButton" Content="重试投递" Click="OnRetry"/>
+        <Button x:Name="ReplyButton" Content="回复此条" Click="OnReplyMode"/><Button x:Name="RetryButton" Content="重试投递" Click="OnAction"/>
       </StackPanel>
     </StackPanel>
     <Grid Grid.Row="4" Margin="0,9,0,6"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
       <DockPanel Margin="0,0,0,6"><TextBlock x:Name="ComposeLabel" Text="写消息" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"/>
-        <Button DockPanel.Dock="Right" HorizontalAlignment="Right" x:Name="CancelReplyButton" Content="取消回复" Click="OnCancelReply" Visibility="Collapsed"/></DockPanel>
+        <Button DockPanel.Dock="Right" HorizontalAlignment="Right" x:Name="CancelReplyButton" Content="取消回复" Click="OnReplyMode" Visibility="Collapsed"/></DockPanel>
       <TextBox Grid.Row="1" x:Name="Draft" Height="78" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="消息正文" TextChanged="OnDraft"/>
       <DockPanel Grid.Row="2" Margin="0,7,0,0" LastChildFill="False"><Button DockPanel.Dock="Right" x:Name="SendButton" Content="发送" Foreground="White"
-        Background="{DynamicResource Accent}" BorderBrush="{DynamicResource Accent}" Padding="22,7" Margin="0" Click="OnSend" AutomationProperties.Name="发送"/></DockPanel>
+        Background="{DynamicResource Accent}" BorderBrush="{DynamicResource Accent}" Padding="22,7" Margin="0" Click="OnAction" AutomationProperties.Name="发送"/></DockPanel>
     </Grid>
     <Border Grid.Row="5" BorderThickness="0,1,0,0" BorderBrush="#D1D9DD" Padding="0,8,0,0"><TextBlock x:Name="StatusText" Text="正在启动本端…" Foreground="#37545E" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/></Border>
   </Grid>
