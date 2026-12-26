@@ -212,6 +212,11 @@ internal static class Program
             using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
             using var denied = await http.PostAsync(new Uri(b.LocalUrl, "a2a"), new StringContent("{}"));
             Check(denied.StatusCode == HttpStatusCode.Unauthorized, "配对验证缺失");
+            Check(denied.Headers.WwwAuthenticate.Single().Scheme == "Bearer", "收件端应声明 Bearer 认证");
+            using var card = JsonDocument.Parse(await http.GetStringAsync(new Uri(b.LocalUrl, ".well-known/agent-card.json")));
+            Check(card.RootElement.GetProperty("version").GetString() == "1.0.0"
+                && card.RootElement.GetProperty("skills")[0].GetProperty("id").GetString() == "mail",
+                "公开的收件端能力或版本改变");
             await second.DisposeAsync(); second = null;
             second = await Endpoint.OpenAsync(Pair.Create("antigravity", "different-pair", true, root, port));
             var wrong = await first.SendAsync("不得投递到另一对话");

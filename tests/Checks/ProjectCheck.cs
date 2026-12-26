@@ -166,6 +166,10 @@ internal static class ProjectCheck
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy=false });
         using var denied = await http.PostAsync($"http://127.0.0.1:{routes[0].Port}/a2a",new StringContent("{}"),ct);
         Verify(denied.StatusCode == HttpStatusCode.Unauthorized,"project endpoint accepted an unauthenticated wake");
+        Verify(!denied.Headers.WwwAuthenticate.Any(), "project wake must not challenge the caller like a paired mailbox");
+        using var card = JsonDocument.Parse(await http.GetStringAsync($"http://127.0.0.1:{routes[0].Port}/.well-known/agent-card.json",ct));
+        Verify(card.RootElement.GetProperty("version").GetString()=="1.0" &&
+            card.RootElement.GetProperty("skills")[0].GetProperty("id").GetString()=="wake", "project wake card changed");
         var waiting = Call(worker,"work_next",new { member=workerKey,waitSeconds=10 },ct:ct);
         await Task.Delay(300,ct);
         Verify(!waiting.IsCompleted,"unexpected pre-plan wake");
