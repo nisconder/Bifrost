@@ -31,9 +31,9 @@ internal sealed partial class DispatchCatalog
             (target.ConversationId is null || Bound(target.ConversationId));
     }
 
-    internal PiNotice? PiWork(PlanProposal draft,string agent)
+    internal PiNotice? PiWork(PlanProposal draft,string agent,ProjectStore? board=null)
     {
-        if (draft.State!="running" || Board(draft,true).PiReady(agent) is not {} signal) return null;
+        if (draft.State!="running" || (board??Board(draft,true)).PiReady(agent) is not {} signal) return null;
         bool piOnly=draft.Content.Targets.All(t=>t.Host=="pi");
         return new(Origin,draft.DraftId,draft.RunProject,agent,signal.Task,signal.Sequence,
             Model:piOnly?draft.Content.Model:null,Effort:piOnly?draft.Content.ReasoningEffort:null,Workspace:draft.Content.Workspace);
@@ -52,7 +52,7 @@ internal sealed partial class DispatchCatalog
         {
             var lead=draft.Content.Coordinator;
             var board=Board(draft,true);
-            if (PiWork(draft,lead) is {} task) { yield return task; continue; }
+            if (PiWork(draft,lead,board) is {} task) { yield return task; continue; }
             long sequence=board.ReturnSignal(lead);
             if (sequence>0 && !new PiSessions(root,true).ReturnSeen(draft.RunProject,sequence))
                 yield return new PiNotice(Origin,draft.DraftId,draft.RunProject,lead,"",sequence,true,Workspace:draft.Content.Workspace);
@@ -113,73 +113,71 @@ public static class PiInbox
                         await wake;
                         wake=signal.WaitAsync(TimeSpan.FromSeconds(2),shutdown.Token);
                     }
-                    bool changed=false, received=false;
+                    bool changed=false;
+                    Response? reply=null;
                     if (read.IsCompleted)
                     {
                         string? line=await read;
                         if (line is null || line.Length>1024*1024) break;
-                        var reply=JsonSerializer.Deserialize<Response>(line,JsonSerializerOptions.Web);
+                        reply=JsonSerializer.Deserialize<Response>(line,JsonSerializerOptions.Web);
                         read=reader.ReadLineAsync(ct).AsTask();
                         if (reply is null) continue;
                         lastResponse=Environment.TickCount64;
-                        received=true;
                         if (reply.Model is not null) model=PiModel.ReceiptId(reply.Model);
                         if (reply.Effort is not null) effort=Label(reply.Effort,30);
-                        if (reply.Type=="ready" && sessions is null)
+                        switch (reply.Type)
                         {
-                            var store=new PiSessions(root);
-                            busy=reply.Busy;
-                            if (!store.Connect(link,model,effort,busy))
-                            {
-                                await writer.WriteLineAsync("""{"type":"conflict"}""");
-                                return;
-                            }
-                            sessions=store;
-                            await writer.WriteLineAsync("""{"type":"connected"}""");
-                            changed=true;
-                        }
-                        else if (reply.Type=="state") (changed,busy)=(busy!=reply.Busy,reply.Busy);
-                        else if (reply.Type=="models" && reply.Models is {} models) sessions?.RememberModels(link,models);
-                        else if (sessions is not null && current is not null && current.Key==reply.Key)
-                        {
-                            switch (reply.Type)
-                            {
-                                case "accepted" when !accepted:
-                                    if (reply.Workspace is {} path && !CodexAppServer.SameFolder(path,link.Workspace))
-                                    {
-                                        sessions.Refused(current,"workspace");
-                                        Refresh(root,current);
-                                        return;
-                                    }
-                                    sessions.Accepted(current,link,model,effort,reply.Workspace);
-                                    accepted=busy=changed=true;
-                                    var catalog=new DispatchCatalog(root,true,current.Origin);
-                                    report=catalog.NativeReporter(catalog.ReadDraft(current.Draft),current.Agent);
-                                    Refresh(root,current);
-                                    break;
-                                case "action" when accepted && Label(reply.Tool,72) is {Length:>0} tool:
-                                    report?.Invoke("Pi · "+tool);
-                                    actionPending=true;
-                                    break;
-                                case "refused" or "deferred" when !accepted:
-                                case "settled":
-                                    if (reply.Type=="refused") sessions.Refused(current,reply.Reason);
-                                    if (reply.Type=="settled") CheckInterrupted("Pi 回合结束，尚未提交该任务。请核对原会话后续接。");
-                                    if (reply.Type!="deferred") Refresh(root,current);
-                                    busy=reply.Type=="deferred" || (reply.Type=="settled" && reply.Busy);
-                                    (current,report,accepted,actionPending)=(null,null,false,false);
-                                    changed=true;
-                                    break;
-                            }
+                            case "ready" when sessions is null:
+                                var store=new PiSessions(root);
+                                busy=reply.Busy;
+                                if (store.Connect(link,model,effort,busy)) sessions=store;
+                                await writer.WriteLineAsync(sessions is null ? """{"type":"conflict"}""" : """{"type":"connected"}""");
+                                if (sessions is null) return;
+                                changed=true;
+                                break;
+                            case "state":
+                                (changed,busy)=(busy!=reply.Busy,reply.Busy);
+                                break;
+                            case "models" when reply.Models is {} models:
+                                sessions?.RememberModels(link,models);
+                                break;
+                            case var _ when sessions is null || current is null || current.Key!=reply.Key:
+                                break;
+                            case "accepted" when !accepted:
+                                if (reply.Workspace is {} path && !CodexAppServer.SameFolder(path,link.Workspace))
+                                {
+                                    sessions.Refused(current,"workspace");
+                                    DispatchCatalog.PiReceiptChanged(root,current);
+                                    return;
+                                }
+                                sessions.Accepted(current,link,model,effort,reply.Workspace);
+                                accepted=busy=changed=true;
+                                var catalog=new DispatchCatalog(root,true,current.Origin);
+                                report=catalog.NativeReporter(catalog.ReadDraft(current.Draft),current.Agent);
+                                DispatchCatalog.PiReceiptChanged(root,current);
+                                break;
+                            case "action" when accepted && Label(reply.Tool,72) is {Length:>0} tool:
+                                report?.Invoke("Pi · "+tool);
+                                actionPending=true;
+                                break;
+                            case "refused" or "deferred" when !accepted:
+                            case "settled":
+                                if (reply.Type=="refused") sessions.Refused(current,reply.Reason);
+                                if (reply.Type=="settled") CheckInterrupted("Pi 回合结束，尚未提交该任务。请核对原会话后续接。");
+                                if (reply.Type!="deferred") DispatchCatalog.PiReceiptChanged(root,current);
+                                busy=reply.Type=="deferred" || (reply.Type=="settled" && reply.Busy);
+                                (current,report,accepted,actionPending)=(null,null,false,false);
+                                changed=true;
+                                break;
                         }
                     }
                     if (sessions is null) continue;
                     // A stalled extension cannot renew its lease merely because the adapter is alive.
                     if (Environment.TickCount64-lastResponse>14_000) break;
-                    if (received && !sessions.Pulse(link,busy,model,effort)) break;
+                    if (reply is not null && !sessions.Pulse(link,busy,model,effort)) break;
                     if (actionPending && current is not null && Environment.TickCount64>=nextPage)
                     {
-                        Refresh(root,current);
+                        DispatchCatalog.PiReceiptChanged(root,current);
                         actionPending=false;
                         nextPage=Environment.TickCount64+1000;
                     }
@@ -210,20 +208,9 @@ public static class PiInbox
             {
                 CheckInterrupted("Pi 会话在回传前断开。请续接原会话。");
                 sessions.Disconnect(link);
-                if (current is not null) Refresh(root,current);
+                if (current is not null) DispatchCatalog.PiReceiptChanged(root,current);
                 DispatchSignal.Notify(root,DispatchChannel.Progress);
             }
         }
-    }
-
-    private static void Refresh(string root,PiNotice notice)
-    {
-        try
-        {
-            var writer=new DispatchCatalog(root,origin:notice.Origin);
-            writer.SavePiPage(writer.Status(notice.Draft));
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException)
-        { Console.Error.WriteLine("Pi 派工回执已记录，进度页更新待重试："+e.GetType().Name); }
     }
 }

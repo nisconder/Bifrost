@@ -89,21 +89,27 @@ internal sealed partial class DispatchCatalog
             SavePage(progress,"未能更新 Pi 工程进度页：",tolerateSqlite:true);
     }
 
-    internal void PiChanged(string id,bool wake=true)
+    // A page or notification failure cannot revoke a committed board change or receipt.
+    private static void UpdatePi(Action update,string warning)
     {
-        try
-        {
-            var draft=ReadDraft(id);
-            if (!draft.Content.IncludesPi) return;
-            if (wake) WakePi(draft);
-            SavePiPage(Status(id));
-        }
+        try { update(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException)
-        {
-            // The board mutation has already committed. A notification failure must not turn it into a failed work_finish.
-            Console.Error.WriteLine("Pi 任务已记入任务板，通知待恢复："+e.GetType().Name);
-        }
+        { Console.Error.WriteLine(warning+e.GetType().Name); }
     }
+
+    internal void PiChanged(string id,bool wake=true) => UpdatePi(()=>
+    {
+        var draft=ReadDraft(id);
+        if (!draft.Content.IncludesPi) return;
+        if (wake) WakePi(draft);
+        SavePiPage(Status(id));
+    }, "Pi 任务已记入任务板，通知待恢复：");
+
+    internal static void PiReceiptChanged(string root,PiNotice notice) => UpdatePi(()=>
+    {
+        var writer=new DispatchCatalog(root,origin:notice.Origin);
+        writer.SavePiPage(writer.Status(notice.Draft));
+    }, "Pi 派工回执已记录，进度页更新待重试：");
 
     internal void WakePi(PlanProposal draft,string? only=null,bool retry=false)
     {

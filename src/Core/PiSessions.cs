@@ -121,20 +121,19 @@ internal sealed class PiSessions : SqliteStore
             SELECT 1 FROM sessions WHERE folder=$p0 AND chat=$p1 AND instance=$p2 AND seen>=$p3
             """,Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"),Now-LiveMs))==true;
 
-    internal bool Connect(PiConnection link, string model, string effort, bool busy) => Write(tx =>
-        Execute(tx, """
+    // A heartbeat may only extend an existing lease. It must never claim a disconnected chat.
+    internal bool Pulse(PiConnection link,bool busy,string model,string effort) => UpdateLease(link,busy,model,effort,"""
+        UPDATE sessions SET state=$p3,seen=$p4,model=$p5,effort=$p6 WHERE folder=$p0 AND chat=$p1 AND instance=$p2
+        """);
+    internal bool Connect(PiConnection link,string model,string effort,bool busy) => UpdateLease(link,busy,model,effort,"""
             INSERT INTO sessions(folder,chat,instance,state,seen,model,effort)
             VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6)
             ON CONFLICT(folder,chat) DO UPDATE SET instance=excluded.instance,state=excluded.state,
                 seen=excluded.seen,model=excluded.model,effort=excluded.effort,issue=NULL
             WHERE sessions.instance IS NULL OR sessions.instance=excluded.instance OR sessions.seen<$p7
-            """, Folder(link.Workspace), link.Chat, link.Pipe.ToString("N"), busy ? "busy" : "ready", Now, model, effort, Now - LiveMs) == 1);
-
-    internal bool Pulse(PiConnection link, bool busy, string model, string effort) => Write(tx =>
-        Execute(tx, """
-            UPDATE sessions SET state=$p3,seen=$p4,model=$p5,effort=$p6
-            WHERE folder=$p0 AND chat=$p1 AND instance=$p2
-            """, Folder(link.Workspace), link.Chat, link.Pipe.ToString("N"), busy ? "busy" : "ready", Now, model, effort) == 1);
+            """);
+    private bool UpdateLease(PiConnection link,bool busy,string model,string effort,string sql) => Write(tx=>
+        Execute(tx,sql,Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"),busy?"busy":"ready",Now,model,effort,Now-LiveMs)==1);
 
     internal void Disconnect(PiConnection link) => Write(tx =>
         Execute(tx, "UPDATE sessions SET instance=NULL,state='offline',seen=$p3 WHERE folder=$p0 AND chat=$p1 AND instance=$p2",
