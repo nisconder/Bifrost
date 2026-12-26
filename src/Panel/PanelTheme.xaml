@@ -5,9 +5,7 @@
     <SolidColorBrush x:Key="Text" Color="#19243B"/>
     <SolidColorBrush x:Key="MutedInk" Color="#616F87"/>
     <SolidColorBrush x:Key="Edge" Color="#DFE5F0"/>
-    <SolidColorBrush x:Key="Wash" Color="#F5F7FC"/>
     <SolidColorBrush x:Key="Accent" Color="#514FC5"/>
-    <SolidColorBrush x:Key="Selected" Color="#EEEDFF"/>
     <SolidColorBrush x:Key="NavText" Color="#B0BDDB"/>
     <FontFamily x:Key="DisplayFace">Segoe UI Variable Display, Segoe UI Semibold, Microsoft YaHei UI</FontFamily>
     <FontFamily x:Key="Mono">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
@@ -149,30 +147,19 @@
             </Grid>
         </ControlTemplate></Setter.Value></Setter>
     </Style>
-    <Style x:Key="TabTitle" TargetType="StackPanel">
-        <Setter Property="Orientation" Value="Horizontal"/>
-        <Setter Property="TextElement.FontSize" Value="14"/>
-        <Setter Property="TextElement.Foreground" Value="#596881"/>
-        <Style.Triggers>
-            <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="TextElement.Foreground" Value="{StaticResource Accent}"/>
-            </Trigger>
-            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=TabItem}}" Value="True">
-                <Setter Property="TextElement.Foreground" Value="{StaticResource Accent}"/>
-                <Setter Property="TextElement.FontWeight" Value="SemiBold"/>
-            </DataTrigger>
-        </Style.Triggers>
-    </Style>
     <Style TargetType="TabItem">
         <Setter Property="Padding" Value="5,10,5,11"/><Setter Property="Margin" Value="0,0,21,0"/>
         <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="FontSize" Value="13.5"/>
         <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem">
             <Border x:Name="Body" Cursor="Hand" Background="Transparent" BorderThickness="0,0,0,2" BorderBrush="Transparent" Padding="{TemplateBinding Padding}"
-                    TextElement.Foreground="{StaticResource MutedInk}" TextElement.FontSize="14">
-                <ContentPresenter ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    TextElement.Foreground="#596881" TextElement.FontSize="14">
+                <StackPanel x:Name="Title" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <b:Symbol Kind="{TemplateBinding Tag}"/>
+                    <ContentPresenter ContentSource="Header" Margin="7,0,0,0"/>
+                </StackPanel>
             </Border>
             <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Body" Property="TextElement.Foreground" Value="{StaticResource Accent}"/></Trigger>
+                <Trigger SourceName="Title" Property="IsMouseOver" Value="True"><Setter TargetName="Body" Property="TextElement.Foreground" Value="{StaticResource Accent}"/></Trigger>
                 <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Body" Property="Background" Value="#E9EBFF"/></Trigger>
                 <Trigger Property="IsSelected" Value="True">
                     <Setter TargetName="Body" Property="BorderBrush" Value="#5555D7"/><Setter TargetName="Body" Property="TextElement.Foreground" Value="{StaticResource Accent}"/>

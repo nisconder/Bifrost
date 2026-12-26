@@ -322,7 +322,7 @@ public partial class PanelWindow : Window
             }).ToList();
         if(rows.Count==0 && QuestionsTab.IsSelected)TasksTab.IsSelected=true;
         QuestionsTab.Visibility=Visible(rows.Count>0);
-        QuestionCount.Text="问答   "+rows.Count;
+        QuestionsTab.Header="问答   "+rows.Count;
         SetItems(Conversations,rows);
         if (rows.Count>0) ConversationPreview.DataContext=rows[0];
         ResizePreview();

@@ -187,8 +187,7 @@
                 </DockPanel>
             </Border>
             <TabControl x:Name="Tabs" Grid.Row="3" SelectionChanged="TabChanged">
-                <TabItem x:Name="TasksTab">
-                    <TabItem.Header><StackPanel Style="{StaticResource TabTitle}"><b:Symbol Kind="tasks"/><TextBlock Text="任务进度" Margin="7,0,0,0"/></StackPanel></TabItem.Header>
+                <TabItem x:Name="TasksTab" Tag="tasks" Header="任务进度">
                     <Grid x:Name="TaskBody">
                         <Grid.ColumnDefinitions><ColumnDefinition x:Name="TasksCol" Width="1.02*"/><ColumnDefinition x:Name="InspectorCol" Width="*"/></Grid.ColumnDefinitions>
                         <Grid.RowDefinitions><RowDefinition x:Name="TasksHeight" Height="*"/><RowDefinition x:Name="InspectorHeight" Height="0"/></Grid.RowDefinitions>
@@ -374,8 +373,7 @@
                         </Border>
                     </Grid>
                 </TabItem>
-                <TabItem x:Name="OutputsTab">
-                    <TabItem.Header><StackPanel Style="{StaticResource TabTitle}"><b:Symbol Kind="box"/><TextBlock Text="交付与文件" Margin="7,0,0,0"/></StackPanel></TabItem.Header>
+                <TabItem x:Name="OutputsTab" Tag="box" Header="交付与文件">
                     <Border Style="{StaticResource Surface}">
                         <DockPanel>
                             <DockPanel Margin="18,9,15,9" DockPanel.Dock="Top">
@@ -430,8 +428,7 @@
                         </DockPanel>
                     </Border>
                 </TabItem>
-                <TabItem x:Name="QuestionsTab" Visibility="Collapsed">
-                    <TabItem.Header><StackPanel Style="{StaticResource TabTitle}"><b:Symbol Kind="chat"/><TextBlock x:Name="QuestionCount" Text="协作问答" Margin="7,0,0,0"/></StackPanel></TabItem.Header>
+                <TabItem x:Name="QuestionsTab" Visibility="Collapsed" Tag="chat" Header="协作问答">
                     <Border Style="{StaticResource Surface}">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="20,0,18,10">
                             <ItemsControl x:Name="Conversations">
@@ -464,8 +461,7 @@
                         </ScrollViewer>
                     </Border>
                 </TabItem>
-                <TabItem x:Name="SettingsTab">
-                    <TabItem.Header><StackPanel Style="{StaticResource TabTitle}"><b:Symbol Kind="settings"/><TextBlock Text="模型与推理" Margin="7,0,0,0"/></StackPanel></TabItem.Header>
+                <TabItem x:Name="SettingsTab" Tag="settings" Header="模型与推理">
                     <Border Style="{StaticResource Surface}" Padding="17,14,17,14">
                         <DockPanel>
                             <ListBox DockPanel.Dock="Top" x:Name="HostPicker" ItemsPanel="{StaticResource Choices}" SelectedValuePath="Id" SelectionChanged="HostChanged"
