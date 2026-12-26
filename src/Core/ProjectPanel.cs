@@ -173,6 +173,6 @@ internal sealed partial class ProjectStore
                       (e.recipient=$p0 OR e.actor=$p0 OR e.recipient IS NULL)))
             )
             SELECT task,actor,kind,seq,at,detail FROM activity WHERE n<=16 ORDER BY seq DESC
-            """,r=>new ObservedWork(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt64(3),Timestamp(r,4),r.GetString(5)),lead);
+            """,ReadAction,lead);
     });
 }

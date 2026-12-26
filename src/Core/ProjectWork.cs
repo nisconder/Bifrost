@@ -10,9 +10,11 @@ internal sealed partial class ProjectStore
             "本工程的消息上限为 4096 个字符。源码或长正文请在获准目录保存文件，用 evidence.files 发送路径、SHA-256 和简短测试结果。写入受限时保留原任务阻塞。");
     private const string EventFields = "seq,kind,actor,recipient,task,reference,body";
     private const string EventEvidence = "(SELECT data FROM delivery_evidence d WHERE d.seq=events.seq)";
+    private static TaskEvidence? ReadEvidence(SqliteDataReader r,int i) =>
+        Optional(r,i) is {} data ? JsonSerializer.Deserialize<TaskEvidence>(data) : null;
     private static ProjectEvent ReadEvent(SqliteDataReader r) =>
         new(r.GetInt64(0),r.GetString(1),r.GetString(2),Optional(r,3),Optional(r,4),Optional(r,5),r.GetString(6),
-            r.FieldCount>7 && !r.IsDBNull(7)?JsonSerializer.Deserialize<TaskEvidence>(r.GetString(7)):null);
+            r.FieldCount>7?ReadEvidence(r,7):null);
     private static WorkQuestion ReadQuestion(SqliteDataReader r) =>
         new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetString(4),Optional(r,5));
     private const string QuestionFields = "id,task,asker,recipient,question,answer";
@@ -32,7 +34,8 @@ internal sealed partial class ProjectStore
 
     // Compute a whole board in one pass. A rework request starts a new claim window.
     // An already claimed task keeps its ready time if a parent is later sent back.
-    private static List<WorkStatus> WorkResults(SqliteTransaction tx, string? id = null, bool withParents = false)
+    private static List<WorkStatus> WorkResults(SqliteTransaction tx, string? id = null,
+        bool withParents = false, Dictionary<string,long>? open = null)
     {
         var review = HasSchema(tx,"task_reviews")
             ? "(SELECT MAX(request) FROM task_reviews JOIN events ON seq=request WHERE task_reviews.task=t.id)" : "NULL";
@@ -57,16 +60,17 @@ internal sealed partial class ProjectStore
             ), clock AS ({clock})
             SELECT id,assignee,instruction,acceptance,creator,state,result,{evidence},
               (SELECT json_group_array(needs ORDER BY needs) FROM deps WHERE task=t.id),
-              ready,a.at,claimed,b.at,completed,c.at FROM times t
+              ready,a.at,claimed,b.at,completed,c.at,since FROM times t
               LEFT JOIN clock a ON a.seq=ready LEFT JOIN clock b ON b.seq=claimed LEFT JOIN clock c ON c.seq=completed
             ORDER BY {(withParents ? "id!=$p0,id" : "pos")}
             """,r =>
         {
             WorkMoment? Moment(int i) => r[i] is long seq
                 ? new(seq,r[i+1] is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null) : null;
+            if (open is not null && r.GetString(5)!="done") open.Add(r.GetString(0),r.GetInt64(15));
             return new WorkStatus(new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),
                 JsonSerializer.Deserialize<string[]>(r.GetString(8))),r.GetString(4),r.GetString(5),Optional(r,6),
-                Optional(r,7) is {} data ? JsonSerializer.Deserialize<TaskEvidence>(data) : null,new(Moment(9),Moment(11),Moment(13)));
+                ReadEvidence(r,7),new(Moment(9),Moment(11),Moment(13)));
         },id is null ? [] : [id]);
     }
 
@@ -101,35 +105,31 @@ internal sealed partial class ProjectStore
         """,owner)!);
     internal (List<WorkStatus>,OriginalHandoff,RunActivity) DispatchWork(DraftContent approved) => Read(tx =>
     {
-        var work=WorkResults(tx);
+        var (work,activity)=BoardView(tx,approved.Coordinator);
         var byId=work.ToDictionary(w=>w.Task.Id);
-        var completed=Select(tx,"""
-            SELECT e.task,e.actor,m.host,e.seq FROM events e LEFT JOIN members m ON m.name=e.actor
-            WHERE e.kind='completed' ORDER BY e.seq
-            """,r=>new { Task=r.GetString(0), Actor=r.GetString(1), Host=Optional(r,2), Seq=r.GetInt64(3) })
-            .ToDictionary(e=>e.Task);
+        var members=activity.Members.ToDictionary(m=>m.Name,m=>m.Host);
+        var completed=Select(tx,"SELECT task,actor,seq FROM events WHERE kind='completed' ORDER BY seq",
+            r=>new { Task=r.GetString(0), Actor=r.GetString(1), Seq=r.GetInt64(2) }).ToDictionary(e=>e.Task);
         OwnerSubmission Submission(WorkItem item, bool original)
         {
-            var delivery = completed.GetValueOrDefault(item.Id);
-            var owner = item.Assignee;
-            string host = owner == approved.Coordinator ? approved.CoordinatorHost :
-                original ? approved.Targets.Single(t => t.Agent == owner).Host :
-                approved.Targets.FirstOrDefault(t => t.Agent == owner)?.Host ??
-                (string?)Scalar(tx,"SELECT host FROM members WHERE name=$p0",owner) ?? "unbound";
-            return new(item.Id, owner, host, byId.GetValueOrDefault(item.Id)?.State ?? "missing",
-                delivery?.Actor, delivery?.Host, delivery?.Seq);
+            var delivery=completed.GetValueOrDefault(item.Id);
+            string owner=item.Assignee;
+            string host=owner==approved.Coordinator ? approved.CoordinatorHost :
+                original ? approved.Targets.Single(t=>t.Agent==owner).Host :
+                approved.Targets.FirstOrDefault(t=>t.Agent==owner)?.Host ?? members.GetValueOrDefault(owner,"unbound");
+            return new(item.Id,owner,host,byId.GetValueOrDefault(item.Id)?.State ?? "missing",
+                delivery?.Actor,delivery is null?null:members.GetValueOrDefault(delivery.Actor),delivery?.Seq);
         }
         var extra = work.Select(w => w.Task.Id).Except(approved.Tasks.Select(t => t.Id)).ToArray();
         var handoff = new OriginalHandoff(approved.Tasks.Select(t => Submission(t,true)).ToList(), extra) {
             AdditionalSubmissions = extra.Select(id => Submission(byId[id].Task,false)).ToList()
         };
-        return (work, handoff, Activity(tx, approved.Coordinator, work));
+        return (work, handoff, activity);
     });
 
     internal ProjectView Snapshot(string actor) => Read(tx =>
     {
-        var tasks=WorkResults(tx);
-        var activity=Activity(tx,actor,tasks);
+        var (tasks,activity)=BoardView(tx,actor);
         return new ProjectView(Plan(tx),Revision(tx),activity.Members,tasks,Notes(tx),
             activity.Questions.Select(q=>q.Question).ToList(),activity);
     });
