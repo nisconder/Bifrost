@@ -52,8 +52,7 @@ internal sealed class RunView(PlanProgress p)
     internal readonly List<ChatWork> Work=p.Chat.Work;
     internal readonly string[] TargetHosts=p.Deliveries.Select(d=>d.Host).Union(p.Proposal?.Targets.Select(t=>t.Host)??[]).ToArray();
     // The sidebar needs the summary only. Build task indexes once a run is selected.
-    internal Dictionary<string,ChatWork> ById=>field??=Work.ToDictionary(w=>w.TaskId);
-    internal Dictionary<string,WorkStatus> Assigned=>field??=(p.Tasks??[]).ToDictionary(t=>t.Task.Id);
+    private Dictionary<string,ChatWork> ById=>field??=Work.ToDictionary(w=>w.TaskId);
     private ILookup<string,ChatDelivery>? deliveries;
     private ILookup<string,TaskReview>? reviews;
     internal TaskReview? Review(string id)=>(reviews??=(p.Activity?.Revisions??[])
@@ -106,19 +105,23 @@ internal sealed class RunView(PlanProgress p)
             Progress=Work.Count==0?"":done+"/"+Work.Count};
     }
 
+    internal readonly record struct TaskContext(WorkItem Task,PlannedTask? Plan,ChatWork? Detail,ChatDelivery? Peer,WorkTiming? Timing,TaskLine Line);
+    internal Dictionary<string,TaskContext> Rows=>field??=new(Work.Count);
     internal List<TaskLine> Tasks(string origin)
     {
         var planned=p.Division?.Tasks.ToDictionary(t=>t.Id);
         var targets=p.Proposal?.Targets.ToLookup(a=>a.Agent,a=>a.Host);
-        var tasks=p.Tasks?.Select(w=>w.Task)??p.Proposal?.Tasks??[];
-        return tasks.Select(t=>
+        var tasks=p.Tasks?.Select(w=>(w.Task,w.Timing)) ?? p.Proposal?.Tasks.Select(t=>(t,(WorkTiming?)null)) ?? [];
+        return tasks.Select(item=>
         {
+            var (t,timing)=item;
             var state=ById.GetValueOrDefault(t.Id);
-            var ready=Assigned.GetValueOrDefault(t.Id)?.Timing?.Ready?.Time;
+            var ready=timing?.Ready?.Time;
             var delivery=Peer(t.Assignee);
             string? host=state?.Host??delivery?.Host??targets?[t.Assignee].FirstOrDefault();
             host??=t.Assignee==(p.Coordinator??p.Proposal?.Coordinator)?p.CoordinatorHost??origin:null;
-            string? title=planned?.GetValueOrDefault(t.Id)?.Deliverable;
+            var plan=planned?.GetValueOrDefault(t.Id);
+            string? title=plan?.Deliverable;
             if(string.IsNullOrWhiteSpace(title))title=t.Instruction.Split(['\r','\n','。'],StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()??t.Id;
             var status=state?.State??"待确认";
             var receipt=owners.GetValueOrDefault(t.Id);
@@ -153,8 +156,10 @@ internal sealed class RunView(PlanProgress p)
                 time=observation.At;
                 detail=DesktopAction(observation);
             }
-            return new TaskLine(t.Id,title,t.Assignee,host??"",host is null?t.Assignee:Host(host),status,Tone(status),depends)
+            var line=new TaskLine(t.Id,title,t.Assignee,host??"",host is null?t.Assignee:Host(host),status,Tone(status),depends)
                 { Time=ShortTime(time),Detail=detail,Label=label,OwnershipIssue=ownership };
+            Rows[t.Id]=new(t,plan,state,delivery,timing,line);
+            return line;
         }).ToList();
     }
 
@@ -179,8 +184,7 @@ internal sealed class RunView(PlanProgress p)
 
     internal IOrderedEnumerable<TaskReceipt> Receipts(TaskLine row,IEnumerable<ObservedWork> actions)
     {
-        var timing=Assigned.GetValueOrDefault(row.Id)?.Timing;
-        var peer=Peer(row.Role);
+        var (_,_,_,peer,timing,_)=Rows[row.Id];
         var receipts=new List<TaskReceipt>();
         if (timing?.Ready is {} ready) receipts.Add(new(ready.Time,ready.Event,"任务已就绪"));
         if (timing?.Claimed is {} claim) receipts.Add(new(claim.Time,claim.Event,row.Owner+" 已领取任务","blue"));
@@ -227,14 +231,13 @@ internal sealed class RunView(PlanProgress p)
         var jobs=rows.Where(t=>t.Host==host && t.Role!=p.Coordinator).ToList();
         // A previous delivery to the same chat cannot acknowledge a newly appended task.
         var focus=Focus(jobs);
-        var peer=focus is null?null:Peer(focus.Role);
-        var timing=focus is null?null:Assigned.GetValueOrDefault(focus.Id)?.Timing;
-        var row=focus is null?null:ById.GetValueOrDefault(focus.Id);
+        var context=focus is null ? default : Rows[focus.Id];
+        var timing=context.Timing;
         bool claimed=focus?.State is "已领取" or "已交付" || focus?.State=="阻塞" && timing?.Claimed is not null;
-        bool sentHere=row?.DeliveryAt is {} at && (timing?.Ready is null || at>=timing.Ready.Time);
+        bool sentHere=context.Detail?.DeliveryAt is {} at && (timing?.Ready is null || at>=timing.Ready.Time);
         string sent=p.State=="draft"?"待确认":focus?.State=="等待依赖"?"等待依赖":claimed?"已领取":
             p.Display?.Stage=="desktop_turn_required"?"待接入":
-            focus?.State=="待原负责人续办"?"待续办":sentHere?"已投递":peer?.State=="sending"?"投递中":"待投递";
+            focus?.State=="待原负责人续办"?"待续办":sentHere?"已投递":context.Peer?.State=="sending"?"投递中":"待投递";
         var back=jobs.Count>0 && jobs.All(t=>t.State=="已交付")?"已回传":
             jobs.Any(t=>t.State=="阻塞")?"等待处理":jobs.Any(t=>t.State=="待原负责人续办")?"待续办":
             jobs.Any(t=>t.State=="已领取")?"等待回传":p.State=="draft"?"未开始":"待回传";

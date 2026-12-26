@@ -313,11 +313,13 @@ public partial class PanelWindow : Window
 
     private void RenderQuestions(PlanProgress? p)
     {
-        string HostOf(string id)=>view?.Peer(id)?.Host??
-            p?.Activity?.Members.FirstOrDefault(m=>m.Name==id)?.Host??(id==p?.Coordinator?p.CoordinatorHost:null)??id;
-        string Stamp(long? number)=>number is null?"":history.FirstOrDefault(h=>h.Event==number)?.At is {} at?
+        var questions=p?.Activity?.Questions??[];
+        var members=questions.Count>0 ? p?.Activity?.Members.ToLookup(m=>m.Name,m=>m.Host) : null;
+        var events=questions.Count>0 ? history.ToLookup(h=>h.Event,h=>h.At) : null;
+        string HostOf(string id)=>view?.Peer(id)?.Host??members?[id].FirstOrDefault()??(id==p?.Coordinator?p.CoordinatorHost:null)??id;
+        string Stamp(long? number)=>number is null?"":events?[number.Value].FirstOrDefault() is {} at?
             "   ·   "+Clock(at):"   ·   #"+number;
-        var rows=(p?.Activity?.Questions??[]).OrderBy(q=>q.AnswerEvent.HasValue)
+        var rows=questions.OrderBy(q=>q.AnswerEvent.HasValue)
             .ThenByDescending(q=>q.AnswerEvent??q.QuestionEvent).Select(q=>
             {
                 var data=q.Question;
@@ -387,16 +389,13 @@ public partial class PanelWindow : Window
         if(p is null || row is null || run is null)return;
         string key=run.Origin+"/"+run.Id+"/"+row.Id;
         if(key!=inspectorKey){Brief.IsExpanded=false;inspectorKey=key;InspectorScroll.ScrollToTop();}
-        var task=view!.Assigned.GetValueOrDefault(row.Id)?.Task??p.Proposal?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
-        var planned=p.Division?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
-        var detail=view.ById.GetValueOrDefault(row.Id);
-        var peer=view.Peer(row.Role);
+        var (task,planned,detail,peer,_,_)=view!.Rows[row.Id];
         InspectId.Text=row.Id+"   /   "+row.Label;
         string model=peer?.ReportedModel is {} name?"   ·   "+name+(peer.ReportedEffort is {} level?"  /  "+level:""):"";
         InspectOwner.Text=row.Owner+(row.Role==row.Host?"":"   ·   "+row.Role)+model;
         DependencyText.Visibility=Visible(row.Dependencies.Length>0);
-        SetItems(DependencyLinks,(task?.DependsOn??[]).Select(id=>new Choice(id,
-            tasks.Find(t=>t.Id==id) is {} dep ? $"{id} · {dep.Owner} · {dep.State} ›" : id)).ToList());
+        SetItems(DependencyLinks,(task.DependsOn??[]).Select(id=>new Choice(id,
+            view.Rows.GetValueOrDefault(id).Line is {} dep ? $"{id} · {dep.Owner} · {dep.State} ›" : id)).ToList());
         bool needsHelp=run.Attention && issueTask==row.Id;
         string? problem=row.OwnershipIssue??detail?.Blocker??(needsHelp?p.Display?.Problem??peer?.Detail??p.Display?.Headline:null);
         string? feedback=row.State!="已交付"?view.Review(row.Id)?.Feedback:null;
@@ -405,7 +404,7 @@ public partial class PanelWindow : Window
         BlockerCard.Visibility=Visible(!string.IsNullOrWhiteSpace(BlockerText.Text));
         Resolution.Text=row.Label=="署名待核对"?"请在详细进度中核对任务号、原负责人和提交人。":
             problem is not null?p.Display?.Next:feedback is not null?"由原负责人在当前任务上修订。":"已经答复，等待原负责人续办。";
-        BriefText.Text=planned?.Instruction??task?.Instruction;AcceptanceText.Text=task?.Acceptance;
+        BriefText.Text=planned?.Instruction??task.Instruction;AcceptanceText.Text=task.Acceptance;
         var receipts=Timeline(row).ToList();
         SetItems(ReceiptList,receipts);
         LastSeen.Text=Clock(receipts.FirstOrDefault()?.Time);

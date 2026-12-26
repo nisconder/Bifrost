@@ -36,12 +36,13 @@ public partial class PanelWindow
     private ChatDelivery? SelectedHost => snapshot?.Deliveries.FirstOrDefault(p=>p.Host==SettingsHost);
     private InferenceSettings ReadPreference(string folder) => piSettings?panel.PiSettings(folder):panel.Settings(folder);
 
+    private static bool Supports(CodexModelChoice model,string? effort) => effort is null || model.Efforts.Contains(effort);
+
     private void UpdateSettingsReceipt()
     {
         if (SettingsHost is not {} host) return;
         var peer=SelectedHost;
-        CopyReported.Visibility=Visible(peer?.ReportedModel is {} name && choices.Any(m=>m.Matches(name) &&
-            (peer.ReportedEffort is null || m.Efforts.Contains(peer.ReportedEffort))));
+        CopyReported.Visibility=Visible(peer?.ReportedModel is {} name && choices.Exists(m=>m.Matches(name) && Supports(m,peer.ReportedEffort)));
         NativeModel.Text=RunView.Host(host)+" 在原聊天中选择模型与推理深度";
         string? receipt=peer?.ReportedModel is {} model?model+"  /  "+(peer.ReportedEffort??"档位未报告"):null;
         DesktopInfo.Text=NativeDepth.Text=host=="pi" && receipt is not null && snapshot?.Model is {} planned && peer?.ReportedModel!=planned
@@ -56,9 +57,8 @@ public partial class PanelWindow
 
     private void UseReported(object sender,RoutedEventArgs e)
     {
-        if (SelectedHost is not {ReportedModel:{} name} peer ||
-            choices.FirstOrDefault(m=>m.Matches(name)) is not {} choice ||
-            (peer.ReportedEffort is {} depth && !choice.Efforts.Contains(depth)))return;
+        if (SelectedHost is not {ReportedModel:{} name} peer || choices.Find(m=>m.Matches(name)) is not {} choice ||
+            !Supports(choice,peer.ReportedEffort))return;
         ShowModels(new(choice.Model,peer.ReportedEffort));
         Models.ScrollIntoView(choice);
         SettingsMessage.Text="已选用本次设置。保存后对新计划生效。";
@@ -123,10 +123,18 @@ public partial class PanelWindow
             if (!keepSearch) ModelSearch.Clear();
             if (value is not null)
             {
-                stagedModel=requireChoice?null:choices.FirstOrDefault(m=>m.Matches(value.Model))??Inherit;
+                stagedModel=requireChoice?null:choices.Find(m=>m.Matches(value.Model))??Inherit;
                 if (value.Model is {} old && stagedModel==Inherit) stagedModel=new(old,old,old+"（已保存）",[],false);
             }
-            UpdateModelList();
+            List<CodexModelChoice> available=[Inherit,..choices];
+            if(stagedModel is not null && !available.Contains(stagedModel))available.Add(stagedModel);
+            var (items,searching)=Search(available,ModelSearch,ClearModels,NoModels,
+                (m,w)=>Contains(m.Name,w)||Contains(m.Model,w)||Contains(m.Id,w));
+            SetItems(Models,items);
+            Models.SelectedIndex=stagedModel is null ? -1 : items.IndexOf(stagedModel);
+            if (items.Count>0) Models.ScrollIntoView(Models.SelectedItem??items[0]);
+            ModelLabel.Text=searching?"搜索结果   "+items.Count:"可用模型   "+choices.Count;
+            ModelPicker.IsEnabled=choices.Count>0 || saved.Model is not null;
             if (value is null) return;
             ShowDepths(stagedModel,value.Effort);
             UpdateSettingsReceipt();
@@ -176,7 +184,7 @@ public partial class PanelWindow
         if (selected is not CodexModelChoice choice) return;
         stagedModel=choice;
         string? prior=Efforts.SelectedValue as string;
-        ShowDepths(choice,prior is not null && (choice==Inherit || choice.Efforts.Contains(prior))?prior:null);
+        ShowDepths(choice,choice==Inherit || Supports(choice,prior)?prior:null);
         if (e is not SelectionChangedEventArgs) { e.Handled=true; ClosePicker(); }
     }
     private void ClosePicker()
@@ -185,18 +193,6 @@ public partial class PanelWindow
         ModelPicker.Focus();
     }
 
-    private void UpdateModelList()
-    {
-        List<CodexModelChoice> available=[Inherit,..choices];
-        if(stagedModel is not null && !available.Contains(stagedModel))available.Add(stagedModel);
-        var (items,searching)=Search(available,ModelSearch,ClearModels,NoModels,
-            (m,w)=>Contains(m.Name,w)||Contains(m.Model,w)||Contains(m.Id,w));
-        SetItems(Models,items);
-        Models.SelectedIndex=stagedModel is null ? -1 : items.IndexOf(stagedModel);
-        if (items.Count>0) Models.ScrollIntoView(Models.SelectedItem??items[0]);
-        ModelLabel.Text=searching?"搜索结果   "+items.Count:"可用模型   "+choices.Count;
-        ModelPicker.IsEnabled=choices.Count>0 || saved.Model is not null;
-    }
     private void InheritClicked(object sender,RoutedEventArgs e)
     {
         ShowModels(InferenceSettings.Inherit);
@@ -275,7 +271,7 @@ public partial class PanelWindow
     {
         if (!modelLoaded || settingsFolder is not {} folder || stagedModel is not {} choice || SelectedSettings is not {} setting) return;
         if (choice!=Inherit && !choices.Contains(choice)) {SettingsMessage.Text="请从本次宿主返回的清单重新选择模型。";return;}
-        if (choice!=Inherit && setting.Effort is {} requested && !choice.Efforts.Contains(requested))
+        if (choice!=Inherit && !Supports(choice,setting.Effort))
         {SettingsMessage.Text="所选模型当前未返回这个推理档位，请重新选择。";return;}
         bool pi=piSettings,update=!pi && ApplyDraft.IsEnabled && ApplyDraft.IsChecked==true;
         try
