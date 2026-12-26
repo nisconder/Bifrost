@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 
@@ -29,6 +30,42 @@ internal static class ProjectCheck
     private static bool Empty(JsonElement e,string key) => !e.TryGetProperty(key,out var value) || value.ValueKind == JsonValueKind.Null;
     private static bool Event(JsonElement e,string kind,string body) => e.GetProperty("events").EnumerateArray()
         .Any(x => Text(x,"kind") == kind && Text(x,"text") == body);
+
+    private static async Task CheckConcurrentOpen(string root)
+    {
+        var folder=Directory.CreateDirectory(Path.Combine(root,"concurrent-open")).FullName;
+        var options=new SqliteConnectionStringBuilder { DataSource=Path.Combine(folder,"project.sqlite"),Pooling=false };
+        using var db=new SqliteConnection(options.ToString());
+        db.Open();
+        using var sql=db.CreateCommand();
+        sql.CommandText="PRAGMA journal_mode=WAL";
+        sql.ExecuteNonQuery();
+        using var writer=db.BeginTransaction();
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var open=Task.Run(()=>
+        {
+            started.SetResult();
+            return new ProjectStore(folder);
+        });
+        await started.Task;
+        await Task.Delay(420); // Longer than the first SQLite busy timeout, shorter than the provider retry window.
+        bool waited=!open.IsCompleted;
+        writer.Commit();
+        var board=await open.WaitAsync(TimeSpan.FromSeconds(8));
+        Verify(waited && board.Snapshot("lead").Revision==0,"board creation did not survive a competing writer");
+
+        board.Join("lead","codex",new(39001,"lead","test"));
+        board.Publish("lead","plan","context",[new WorkItem("t","lead","work","ok")]);
+        // The original provider reports a missing column on the first task read.
+        // Opening an existing project to inspect unrelated records must still work.
+        sql.CommandText="DROP INDEX task_owner; ALTER TABLE tasks RENAME COLUMN assignee TO missing";
+        sql.ExecuteNonQuery();
+        var old=new ProjectStore(folder);
+        Verify(!old.Finished(),"missing task owner column lost the unfinished board state");
+        try { _=old.Snapshot("lead"); }
+        catch (SqliteException e) when (e.SqliteErrorCode==1) { return; }
+        throw new InvalidOperationException("invalid task schema was silently accepted");
+    }
 
     private static void CheckPublication(string root)
     {
@@ -126,6 +163,7 @@ internal static class ProjectCheck
 
     internal static async Task<int> RunAsync(string root,string exe)
     {
+        await CheckConcurrentOpen(root);
         CheckPublication(root);
         CheckDependencyErrors(root);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(100));
