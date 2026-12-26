@@ -427,7 +427,13 @@ internal static class Program
                 Check(reply.TaskId==sent.TaskId && reply.Reply=="answer" && window.Draft.Text=="","reply not delivered");
                 window.Messages.SelectedItem=window.Messages.Items.Cast<BridgeMessage>().Single(m=>!m.Incoming);
                 Check(window.DetailBody.Text=="offline\n\n回复\nack" && !window.RetryButton.IsVisible,"wrong outgoing detail");
-                Console.WriteLine("PASS offline retry, inbox, reply, cancel, selection and draft retention.");
+                window.Draft.Text="unsent";
+                Click(window.InboxButton);
+                await Until(()=>window.InboxButton.IsEnabled);
+                Check(window.Messages.SelectedItem is BridgeMessage selected && !selected.Incoming && selected.MessageId==failed.MessageId &&
+                    window.DetailBody.Text=="offline\n\n回复\nack" && window.Messages.Items.Count==2 && window.Draft.Text=="unsent",
+                    "refresh without pending mail lost the current selection or unsent draft");
+                Console.WriteLine("PASS offline retry, inbox, reply, cancel, refresh, selection and draft retention.");
                 exit=0;
             }
             catch(Exception ex) { Console.Error.WriteLine(ex); }
