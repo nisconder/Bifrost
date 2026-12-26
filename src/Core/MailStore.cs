@@ -2,16 +2,11 @@ using static HarnessBridge.SqliteStore;
 
 namespace HarnessBridge;
 
-public sealed class MailStore
+public sealed class MailStore(string path)
 {
     private const string Fields = "incoming, message_id, task_id, body, reply, state, created, context_id, updated";
-    private readonly SqliteStore store;
     private static string NowUtc => DateTimeOffset.UtcNow.ToString("O");
-
-    public MailStore(string path)
-    {
-        store = new(path);
-        store.Initialize("""
+    private readonly SqliteStore store = new SqliteStore(path).Initialize("""
             CREATE TABLE IF NOT EXISTS mail (
                 incoming INTEGER NOT NULL, message_id TEXT NOT NULL, task_id TEXT, body TEXT NOT NULL,
                 reply TEXT, state TEXT NOT NULL, created TEXT NOT NULL, context_id TEXT NOT NULL,
@@ -21,7 +16,6 @@ public sealed class MailStore
             CREATE INDEX IF NOT EXISTS mail_state ON mail(incoming, state, seen);
             CREATE INDEX IF NOT EXISTS mail_updated ON mail(updated DESC, task_id) WHERE incoming=1;
             """);
-    }
 
     private static List<BridgeMessage> Rows(SqliteTransaction tx, string condition, params object?[] values) =>
         Select(tx, $"SELECT {Fields} FROM mail {condition}", r => new BridgeMessage(

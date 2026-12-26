@@ -18,8 +18,11 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
         if (schema is not null) Initialize(schema,migrate);
     }
 
-    internal void Initialize(string schema, Action<SqliteTransaction>? migrate = null) =>
+    internal SqliteStore Initialize(string schema, Action<SqliteTransaction>? migrate = null)
+    {
         Run<int>(migrate is null ? null : tx => { migrate(tx); return 0; }, false, schema);
+        return this;
+    }
 
     internal T Read<T>(Func<SqliteTransaction,T> query) => Run(query, true);
     internal T Write<T>(Func<SqliteTransaction,T> change) => Run(change, false);
