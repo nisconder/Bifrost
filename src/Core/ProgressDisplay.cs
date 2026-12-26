@@ -204,37 +204,40 @@ internal sealed partial class DispatchCatalog
     }
 
     // Explicit recovery and panel requests surface failures. Background writers only log transient errors.
-    internal void SavePage(PlanProgress progress,string? warning=null,bool tolerateSqlite=false)
+    internal void SavePage(PlanProgress progress,string? warning=null,bool tolerateSqlite=false) =>
+        AfterCommit(()=>TrySavePage(progress),warning,tolerateSqlite);
+
+    private static void AfterCommit(Action update,string? warning,bool tolerateSqlite=true)
     {
-        try { TrySavePage(progress); }
+        try { update(); }
         catch (Exception e) when (warning is not null && (e is IOException or UnauthorizedAccessException || tolerateSqlite && e is SqliteException))
         { Console.Error.WriteLine(warning+e.GetType().Name); }
     }
 
     internal bool TrySavePage(PlanProgress progress)
     {
-        if (progress.Display is null) return false;
-        bool effectiveComplete = IsEffectivelyComplete(progress);
-        string effectiveState = effectiveComplete ? "complete" : progress.State == "complete" ? "running" : progress.State;
-        PlanProgress normalized = effectiveState == progress.State ? progress : progress with { State = effectiveState };
-        long boardRev = Math.Max(progress.Display.EventRevision, SnapshotEventRevision(normalized));
-        long catalogRev = progress.Display.CatalogRevision;
-        var page = new ProgressPage(normalized, effectiveComplete, boardRev, catalogRev);
+        if (progress.Display is not {} display) return false;
+        bool effectiveComplete=IsEffectivelyComplete(progress);
+        if (progress.State=="complete" && !effectiveComplete) progress=progress with {State="running"};
+        long boardRev=Math.Max(display.EventRevision,SnapshotEventRevision(progress));
+        long catalogRev=display.CatalogRevision;
+        var page=new ProgressPage(progress,effectiveComplete,boardRev,catalogRev);
 
         return Write(tx=>
         {
             EnsurePageMetaColumns(tx);
-            string? dbState = (string?)Scalar(tx,"SELECT state FROM drafts WHERE id=$p0",normalized.DraftId);
+            var (dbState,saved)=Select(tx,"""
+                SELECT d.state,p.final,p.board_rev,p.catalog_rev,p.generation,p.fingerprint,p.written_at
+                FROM drafts d LEFT JOIN progress_pages p ON p.draft=d.id WHERE d.id=$p0
+                """,r=>(r.GetString(0),r.IsDBNull(1)?null:
+                    new PageMeta(r.GetBoolean(1),r.GetInt64(2),r.GetInt64(3),r.GetInt64(4),Optional(r,5),r.GetInt64(6))),
+                progress.DraftId).SingleOrDefault();
             if (dbState is null) return false;
-            var liveBoard = ReadBoardState(normalized.RunProject);
-            if (effectiveComplete && (dbState != "complete" || liveBoard.HasUnfinished)) return false;
-            if (dbState != normalized.State && !(dbState == "complete" && normalized.State == "running" && (HasOpenTasks(normalized) || liveBoard.HasUnfinished)))
-                return false;
+            var live=ReadBoardState(progress.RunProject);
+            if (effectiveComplete && live.HasUnfinished) return false;
+            if (dbState!=progress.State && !(dbState=="complete" && progress.State=="running" &&
+                (HasOpenTasks(progress) || live.HasUnfinished))) return false;
 
-            var saved = Select(tx, """
-                SELECT final,board_rev,catalog_rev,generation,fingerprint,written_at FROM progress_pages WHERE draft=$p0
-                """, r => new PageMeta(r.GetBoolean(0), r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), Optional(r,4), r.GetInt64(5)),
-                normalized.DraftId).SingleOrDefault();
             if (saved is not null)
             {
                 int order = (boardRev, catalogRev).CompareTo((saved.BoardRev, saved.CatalogRev));
@@ -251,7 +254,7 @@ internal sealed partial class DispatchCatalog
                 VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6)
                 ON CONFLICT(draft) DO UPDATE SET
                     (final,board_rev,catalog_rev,generation,fingerprint,written_at)=($p1,$p2,$p3,$p4,$p5,$p6)
-                """, normalized.DraftId, effectiveComplete ? 1 : 0, boardRev, catalogRev, nextGeneration, page.Fingerprint, writtenAt);
+                """, progress.DraftId, effectiveComplete ? 1 : 0, boardRev, catalogRev, nextGeneration, page.Fingerprint, writtenAt);
             return true;
         });
     }

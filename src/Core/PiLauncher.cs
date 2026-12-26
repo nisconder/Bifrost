@@ -40,26 +40,21 @@ internal static class PiLauncher
         RejectInputIf(workspace.Contains(';') || workspace.Contains('"') || workspace.Any(char.IsControl),
             "Windows Terminal 不支持该工程路径。请从工程目录启动 Pi。");
         // An existing Terminal process can ignore its caller's cwd. Pin the tab as well.
-        var start=new ProcessStartInfo(terminal){UseShellExecute=false,WorkingDirectory=workspace};
-        foreach (string argument in new[]{"-w","new","new-tab","-d",workspace,node,launcher,
-                "--no-approve","--session-id",PiSessions.ChatId(chat)})
-            start.ArgumentList.Add(argument);
+        var start=new ProcessStartInfo(terminal) {UseShellExecute=false,WorkingDirectory=workspace,
+            ArgumentList={"-w","new","new-tab","-d",workspace,node,launcher,"--no-approve","--session-id",PiSessions.ChatId(chat)}};
         if (chat.StartsWith("bifrost-",StringComparison.Ordinal))
         {
             start.ArgumentList.Add("--name");
-            string project=Path.GetFileName(Path.TrimEndingDirectorySeparator(workspace));
+            string project=Path.GetFileName(workspace);
             start.ArgumentList.Add(string.IsNullOrEmpty(project)?"Bifrost · Pi":"Bifrost · Pi · "+project);
         }
         return start;
     }
 
-    internal static void Start(string root,string folder,string agent,string chat,bool retry)
+    internal static void Start(PiSessions store,string root,string folder,string agent,string chat,bool retry)
     {
-        var cfg=Installed(root);
-        if (cfg is null) return;
-        if (chat!=PiSessions.DedicatedId(root,folder,agent) &&
+        if (Installed(root) is not {} cfg || chat!=PiSessions.DedicatedId(root,folder,agent) &&
             cfg.Workspaces?.Any(w=>CodexAppServer.SameFolder(w,folder))!=true) return;
-        var store=new PiSessions(root);
         if (!store.ReserveLaunch(folder,chat,retry)) return;
         try
         {
@@ -68,7 +63,7 @@ internal static class PiLauncher
             using var process=Process.Start(Terminal(folder,chat));
             RejectStateIf(process is null, "Windows Terminal 未能启动。");
         }
-        catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
         {
             store.LaunchFailed(folder,chat,e.Message);
         }
@@ -89,15 +84,7 @@ internal sealed partial class DispatchCatalog
             SavePage(progress,"未能更新 Pi 工程进度页：",tolerateSqlite:true);
     }
 
-    // A page or notification failure cannot revoke a committed board change or receipt.
-    private static void UpdatePi(Action update,string warning)
-    {
-        try { update(); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException)
-        { Console.Error.WriteLine(warning+e.GetType().Name); }
-    }
-
-    internal void PiChanged(string id,bool wake=true) => UpdatePi(()=>
+    internal void PiChanged(string id,bool wake=true) => AfterCommit(()=>
     {
         var draft=ReadDraft(id);
         if (!draft.Content.IncludesPi) return;
@@ -105,7 +92,7 @@ internal sealed partial class DispatchCatalog
         SavePiPage(Status(id));
     }, "Pi 任务已记入任务板，通知待恢复：");
 
-    internal static void PiReceiptChanged(string root,PiNotice notice) => UpdatePi(()=>
+    internal static void PiReceiptChanged(string root,PiNotice notice) => AfterCommit(()=>
     {
         var writer=new DispatchCatalog(root,origin:notice.Origin);
         writer.SavePiPage(writer.Status(notice.Draft));
@@ -120,7 +107,7 @@ internal sealed partial class DispatchCatalog
             var store=new PiSessions(root);
             if (retry) store.Retry(notice,folder,chat);
             if (store.HasNotice(notice)) continue;
-            PiLauncher.Start(root,folder,target.Agent,chat,retry);
+            PiLauncher.Start(store,root,folder,target.Agent,chat,retry);
             DispatchSignal.Notify(root,DispatchChannel.Pi);
         }
     }
