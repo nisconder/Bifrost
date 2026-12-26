@@ -52,8 +52,16 @@ internal sealed partial class ProjectStore
                 r.GetString(4),r.GetString(5),Optional(r,6),ReadEvidence(r,7),r.GetBoolean(9)),key is null?[]:[key]);
     }
 
-    private static TaskRow? Status(SqliteTransaction tx,string id,bool initial=false) =>
-        id is null ? null : TaskRows(tx,"WHERE id=$p0",id,initial).SingleOrDefault();
+    // Updates need ownership and state, not the instruction, evidence or event history.
+    private static (string Owner,string State,string? Result,string Dependencies) CurrentTask(SqliteTransaction tx,string task,string actor,bool review=false)
+    {
+        var row=Select(tx,"""
+            SELECT assignee,state,result,(SELECT json_group_array(needs) FROM deps WHERE task=t.id) FROM tasks t WHERE id=$p0
+            """,r=>(Owner:r.GetString(0),r.GetString(1),Optional(r,2),r.GetString(3)),task).SingleOrDefault();
+        RejectInputIf(row.Owner is null, review ? "未找到原任务。" : "未找到任务。");
+        RejectStateIf(!review && row.Owner!=actor, "只有这项任务的负责人能变更其状态。");
+        return row;
+    }
 
     private static List<WorkStatus> WorkResults(SqliteTransaction tx,TaskRow? current=null,Dictionary<string,long>? open=null)
     {
@@ -90,13 +98,6 @@ internal sealed partial class ProjectStore
             ORDER BY e.seq
             """,r=>new Milestone(r.GetString(0),r.GetString(1),new(r.GetInt64(2),r[3] is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms):null)),
             id is null?[]:[deps.Length==0?id:JsonSerializer.Serialize(deps.Append(id))]).ToLookup(e=>e.Task);
-    }
-
-    private static TaskRow Owned(SqliteTransaction tx, string id, string actor)
-    {
-        var row = Status(tx,id) ?? throw new ArgumentException("未找到任务。");
-        RejectStateIf(row.Task.Assignee != actor, "只有这项任务的负责人能变更其状态。");
-        return row;
     }
 
     private static List<ProjectEvent> Notes(SqliteTransaction tx) =>
@@ -165,7 +166,7 @@ internal sealed partial class ProjectStore
         return Write(tx =>
         {
             RequirePlan(tx);
-            if (data is not null) Owned(tx,task ?? throw new ArgumentException("原作者的交付记录需指定 taskId。"),actor);
+            if (data is not null) CurrentTask(tx,task ?? throw new ArgumentException("原作者的交付记录需指定 taskId。"),actor);
             string kind = recipient is null ? "note" : "message";
             var previous = Select(tx,$"SELECT {EventFields} FROM events WHERE actor=$p0 AND reference=$p1 AND kind IN ('note','message')",
                 ReadEvent,actor,key).SingleOrDefault();
@@ -183,10 +184,8 @@ internal sealed partial class ProjectStore
         });
     }
 
-    internal long RequestRework(string actor,string task,long completionEvent,string feedback)
-    {
-        Body(feedback);
-        return Write(tx=>
+    internal long RequestRework(string actor,string task,long completionEvent,string feedback) =>
+        WriteValidated(Body(feedback),(tx,feedback) =>
         {
             RejectStateIf(RequirePlan(tx).Owner!=actor, "请由原计划协调者退回任务。");
             CheckFileHandoff(tx,feedback);
@@ -197,25 +196,22 @@ internal sealed partial class ProjectStore
                 RejectStateIf(old.Task!=task || old.Feedback!=feedback, "这次交付已有不同反馈，请查看最近交付。");
                 return old.Request;
             }
-            var row=Status(tx,task)??throw new ArgumentException("未找到原任务。");
+            var row=CurrentTask(tx,task,actor,review:true);
             RejectStateIf(row.State!="done" || !HasRow(tx,"SELECT 1 FROM events WHERE seq=$p0 AND task=$p1 AND kind='completed' AND actor=$p2",
-                completionEvent,task,row.Task.Assignee), "请针对原负责人最近一次实际交付提交反馈。");
+                completionEvent,task,row.Owner), "请针对原负责人最近一次实际交付提交反馈。");
             // Keep the original sequence, author, timestamp, text and evidence. Older readers expect one current completion.
             Execute(tx,"UPDATE events SET kind='previous_delivery' WHERE seq=$p0",completionEvent);
             Execute(tx,"UPDATE tasks SET state='queued',result=NULL WHERE id=$p0",task);
-            long request=Event(tx,"message",actor,row.Task.Assignee,task,null,feedback);
+            long request=Event(tx,"message",actor,row.Owner,task,null,feedback);
             Execute(tx,"INSERT INTO task_reviews(completion,task,request) VALUES($p0,$p1,$p2)",completionEvent,task,request);
             return request;
         });
-    }
 
-    internal string Finish(string actor, string task, string result,TaskEvidence? evidence=null,long? reworkEvent=null)
-    {
-        Body(result);
-        var data=EvidenceJson(evidence,true);
-        return Write(tx =>
+    internal string Finish(string actor, string task, string result,TaskEvidence? evidence=null,long? reworkEvent=null) =>
+        WriteValidated((Body(result),EvidenceJson(evidence,true)),(tx,delivery) =>
         {
-            var row = Owned(tx,task,actor);
+            var (result,data)=delivery;
+            var row = CurrentTask(tx,task,actor);
             RejectStateIf(LatestReview(tx,task)?.RequestEvent!=reworkEvent,
                 "返工交付必须带当前 work_next.assignment.rework.requestEvent，原交付不会覆盖新一轮。");
             if (row.State == "done" && row.Result == result)
@@ -230,7 +226,6 @@ internal sealed partial class ProjectStore
             Event(tx,"completed",actor,null,task,null,result,data);
             return "done";
         });
-    }
 
     internal string Block(string actor, string task, string id, string to, string question)
     {
@@ -238,7 +233,7 @@ internal sealed partial class ProjectStore
         RejectInputIf(actor == to, "请将问题交给另一位能回答的成员。");
         return Write(tx =>
         {
-            var row = Owned(tx,task,actor);
+            var row = CurrentTask(tx,task,actor);
             if (Question(tx,id) is {} prior)
             {
                 RejectStateIf(prior != new WorkQuestion(id,task,actor,to,question,prior.Answer),
@@ -255,10 +250,8 @@ internal sealed partial class ProjectStore
         });
     }
 
-    internal string Answer(string actor, string id, string answer, bool resolved=true)
-    {
-        Body(answer);
-        return Write(tx =>
+    internal string Answer(string actor, string id, string answer, bool resolved=true) =>
+        WriteValidated(Body(answer),(tx,answer) =>
         {
             var question = Question(tx,id) ?? throw new ArgumentException("未找到此问题。");
             RejectStateIf(question.To != actor, "此问题发给了另一位成员。");
@@ -278,7 +271,6 @@ internal sealed partial class ProjectStore
             Event(tx,resolved?"answer":"block_update",actor,question.AskedBy,question.TaskId,id,answer);
             return resolved ? "answered" : "blocked";
         });
-    }
 
     internal string Defer(string actor, string task, string[] needs)
     {
@@ -286,19 +278,20 @@ internal sealed partial class ProjectStore
         var ids = needs.Select(Name).Distinct(StringComparer.Ordinal).ToArray();
         return Write(tx =>
         {
-            var row = Owned(tx,task,actor);
-            var additions = ids.Except(row.Task.DependsOn!,StringComparer.Ordinal).ToArray();
-            if (additions.Length == 0) return row.State;
+            var row = CurrentTask(tx,task,actor);
+            var additions=ids.Except(JsonSerializer.Deserialize<string[]>(row.Dependencies)!).ToArray();
+            if (additions.Length==0) return row.State;
             RejectStateIf(row.State != "running", "请在执行任务时登记新增依赖。");
-            foreach (var id in additions)
-            {
-                RejectInputIf(!HasRow(tx,"SELECT 1 FROM tasks WHERE id=$p0",id), "依赖任务不存在。");
-                if (HasRow(tx,"""
-                    WITH RECURSIVE ancestors(id) AS (SELECT $p0 UNION SELECT d.needs FROM deps d JOIN ancestors a ON d.task=a.id)
-                    SELECT 1 FROM ancestors WHERE id=$p1 LIMIT 1
-                    """,id,task)) throw new InvalidOperationException("新增依赖会形成环。");
-                Execute(tx,"INSERT INTO deps(task,needs,initial) VALUES($p0,$p1,0)",task,id);
-            }
+            // Check the prefix before the first missing task, as in an ordered insert. Either failure rolls back the batch.
+            var inserted=Select(tx,"""
+                INSERT INTO deps(task,needs,initial) SELECT $p0,value,0 FROM json_each($p1)
+                WHERE value IN (SELECT id FROM tasks) RETURNING needs
+                """,r=>r.GetString(0),task,JsonSerializer.Serialize(additions)).ToHashSet();
+            RejectStateIf(HasRow(tx,"""
+                WITH RECURSIVE ancestors(id) AS (SELECT value FROM json_each($p1) UNION SELECT d.needs FROM deps d JOIN ancestors a ON d.task=a.id)
+                SELECT 1 FROM ancestors WHERE id=$p0
+                """,task,JsonSerializer.Serialize(additions.TakeWhile(inserted.Contains))), "新增依赖会形成环。");
+            RejectInputIf(inserted.Count!=additions.Length, "依赖任务不存在。");
             if (Execute(tx,$"UPDATE tasks AS t SET state='queued' WHERE id=$p0 AND EXISTS({UnfinishedParent})",task)==0)
                 return "running";
             Event(tx,"waiting",actor,actor,task,null,string.Join(", ",ids));

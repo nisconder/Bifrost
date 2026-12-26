@@ -52,6 +52,9 @@ internal sealed partial class ProjectStore : SqliteStore
         return value;
     }
 
+    // Prepare normalized input before acquiring the write lock, including on retries.
+    private T WriteValidated<TInput,T>(TInput input,Func<SqliteTransaction,TInput,T> change) => Write(tx=>change(tx,input));
+
     private static long Event(SqliteTransaction tx, string kind, string from, string? to, string? task,
         string? reference, string body, string? evidence = null)
     {
@@ -97,7 +100,8 @@ internal sealed partial class ProjectStore : SqliteStore
 
     private static ProjectPlan? Plan(SqliteTransaction tx) => Select(tx, "SELECT owner,body,context FROM plan WHERE id=1",
         r => new ProjectPlan(r.GetString(0),r.GetString(1),r.GetString(2))).SingleOrDefault();
-    private static ProjectPlan RequirePlan(SqliteTransaction tx) => Plan(tx) ?? throw new InvalidOperationException("请先发布已经确定的计划。");
+    private const string NoPlan="请先发布已经确定的计划。";
+    private static ProjectPlan RequirePlan(SqliteTransaction tx) => Plan(tx) ?? throw new InvalidOperationException(NoPlan);
 
     internal string? RegisteredName() => ReadText("SELECT name FROM board_identity WHERE id=1");
     internal string BoardName() => RegisteredName() ?? throw new InvalidOperationException("请在本聊天用原 project 和 agent 恢复 project_join 后重试。");
@@ -121,12 +125,12 @@ internal sealed partial class ProjectStore : SqliteStore
     // Insert all vertices before their edges so a plan may refer to later tasks. The array order is the claim order.
     private static void InsertTasks(SqliteTransaction tx,string actor,params WorkItem[] tasks)
     {
-        ExecuteRows(tx,"INSERT INTO tasks(id,assignee,instruction,acceptance,creator) VALUES($p0,$p1,$p2,$p3,$p4)",
-            tasks.Select(t=>new object[]{t.Id,t.Assignee,t.Instruction,t.Acceptance,actor}));
+        ExecuteRows(tx,"""
+            INSERT INTO tasks(id,assignee,instruction,acceptance,creator) VALUES($p0,$p1,$p2,$p3,$p4);
+            INSERT INTO events(kind,actor,recipient,task,body) VALUES('assigned',$p4,$p1,$p0,$p2)
+            """,tasks.Select(t=>new object[]{t.Id,t.Assignee,t.Instruction,t.Acceptance,actor}));
         ExecuteRows(tx,"INSERT INTO deps(task,needs) VALUES($p0,$p1)",
             tasks.SelectMany(t=>t.DependsOn!.Select(need=>new object[]{t.Id,need})));
-        ExecuteRows(tx,"INSERT INTO events(kind,actor,recipient,task,body) VALUES('assigned',$p0,$p1,$p2,$p3)",
-            tasks.Select(t=>new object[]{actor,t.Assignee,t.Id,t.Instruction}));
     }
 
     internal static WorkItem[] ValidateTasks(WorkItem[] tasks,HashSet<string>? peerInputs=null)
@@ -157,43 +161,40 @@ internal sealed partial class ProjectStore : SqliteStore
         string original=JsonSerializer.Serialize(normalized);
         return Write(tx =>
         {
-            if (hosts is not null) foreach (var (name,host) in hosts)
+            if (hosts is not null) Query(tx,"""
+                INSERT OR IGNORE INTO planned_hosts(name,host) VALUES($p0,$p1);
+                SELECT 1 FROM members WHERE name=$p0 AND host!=$p1 UNION ALL SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1
+                """,cmd=>cmd.ExecuteScalar() is null ? true : throw new InvalidOperationException("已登记成员的宿主与获批分工不一致。"),
+                hosts.Select(h=>new object[]{h.Key,h.Value}));
+            if (Execute(tx,"INSERT INTO plan(id,owner,body,context,original_tasks) VALUES(1,$p0,$p1,$p2,$p3) ON CONFLICT(id) DO NOTHING",
+                actor,plan,context,original)==0)
             {
-                RejectStateIf(HasRow(tx,"SELECT 1 FROM members WHERE name=$p0 AND host!=$p1 UNION ALL SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1",name,host),
-                    "已登记成员的宿主与获批分工不一致。");
-                Execute(tx,"INSERT OR IGNORE INTO planned_hosts(name,host) VALUES($p0,$p1)",name,host);
-            }
-            if (Plan(tx) is { } previous)
-            {
-                RejectStateIf(previous != new ProjectPlan(actor,plan,context) ||
-                    (string?)Scalar(tx,"SELECT original_tasks FROM plan WHERE id=1") != original, "该项目已有已定计划。可发布补充任务或共享变更说明。");
+                RejectStateIf(Plan(tx)!=new ProjectPlan(actor,plan,context) ||
+                    (string?)Scalar(tx,"SELECT original_tasks FROM plan WHERE id=1")!=original, "该项目已有已定计划。可发布补充任务或共享变更说明。");
                 return "published";
             }
-            Execute(tx,"INSERT INTO plan(id,owner,body,context,original_tasks) VALUES(1,$p0,$p1,$p2,$p3)",actor,plan,context,original);
             Event(tx,"plan",actor,null,null,null,plan);
             InsertTasks(tx,actor,normalized);
             return "published";
         });
     }
 
-    internal string Assign(string actor, WorkItem task)
+    internal string Assign(string actor, WorkItem task) => WriteValidated(Normalize(task),(tx,item) =>
     {
-        var item = Normalize(task);
-        return Write(tx =>
+        var exists=Scalar(tx,"SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$p0) FROM plan WHERE id=1",item.Id);
+        RejectStateIf(exists is null, NoPlan);
+        if (exists is 1L)
         {
-            RequirePlan(tx);
-            if (HasRow(tx,"SELECT 1 FROM tasks WHERE id=$p0",item.Id) && Status(tx,item.Id,initial:true) is {} previous)
-            {
-                RejectStateIf(previous.CreatedBy!=actor || (previous.Task with { DependsOn=item.DependsOn })!=item ||
-                    !previous.Task.DependsOn!.SequenceEqual(item.DependsOn!), "此任务标识已用于另一条派工。");
-                return item.Id;
-            }
-            foreach (string need in item.DependsOn!)
-                RejectInputIf(!HasRow(tx,"SELECT 1 FROM tasks WHERE id=$p0",need), "补充任务的依赖必须是已有任务。");
-            InsertTasks(tx,actor,item);
+            var previous=TaskRows(tx,"WHERE id=$p0",item.Id,initial:true).Single();
+            RejectStateIf(previous.CreatedBy!=actor || (previous.Task with { DependsOn=item.DependsOn })!=item ||
+                !previous.Task.DependsOn!.SequenceEqual(item.DependsOn!), "此任务标识已用于另一条派工。");
             return item.Id;
-        });
-    }
+        }
+        RejectInputIf(item.DependsOn!.Length>0 && HasRow(tx,"SELECT 1 FROM json_each($p0) WHERE value NOT IN (SELECT id FROM tasks)",
+            JsonSerializer.Serialize(item.DependsOn)), "补充任务的依赖必须是已有任务。");
+        InsertTasks(tx,actor,item);
+        return item.Id;
+    });
 
     internal string? CoordinatedProject(string actor)=>ReadText(
         "SELECT b.name FROM board_identity b JOIN plan p ON b.id=p.id WHERE p.owner=$p0",actor);
