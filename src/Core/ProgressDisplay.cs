@@ -16,13 +16,12 @@ internal sealed partial class DispatchCatalog
         ON CONFLICT(ticket,kind) DO UPDATE SET requested=excluded.requested,issue=excluded.issue
         """,ticket,kind,issue is null?1:0,issue);
 
-    internal void AllowWorkspace(string id,string folder)=>Write(tx=>
-    {
-        Execute(tx,"INSERT OR IGNORE INTO run_workspace_access(draft,workspace) VALUES($p0,$p1)",id,folder);
-        return Execute(tx,"INSERT OR IGNORE INTO workspace_notices(draft) VALUES($p0)",id);
-    });
-    internal bool MayWrite(string id,string folder)=>Read(tx=>
-        Scalar(tx,"SELECT workspace FROM run_workspace_access WHERE draft=$p0",id) is string allowed && CodexAppServer.SameFolder(allowed,folder));
+    internal void AllowWorkspace(string id,string folder)=>Write("""
+        INSERT OR IGNORE INTO run_workspace_access(draft,workspace) VALUES($p0,$p1);
+        INSERT OR IGNORE INTO workspace_notices(draft) VALUES($p0)
+        """,id,folder);
+    internal bool MayWrite(string id,string folder)=>
+        ReadText("SELECT workspace FROM run_workspace_access WHERE draft=$p0",id) is {} allowed && CodexAppServer.SameFolder(allowed,folder);
     internal void SandboxReceipt(string id,string chat,JsonElement response)
     {
         if (!response.TryGetProperty("sandbox",out var sandbox) || sandbox.ValueKind!=JsonValueKind.Object ||
@@ -39,12 +38,10 @@ internal sealed partial class DispatchCatalog
     });
     internal void RearmWorkspaceNotice(string id)=>Write("UPDATE workspace_notices SET sent=0 WHERE draft=$p0",id);
 
-    private string? AntigravityWorkspace(SqliteTransaction tx,PlanProgress p)
+    private string? AntigravityWorkspace(PlanProgress p)
     {
         if (p.Workspace is not {} folder || Origin!="antigravity" || p.CoordinatorHost=="pi") return null;
-        string? chat=HasSchema(tx,"coordinator_returns") ?
-            (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",p.DraftId) : null;
-        var paths=chat is not null && File.Exists(Path.Combine(root,FileName("codex")))
+        var paths=p.CoordinatorConversationId is {} chat && File.Exists(Path.Combine(root,FileName("codex")))
             ? new DispatchCatalog(root,true).ReportedFolders(chat) : null;
         if (paths is null) return "AGY 原对话尚无宿主工作区回执。工程路径来自计划。";
         if (paths.Length==0) return "AGY 原对话报告未挂载工程目录，文件操作可能需要单独授权。";
@@ -78,23 +75,18 @@ internal sealed partial class DispatchCatalog
     }
 
     // The board may be missing, or temporarily unavailable while another process upgrades it.
-    private T InspectBoard<T>(string project, Func<SqliteTransaction,T> query) where T : struct
+    private (long MaxSeq, bool HasUnfinished) ReadBoardState(string project)
     {
         string path = Path.Combine(ProjectCoordinator.BoardPath(root,project), "project.sqlite");
         if (!File.Exists(path)) return default;
-        try { return new SqliteStore(path, readOnly:true, timeout:2, pragmas:"PRAGMA query_only=ON").Read(query); }
+        try
+        {
+            return new SqliteStore(path,readOnly:true,timeout:2,pragmas:"PRAGMA query_only=ON").Read(tx=>Select(tx,
+                "SELECT COALESCE((SELECT MAX(seq) FROM events),0), EXISTS(SELECT 1 FROM tasks WHERE state!='done')",
+                r=>(r.GetInt64(0),r.GetBoolean(1))).Single());
+        }
         catch (Exception e) when (e is SqliteException or IOException) { return default; }
     }
-
-    private (long MaxSeq, bool HasUnfinished) ReadBoardState(string project) => InspectBoard(project, tx => Select(tx,
-        "SELECT COALESCE((SELECT MAX(seq) FROM events),0), EXISTS(SELECT 1 FROM tasks WHERE state!='done')",
-        r => (r.GetInt64(0),r.GetBoolean(1))).Single());
-
-    private long AssignedEventRevisionForTasks(PlanProgress p) => p.Tasks is not { Count: > 0 } tasks ? 0 :
-        InspectBoard(p.RunProject, tx => (long)Scalar(tx, """
-            SELECT COALESCE(MAX(seq),0) FROM events
-            WHERE kind='assigned' AND task IN (SELECT value FROM json_each($p0))
-            """, JsonSerializer.Serialize(tasks.Select(t => t.Task.Id)))!);
 
     internal ProgressDisplay DescribeProgress(PlanProgress p) => Read(tx=>
     {
@@ -106,7 +98,8 @@ internal sealed partial class DispatchCatalog
                 catalogRev??=r.GetInt64(4);
                 return new ProgressEvent(Timestamp(r,0),r.GetString(1),r.GetString(2),Optional(r,3));
             },p.DraftId) : [];
-        long eventRev=Math.Max(SnapshotEventRevision(p),AssignedEventRevisionForTasks(p));
+        // BoardView includes the latest visible event per task, always including assignments even for locked tasks.
+        long eventRev=SnapshotEventRevision(p);
         string? access=null;
         if (Origin=="antigravity" && HasSchema(tx,"sandbox_receipts"))
         {
@@ -122,7 +115,7 @@ internal sealed partial class DispatchCatalog
             };
         }
         ProgressDisplay View(string stage,string headline,string next,string? problem=null) =>
-            new(stage,headline,next,problem,path,history,access,AntigravityWorkspace(tx,p),eventRev,catalogRev??0);
+            new(stage,headline,next,problem,path,history,access,AntigravityWorkspace(p),eventRev,catalogRev??0);
         if (IsEffectivelyComplete(p)) return View("complete","原作者已交付全部任务","可在发起聊天查收结果，并在下方核对各项提交事件。");
         if (p.State=="draft") return View("draft","计划待确认","在发起聊天确认这版分工后开始派工。");
         var refused=p.Deliveries.FirstOrDefault(d=>d.StartDenied is not null);

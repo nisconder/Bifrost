@@ -170,9 +170,7 @@ internal sealed partial class DispatchCatalog
             if (initialPrompt?.StartsWith(prefix,StringComparison.Ordinal)==true && initialPrompt.Length>=prefix.Length+32)
             {
                 string ticket=initialPrompt.Substring(prefix.Length,32);
-                var job=Select(tx,"SELECT ticket,draft,agent,chat FROM wakes WHERE ticket=$p0 AND attempts>0",
-                    ReadJob,ticket).SingleOrDefault();
-                if (job is not null && IsDedicated(job.Chat) && AntigravitySidecar.MatchesPrompt(job,initialPrompt))
+                if (IssuedTicket(tx,ticket) is {} job && IsDedicated(job.Chat) && AntigravitySidecar.MatchesPrompt(job,initialPrompt))
                     LearnCreated(tx,job,chat);
             }
             return true;
@@ -208,12 +206,12 @@ internal sealed partial class DispatchCatalog
         string previous=KnownDestination(tx,job.Chat);
         if (previous==chat) return true;
         RejectStateIf(!IsDedicated(previous), "目标对话与已登记的创建回执不一致。");
-        Execute(tx,"INSERT INTO dedicated_chats(destination,chat) VALUES($p0,$p1)",job.Chat,chat);
         Execute(tx,"""
+            INSERT INTO dedicated_chats(destination,chat) VALUES($p0,$p1);
             INSERT INTO progress_events(draft,agent,state,detail,at)
-            SELECT draft,agent,state,'宿主已返回专用聊天编号。',$p1 FROM wakes WHERE chat=$p0
-            """,job.Chat,Now);
-        Execute(tx,"UPDATE wakes SET chat=$p1 WHERE chat=$p0",job.Chat,chat);
+            SELECT draft,agent,state,'宿主已返回专用聊天编号。',$p2 FROM wakes WHERE chat=$p0;
+            UPDATE wakes SET chat=$p1 WHERE chat=$p0
+            """,job.Chat,chat,Now);
         return true;
     }
 }

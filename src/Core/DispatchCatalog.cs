@@ -487,11 +487,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
                         ? (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",view.DraftId) : null) };
         });
         if (board is null && progress.State is ("running" or "complete")) return Status(id,readOnly);
-        // Older sidecars can dispatch a queued continuation but do not write its receipt table.
-        // A read-only status query can still prove consumption from the original work claim.
-        if (board is not null && progress.Continuations is { Count:>0 } receipts)
-            progress=progress with { Continuations=receipts.Select(r=>r.State!="received" &&
-                board.SignalConsumed(r.Agent,new(r.TaskId,r.EventSequence)) ? r with { State="received",Detail=null } : r).ToList() };
+        if (progress.Continuations is { Count:>0 } receipts) board?.InferReceipts(receipts);
         if (progress.Deliveries.Any(d=>d.Host=="grok-build"))
         {
             var observations=GrokDesktopIntake.ForRun(root,Origin,id);

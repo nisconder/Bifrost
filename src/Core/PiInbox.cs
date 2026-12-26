@@ -5,7 +5,7 @@ namespace HarnessBridge;
 internal sealed partial class ProjectStore
 {
     // A claim alone does not generate another notification.
-    internal ReadySignal? PiReady(string agent) => Read(tx => Select(tx, $"""
+    internal ReadySignal? PiReady(string agent) => ReadRows($"""
         WITH ready AS ({NextTask}), signals(task,seq,priority) AS (
             SELECT t.id,MAX(e.seq),1 FROM ready t JOIN events e ON
               (e.task=t.id AND (e.kind='assigned' OR (e.kind IN ('message','answer') AND e.recipient=$p0)))
@@ -16,7 +16,7 @@ internal sealed partial class ProjectStore
             WHERE e.kind='question' AND e.recipient=$p0 AND q.answer IS NULL
         )
         SELECT task,seq FROM signals ORDER BY priority,seq DESC LIMIT 1
-        """, ReadSignal,agent).SingleOrDefault());
+        """, ReadSignal,agent).SingleOrDefault();
 }
 
 internal sealed partial class DispatchCatalog

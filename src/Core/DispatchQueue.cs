@@ -75,10 +75,12 @@ internal sealed partial class DispatchCatalog
         });
     }
 
+    private static WakeJob? IssuedTicket(SqliteTransaction tx,string ticket) =>
+        Select(tx,"SELECT ticket,draft,agent,chat FROM wakes WHERE ticket=$p0 AND attempts>0",ReadJob,ticket).SingleOrDefault();
+
     internal (PlanProposal Plan,WakeJob Job) ReadTicket(string ticket) => Read(tx =>
     {
-        var job = Select(tx,"SELECT ticket,draft,agent,chat FROM wakes WHERE ticket=$p0 AND attempts>0",
-            ReadJob,Id(ticket)).SingleOrDefault()
+        var job = IssuedTicket(tx,Id(ticket))
             ?? throw new ArgumentException($"在任务库 {Path.GetFullPath(root)} 中未找到已投递的启动票据。请核对派工服务和本工程 MCP 适配器的任务库目录。");
         return (ReadDraft(tx,job.DraftId),job);
     });
@@ -91,8 +93,7 @@ internal sealed partial class DispatchCatalog
     internal void Started(WakeJob job) => UpdateProgress(tx =>
     {
         // Only consumption via work_next acknowledges the event that prompted a wake.
-        Execute(tx,"DELETE FROM codex_queue_notices WHERE ticket=$p0",job.Ticket);
-        Execute(tx,"DELETE FROM idle_chats WHERE chat=$p0",job.Chat);
+        Execute(tx,"DELETE FROM codex_queue_notices WHERE ticket=$p0; DELETE FROM idle_chats WHERE chat=$p1",job.Ticket,job.Chat);
         int opened=Execute(tx,"UPDATE continuations SET state='opened',detail=NULL WHERE ticket=$p0 AND state IN ('sending','sent','uncertain')",job.Ticket);
         return opened+Execute(tx,"""
             UPDATE wakes SET state='started',detail=NULL,touched=$p1
@@ -120,8 +121,9 @@ internal sealed partial class DispatchCatalog
                   (SELECT 1 FROM turn_interruptions i WHERE i.ticket=wakes.ticket AND i.detail=wakes.detail)))
             """,draft.DraftId,agent,Now,Now-60_000) != 1)
             throw new InvalidOperationException("仅可重试有明确阻塞、投递状态不明或超过一分钟仍未确认的启动票据。");
-        Execute(tx,"UPDATE continuations SET state='queued' WHERE state='settings_blocked' AND ticket IN (SELECT ticket FROM wakes WHERE draft=$p0 AND agent=$p1)",draft.DraftId,agent);
-        Execute(tx,"DELETE FROM codex_queue_notices WHERE ticket IN (SELECT ticket FROM wakes WHERE draft=$p0 AND agent=$p1)",draft.DraftId,agent);
-        return true;
+        return Execute(tx,"""
+            UPDATE continuations SET state='queued' WHERE state='settings_blocked' AND ticket IN (SELECT ticket FROM wakes WHERE draft=$p0 AND agent=$p1);
+            DELETE FROM codex_queue_notices WHERE ticket IN (SELECT ticket FROM wakes WHERE draft=$p0 AND agent=$p1)
+            """,draft.DraftId,agent);
     });
 }
