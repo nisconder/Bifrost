@@ -29,33 +29,32 @@ internal sealed partial class DispatchCatalog
     internal bool ObserveExecution(JsonElement call,string chat)
     {
         if (!ReadBridgeCall(call,out string? name,out var args)) return false;
-        string? requested=Field(args,"draftId"),project=Field(args,"project"),workspace=Field(args,"workspace");
-        string? role=Field(args,"agent"),scope=Field(args,"member")?.Split('.',2)[0];
         return Write(tx=>
         {
-            var plans=Select(tx,"SELECT id FROM drafts WHERE state IN ('running','complete')",r=>r.GetString(0));
-            foreach (var id in plans)
+            PlanProposal? Find(string filter,string? key,Func<PlanProposal,bool> verify) =>
+                Select(tx,$"{ExecutedDrafts} AND {filter}",Proposal,key)
+                    .FirstOrDefault(d=>d.Content.CoordinatorHost=="antigravity" && verify(d));
+
+            var draft=name switch
             {
-                var d=ReadDraft(tx,id);
-                if (d.Content.CoordinatorHost!="antigravity") continue;
-                bool match=name switch
-                {
-                    "plan_execute" when requested is not null => id==requested && args.TryGetProperty("revision",out var rev) && rev.TryGetInt32(out var n) && n==d.Revision,
-                    "plan_execute" => d.Content.PublishedBoard && project==d.RunProject && workspace is not null && CodexAppServer.SameFolder(d.Content.Workspace,workspace),
-                    "project_plan" => d.Content.PublishedBoard && scope==ProjectCoordinator.ProjectScope(d.RunProject) && Field(args,"plan")==d.Content.Plan,
-                    _ => project==d.RunProject && role==d.Content.Coordinator
-                };
-                if (!match) continue;
-                Execute(tx,"INSERT INTO coordinator_returns(draft,chat) VALUES($p0,$p1) ON CONFLICT(draft) DO NOTHING",id,chat);
-                bool matches=HasRow(tx,"SELECT 1 FROM coordinator_returns WHERE draft=$p0 AND chat=$p1",id,chat);
-                if (matches && d.State=="complete")
-                {
-                    ScheduleFinalReturn(tx,id);
-                    Execute(tx,"UPDATE progress_pages SET final=0 WHERE draft=$p0",id);
-                }
-                return matches;
+                "plan_execute" when Field(args,"draftId") is {} requested => Find("id=$p0",requested,
+                    d=>args.TryGetProperty("revision",out var rev) && rev.TryGetInt32(out var n) && n==d.Revision),
+                "plan_execute" => Find(AdoptedProject,Field(args,"project"),
+                    d=>Field(args,"workspace") is {} folder && CodexAppServer.SameFolder(d.Content.Workspace,folder)),
+                "project_plan" => Find("json_extract(spec,'$.PublishedBoard')=1 AND json_extract(spec,'$.Plan')=$p0",Field(args,"plan"),
+                    d=>Field(args,"member")?.Split('.',2)[0]==ProjectCoordinator.ProjectScope(d.RunProject)),
+                _ => Find(ProjectMatch,Field(args,"project"),d=>Field(args,"agent")==d.Content.Coordinator)
+            };
+            if (draft is null || !HasRow(tx,"""
+                INSERT INTO coordinator_returns(draft,chat) VALUES($p0,$p1) ON CONFLICT(draft) DO NOTHING;
+                SELECT 1 FROM coordinator_returns WHERE draft=$p0 AND chat=$p1
+                """,draft.DraftId,chat)) return false;
+            if (draft.State=="complete")
+            {
+                ScheduleFinalReturn(tx,draft.DraftId);
+                Execute(tx,"UPDATE progress_pages SET final=0 WHERE draft=$p0",draft.DraftId);
             }
-            return false;
+            return true;
         });
     }
 

@@ -192,6 +192,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
         return HostJson.ChatId(candidate) ?? throw new ArgumentException("请提供目标聊天的完整 UUID 或宿主聊天链接。");
     }
 
+    private const string ExecutedDrafts="SELECT id,revision,state,spec FROM drafts WHERE state IN ('running','complete')";
     private static PlanProposal Proposal(SqliteDataReader r) =>
         new(r.GetString(0),r.GetInt32(1),r.GetString(2),JsonSerializer.Deserialize<DraftContent>(r.GetString(3))!);
     private static PlanProposal? FindDraft(SqliteTransaction tx,string id) =>
@@ -247,9 +248,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
         {
             var prior = draftId is null ? null : ReadDraft(tx,draftId);
             RejectStateIf(prior is not null && prior.Content.PiCoordinatorSession!=pi?.Chat, "请在最初发起派工的会话中修订计划。");
-            if (publishedBoard && Scalar(tx,"SELECT id FROM drafts WHERE json_extract(spec,'$.PublishedBoard')=1 AND json_extract(spec,'$.Project')=$p0",project) is string existing)
+            if (publishedBoard && Select(tx,$"SELECT id,revision,state,spec FROM drafts WHERE {AdoptedProject}",Proposal,project).SingleOrDefault() is {} saved)
             {
-                var saved=ReadDraft(tx,existing);
                 RejectStateIf(model is not null && InferenceSettings.NormalizeModel(model)!=saved.Content.Model, "已确认的派工使用原模型，重试时请沿用该设置。");
                 RejectStateIf(reasoningEffort is not null && NormalizeEffort(reasoningEffort)!=saved.Content.ReasoningEffort,
                     "这个工程已有确认的思考深度，不能通过重复执行变更。");

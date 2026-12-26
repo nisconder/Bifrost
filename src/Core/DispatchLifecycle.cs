@@ -22,9 +22,10 @@ internal sealed partial class DispatchCatalog
     }
 
     // A published board keeps its original name. Managed drafts use the generated HB- identifier.
-    private const string ProjectMatch = """
-        ((COALESCE(json_extract(spec,'$.PublishedBoard'),0)=0 AND ('HB-' || id)=$p0)
-          OR (json_extract(spec,'$.PublishedBoard')=1 AND json_extract(spec,'$.Project')=$p0))
+    private const string AdoptedProject="json_extract(spec,'$.PublishedBoard')=1 AND json_extract(spec,'$.Project')=$p0";
+    private const string ProjectMatch = $"""
+        ((id=substr($p0,4) AND ('HB-'||id)=$p0 AND COALESCE(json_extract(spec,'$.PublishedBoard'),0)=0)
+          OR ({AdoptedProject}))
         """;
 
     internal PlanProgress? ProgressForProject(string project,string coordinator) =>
@@ -39,13 +40,11 @@ internal sealed partial class DispatchCatalog
         if (project is null) return;
         foreach (var reader in Readers(dataRoot))
         {
-            var id = reader.ReadText(
-                $"SELECT id FROM drafts WHERE state IN ('complete','running') AND {ProjectMatch} LIMIT 1",project);
-            if (id is null) continue;
+            var draft=reader.ReadRows($"{ExecutedDrafts} AND {ProjectMatch} LIMIT 1",Proposal,project).SingleOrDefault();
+            if (draft is null) continue;
             var catalog=new DispatchCatalog(dataRoot,origin:reader.Origin);
-            var draft=catalog.ReadDraft(id);
             catalog.ReopenPending(draft,catalog.Board(draft,true));
-            if (draft.Content.IncludesPi) catalog.PiChanged(id);
+            if (draft.Content.IncludesPi) catalog.PiChanged(draft.DraftId);
         }
     }
 

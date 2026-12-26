@@ -44,10 +44,8 @@ internal sealed partial class DispatchCatalog
         foreach (var (draft,agent) in Offers(link.Workspace,"pi",null))
             if (MatchesPi(draft,agent,link) && draft.Content.Targets.Any(t=>t.Agent==agent && t.ConversationId==link.Chat) &&
                 PiWork(draft,agent) is {} notice) yield return notice;
-        var plans=ReadRows("""
-            SELECT id,revision,state,spec FROM drafts WHERE state IN ('running','complete') AND workspace=$p0
-            AND json_extract(spec,'$.PiCoordinatorSession')=$p1 ORDER BY created
-            """,Proposal,FolderKey(link.Workspace),link.Chat);
+        var plans=ReadRows($"{ExecutedDrafts} AND workspace=$p0 AND json_extract(spec,'$.PiCoordinatorSession')=$p1 ORDER BY created",
+            Proposal,FolderKey(link.Workspace),link.Chat);
         foreach (var draft in plans)
         {
             var lead=draft.Content.Coordinator;
