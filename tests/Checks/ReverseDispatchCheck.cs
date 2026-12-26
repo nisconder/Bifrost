@@ -204,6 +204,62 @@ internal static class ReverseDispatchCheck
         catch(ObjectDisposedException) { }
     }
 
+    private static void CheckCoordinatorLookup(string folder)
+    {
+        string root=Path.Combine(folder,"catalog");
+        var catalog=new DispatchCatalog(root,origin:"antigravity");
+        using var db=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder {
+            DataSource=Path.Combine(root,DispatchCatalog.FileName("antigravity"))
+        }.ToString());
+        db.Open();
+        string Add(string project,string state,bool published,string host="antigravity")
+        {
+            string id="a"+Guid.NewGuid().ToString("N")[1..];
+            var spec=new DraftContent(project,"lead","同名计划","context",[],[],folder,
+                CoordinatorHost:host,PublishedBoard:published);
+            using var cmd=db.CreateCommand();
+            cmd.CommandText="INSERT INTO drafts(id,revision,state,spec,created) VALUES($id,4,$state,$spec,0)";
+            cmd.Parameters.AddWithValue("$id",id);
+            cmd.Parameters.AddWithValue("$state",state);
+            cmd.Parameters.AddWithValue("$spec",JsonSerializer.Serialize(spec));
+            cmd.ExecuteNonQuery();
+            return id;
+        }
+        bool Observe(string tool,object args,string chat="first") => catalog.ObserveExecution(
+            JsonSerializer.SerializeToElement(new {name="call_mcp_tool",args=new {
+                ServerName="harness_bridge",ToolName=tool,Arguments=args}}),chat);
+
+        var other=Add("other","running",true);
+        var closed=Add("final","complete",true);
+        var direct=Add("internal","running",false);
+        foreach (string id in new[]{Add("pending","approved",true),Add("pi","running",true,"pi"),
+            direct.ToUpperInvariant(),direct+" ",Guid.NewGuid().ToString("N"),"unrelated"})
+            Check(!Observe("plan_execute",new {draftId=id,revision=4}),"accepted wrong draft id, host or state");
+        Check(!Observe("plan_execute",new {draftId=direct,revision=3}) &&
+            !Observe("plan_execute",new {draftId=direct}) &&
+            !Observe("plan_execute",new {project="HB-"+direct,workspace=folder}) &&
+            !Observe("project_join",new {project="internal",agent="lead"}) &&
+            !Observe("project_join",new {project="HB-"+direct,agent="peer"}),"accepted another draft or coordinator");
+        Check(Observe("project_join",new {project="HB-"+direct,agent="lead"}) &&
+            Observe("plan_execute",new {draftId=direct,revision=4}) &&
+            !Observe("plan_execute",new {draftId=direct,revision=4},"second"),"direct project lost its first chat");
+
+        string member=ProjectCoordinator.ProjectScope("final")+".secret";
+        Check(!Observe("project_plan",new {member,plan="different"}) &&
+            !Observe("plan_execute",new {project="final",workspace=Path.GetDirectoryName(folder)}) &&
+            Observe("project_plan",new {member,plan="同名计划"},"second") &&
+            Observe("plan_execute",new {project="final",workspace=folder},"second") &&
+            Observe("plan_execute",new {project="other",workspace=folder}),"published project identity mismatch");
+        using var query=db.CreateCommand();
+        query.CommandText="""
+            SELECT 1 FROM final_return_due f JOIN coordinator_returns c ON c.draft=f.draft
+            WHERE f.draft=$p0 AND c.chat='second' AND (SELECT chat FROM coordinator_returns WHERE draft=$p1)='first'
+            """;
+        query.Parameters.AddWithValue("$p0",closed);
+        query.Parameters.AddWithValue("$p1",other);
+        Check(query.ExecuteScalar() is 1L,"wrong final return recipient");
+    }
+
     internal static async Task<int> RunAsync(string root,string exe)
     {
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(75));
@@ -215,6 +271,7 @@ internal static class ReverseDispatchCheck
         Environment.SetEnvironmentVariable("HARNESSBRIDGE_CODEX_CLI",Environment.ProcessPath);
         Environment.SetEnvironmentVariable("HB_TEST_CODEX",root);
         Environment.SetEnvironmentVariable("CODEX_THREAD_ID",chat);
+        CheckCoordinatorLookup(folder);
         await CheckStandbyAsync(root,folder,chat,ct);
         new DispatchCatalog(root).ObserveChat(Guid.NewGuid().ToString(),[folder],null);
         using var serviceStop=new CancellationTokenSource();
