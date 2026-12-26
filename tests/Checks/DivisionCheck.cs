@@ -12,8 +12,35 @@ internal static class DivisionCheck
     private static void Check(bool ok,string reason)
     { if (!ok) throw new InvalidOperationException(reason); }
 
+    private static void CheckIntegrationPaths()
+    {
+        PlannedTask Row(string id,string owner,string kind,params string[] needs) =>
+            new(id,owner,"work","check",needs,"artifact",kind);
+        // A dependency can precede its producer in the input. Only the last hop crosses ownership.
+        PlannedTask[] rows=[
+            Row("release","lead","integrate","test"),
+            Row("test","lead","verify","build","build"),
+            Row("build","lead","produce","peer"),
+            Row("peer","author","produce"),
+            Row("local","lead","integrate","own"),
+            Row("own","lead","produce")
+        ];
+        var preview=WorkDivision.Preview(rows);
+        Check(preview.Handoffs is [{FromTask:"peer",ToTask:"build"}] &&
+            preview.ReadyAtStart.SequenceEqual(["peer","own"]) && preview.Tasks[1].DependsOn is ["build"],
+            "transitive ownership, task order or duplicate dependencies changed");
+        rows[2]=rows[2] with {DependsOn=[]};
+        try { WorkDivision.Preview(rows); throw new InvalidOperationException("unrelated peer accepted as an integration input"); }
+        catch (ArgumentException e) when (e.Message.Contains("上游交付")) { }
+        Check(WorkDivision.Preview(rows,"delegated").Handoffs.Length==0,"delegation required a joint handoff");
+        rows[2]=rows[2] with {DependsOn=["release"]};
+        try { WorkDivision.Preview(rows); throw new InvalidOperationException("cycle accepted"); }
+        catch (ArgumentException e) when (e.Message.Contains("形成了环")) { }
+    }
+
     internal static async Task RunAsync(string root,string exe)
     {
+        CheckIntegrationPaths();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var ct = deadline.Token;
         Directory.CreateDirectory(root);
