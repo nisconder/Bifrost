@@ -69,19 +69,13 @@ internal sealed class CodexAppServer(Process process) : IDisposable
         using var child=Process.Start(Command("queue","--thread",chat,"--message",prompt,"--resume","--cd",folder))
             ?? throw new IOException("Codex 原会话队列启动失败。");
         child.StandardInput.Close();
-        var output=child.StandardOutput.ReadToEndAsync(ct);
-        var error=child.StandardError.ReadToEndAsync(ct);
-        try
-        {
-            await child.WaitForExitAsync(ct);
-            string diagnostic=(await output)+" "+(await error);
-            if (child.ExitCode!=0) throw new IOException("Codex 原会话接收队列返回错误 "+child.ExitCode+"。");
-            return diagnostic.Contains("resume",StringComparison.OrdinalIgnoreCase) &&
-                diagnostic.Contains("warn",StringComparison.OrdinalIgnoreCase)
-                ? "已进入原 Codex 聊天的原生队列，CLI 未确认唤起，等候原作者接单。"
-                : "已进入原 Codex 聊天的原生队列，等候原作者接单。";
-        }
-        finally { if (!child.HasExited) child.Kill(); }
+        var (output,error)=await HarnessHost.CaptureAsync(child,ct,killTree:false);
+        if (child.ExitCode!=0) throw new IOException("Codex 原会话接收队列返回错误 "+child.ExitCode+"。");
+        string diagnostic=output+" "+error;
+        return diagnostic.Contains("resume",StringComparison.OrdinalIgnoreCase) &&
+            diagnostic.Contains("warn",StringComparison.OrdinalIgnoreCase)
+            ? "已进入原 Codex 聊天的原生队列，CLI 未确认唤起，等候原作者接单。"
+            : "已进入原 Codex 聊天的原生队列，等候原作者接单。";
     }
 
     private async Task WriteAsync(object message,CancellationToken ct)

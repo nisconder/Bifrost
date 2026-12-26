@@ -17,6 +17,21 @@ public sealed record HarnessHost(string Id, bool ProjectTools, bool PlanCoordina
             ? host with { PlanCoordinator=true,NativeChatWake=true,PiSession=pi.Chat } : host;
     }
 
+    // Drain both pipes before either can block the command. Cancellation must end the process before waiting on its pipes.
+    internal static async Task<(string Output,string Error)> CaptureAsync(Process child,CancellationToken ct,bool killTree)
+    {
+        var output=child.StandardOutput.ReadToEndAsync(ct);
+        var error=child.StandardError.ReadToEndAsync(ct);
+        try { await child.WaitForExitAsync(ct); }
+        finally
+        {
+            try { if (!child.HasExited) child.Kill(killTree); }
+            catch (InvalidOperationException) when (child.HasExited) { }
+        }
+        var streams=await Task.WhenAll(output,error);
+        return (streams[0],streams[1]);
+    }
+
     internal static string? FindOnPath(params string[] names) =>
         (from entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
          let folder = entry.Trim().Trim('"')

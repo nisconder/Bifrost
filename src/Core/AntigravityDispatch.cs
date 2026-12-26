@@ -97,8 +97,7 @@ public static class AntigravitySidecar
         string target=create?"--title="+DispatchCatalog.DedicatedTitle(chat):Guid.ParseExact(chat,"D").ToString("D");
         var start = new ProcessStartInfo { FileName=shim,UseShellExecute=false,CreateNoWindow=true,
             RedirectStandardOutput=true,RedirectStandardError=true };
-        if (Path.GetExtension(shim).Equals(".bat",StringComparison.OrdinalIgnoreCase) ||
-            Path.GetExtension(shim).Equals(".cmd",StringComparison.OrdinalIgnoreCase))
+        if (Path.GetExtension(shim).ToLowerInvariant() is ".bat" or ".cmd")
         {
             // The Google-supplied Windows shim is a batch file. The only variable message data
             // passed through cmd is canonical GUIDs and a shell-safe encoded alias.
@@ -113,20 +112,15 @@ public static class AntigravitySidecar
         catch (Win32Exception e) { return new("queued","无法启动 agentapi，系统错误 " + e.NativeErrorCode); }
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
         limit.CancelAfter(TimeSpan.FromSeconds(35));
-        Task<string> stdout = child.StandardOutput.ReadToEndAsync(limit.Token);
-        Task<string> stderr = child.StandardError.ReadToEndAsync(limit.Token);
         try
         {
-            await child.WaitForExitAsync(limit.Token);
-            await Task.WhenAll(stdout,stderr);
-            if (child.ExitCode == 0) return new("sent",CreatedChat:create?CreatedConversation(await stdout):null);
-            string detail = (await stderr).Trim();
-            if (detail.Length==0) detail=(await stdout).Trim();
+            var (output,error)=await HarnessHost.CaptureAsync(child,limit.Token,killTree:true);
+            if (child.ExitCode==0) return new("sent",CreatedChat:create?CreatedConversation(output):null);
+            string detail=string.IsNullOrWhiteSpace(error)?output.Trim():error.Trim();
             return new("uncertain",$"agentapi 退出码 {child.ExitCode}。{detail[..Math.Min(400,detail.Length)]}");
         }
         catch (OperationCanceledException)
         {
-            try { if (!child.HasExited) child.Kill(entireProcessTree:true); } catch (InvalidOperationException) { }
             return new("uncertain","agentapi 的回执未到，等待工作聊天凭票确认。");
         }
     }
