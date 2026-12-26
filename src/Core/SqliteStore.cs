@@ -93,11 +93,17 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
         Scalar(tx, sql, args) is not null;
 
     internal static List<T> Select<T>(SqliteTransaction tx, string sql, Func<SqliteDataReader,T> read, params object?[] args) =>
+        SelectRows(tx,sql,read,[args]);
+
+    protected static List<T> SelectRows<T>(SqliteTransaction tx,string sql,Func<SqliteDataReader,T> read,IEnumerable<object?[]> rows)
+    {
+        var results = new List<T>();
         Query(tx,sql,cmd =>
         {
             using var reader = cmd.ExecuteReader();
-            var results = new List<T>();
             while (reader.Read()) results.Add(read(reader));
-            return results;
-        },args);
+            return results.Count;
+        },rows);
+        return results;
+    }
 }

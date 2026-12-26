@@ -12,29 +12,28 @@ internal sealed partial class ProjectStore
           AND e.seq>COALESCE((SELECT MAX(h.seq) FROM events h WHERE h.task=e.task AND h.kind='previous_delivery'),0)
         """;
 
-    // Wake for a new assignment, an answer, or a completed prerequisite. Initial assignments already have a dispatch ticket.
-    internal ReadySignal? ReadyToResume(string agent,bool includeHistorical=false,bool codexQueue=false) => ReadRows($"""
+    internal ReadySignal? ReadyToResume(string agent,bool includeHistorical=false,bool codexQueue=false) =>
+        ReadySignals([agent],includeHistorical,codexQueue).SingleOrDefault().Signal;
+
+    // Prepare the same priority query once for the entire board. Initial assignments have their own dispatch ticket.
+    internal List<(string Agent,ReadySignal Signal)> ReadySignals(IEnumerable<string> agents,bool includeHistorical,bool codexQueue) =>
+        Read(tx=>SelectRows(tx,$"""
         WITH denied(actor,task) AS ({DeniedTasks}), ready(task,signal,priority) AS (
-        SELECT t.id,MAX(e.seq) AS signal,1
+        SELECT t.id,e.seq,1
         FROM tasks t JOIN events e ON
           (e.kind='assigned' AND e.task=t.id AND NOT EXISTS(
               SELECT 1 FROM plan,json_each(plan.original_tasks) spec WHERE json_extract(spec.value,'$.Id')=t.id)) OR
           (e.kind='answer' AND e.recipient=t.assignee AND e.task=t.id) OR
           (e.kind='completed' AND EXISTS(SELECT 1 FROM deps d WHERE d.task=t.id AND d.needs=e.task))
-        WHERE t.assignee=$p0 AND t.state='queued'
-          AND NOT EXISTS(SELECT 1 FROM denied WHERE denied.actor=$p0 AND denied.task=t.id)
-          AND NOT EXISTS(SELECT 1 FROM tasks busy WHERE busy.assignee=$p0 AND busy.state='running')
-          AND NOT EXISTS({UnfinishedParent})
-        GROUP BY t.id
+        WHERE t.assignee=$p0 AND t.state='queued' AND NOT EXISTS({UnfinishedParent})
         UNION ALL
         SELECT COALESCE(e.task,''),e.seq,CASE WHEN e.kind='question' THEN 0 ELSE 2 END FROM events e JOIN members m ON m.name=e.recipient
         WHERE e.recipient=$p0 AND e.seq>m.ack AND ($p1=1 OR e.seq>(SELECT seq FROM wake_baseline WHERE id=1))
-          AND NOT EXISTS(SELECT 1 FROM denied WHERE denied.actor=$p0 AND denied.task=e.task)
-          AND ((e.kind='message' AND ($p2=0 OR NOT EXISTS(SELECT 1 FROM tasks t WHERE t.state='running' AND t.assignee=$p0)))
-             OR e.kind='question' AND
-            EXISTS(SELECT 1 FROM questions q WHERE q.id=e.reference AND q.answer IS NULL)))
-        SELECT task,signal FROM ready ORDER BY priority,signal DESC,task LIMIT 1
-        """,ReadSignal,agent,includeHistorical,codexQueue).SingleOrDefault();
+          AND (e.kind='message' OR e.kind='question' AND EXISTS(SELECT 1 FROM questions q WHERE q.id=e.reference AND q.answer IS NULL)))
+        SELECT task,signal,$p0 FROM ready r WHERE NOT EXISTS(SELECT 1 FROM denied WHERE actor=$p0 AND task=r.task)
+          AND (priority=0 OR (priority=2 AND $p2=0) OR NOT EXISTS(SELECT 1 FROM tasks WHERE assignee=$p0 AND state='running'))
+        ORDER BY priority,signal DESC,task LIMIT 1
+        """,r=>(r.GetString(2),ReadSignal(r)),agents.Select(a=>new object[]{a,includeHistorical,codexQueue})));
 
     // Older sidecars do not save every receipt. Infer them from one board snapshot, without changing the catalog.
     internal void InferReceipts(List<ContinuationReceipt> rows,bool includeDenials=false)
@@ -80,10 +79,12 @@ internal sealed partial class DispatchCatalog
         return Status(id);
     }
 
+    private const string WorkerFilter="w.attempts>0 AND w.chat NOT LIKE 'new:%' AND ($p1 IS NULL OR w.agent=$p1)";
+
     private static List<ContinuationReceipt> ContinuationReceipts(SqliteTransaction tx,string id,bool pending=false,string? agent=null)
     {
         string attempts=pending || HasColumn(tx,"continuations","attempts")?"c.attempts":"0";
-        string filter=pending?"AND c.state NOT IN ('received','permission_blocked','closed') AND ($p1 IS NULL OR w.agent=$p1)":"ORDER BY c.signal,c.task";
+        string filter=pending?$"AND {WorkerFilter} AND c.state NOT IN ('received','permission_blocked','closed')":"ORDER BY c.signal,c.task";
         return Select(tx,$"""
             SELECT w.agent,c.task,c.signal,c.state,c.detail,{attempts} FROM continuations c JOIN wakes w ON w.ticket=c.ticket
             WHERE w.draft=$p0 {filter}
@@ -93,15 +94,15 @@ internal sealed partial class DispatchCatalog
 
     private void ReconcileContinuations(PlanProposal draft,ProjectStore board,string? expediteAgent=null)
     {
-        var workers=ReadRows("""
-            SELECT ticket,agent,COALESCE((SELECT observed FROM idle_chats i WHERE i.chat=wakes.chat),0)
-            FROM wakes WHERE draft=$p0 AND attempts>0 AND chat NOT LIKE 'new:%'
-              AND ($p1 IS NULL OR agent=$p1)
-            """,r=>(Ticket:r.GetString(0),Agent:r.GetString(1),IdleSince:r.GetInt64(2)),draft.DraftId,expediteAgent).ToDictionary(w=>w.Agent);
+        var (workers,waiting)=Read(tx=>
+        {
+            var active=Select(tx,$"""
+                SELECT w.ticket,w.agent,COALESCE(i.observed,0) FROM wakes w LEFT JOIN idle_chats i ON i.chat=w.chat
+                WHERE w.draft=$p0 AND {WorkerFilter}
+                """,r=>(Ticket:r.GetString(0),Agent:r.GetString(1),IdleSince:r.GetInt64(2)),draft.DraftId,expediteAgent).ToDictionary(w=>w.Agent);
+            return (active,active.Count==0 ? [] : ContinuationReceipts(tx,draft.DraftId,true,expediteAgent));
+        });
         if (workers.Count==0) return;
-        // Resolve all pending signals against the same board snapshot. A live reader can win the race before fallback delivery.
-        var waiting=Read(tx=>ContinuationReceipts(tx,draft.DraftId,true,expediteAgent));
-        waiting.RemoveAll(r=>!workers.ContainsKey(r.Agent));
         board.InferReceipts(waiting,includeDenials:true);
         var changes=waiting.Where(r=>r.State is "received" or "permission_blocked");
         if (changes.Any()) Write(tx=>ExecuteRows(tx,"""
@@ -111,12 +112,12 @@ internal sealed partial class DispatchCatalog
             """,changes.Select(r=>new object[]{workers[r.Agent].Ticket,r.TaskId,r.EventSequence,r.State})));
 
         bool codexQueue=Origin=="antigravity";
-        foreach (var worker in workers.Values)
+        foreach (var (agent,signal) in board.ReadySignals(workers.Keys,expediteAgent is not null,codexQueue))
         {
-            if (board.ReadyToResume(worker.Agent,expediteAgent is not null,codexQueue) is not { } signal) continue;
+            var worker=workers[agent];
             // A connected work_next receives the commit over A2A. Avoid queueing an extra model turn while it is claiming.
             bool knownIdle=worker.IdleSince>0;
-            if ((codexQueue || knownIdle) && expediteAgent is null && board.HasLiveReader(worker.Agent,worker.IdleSince)) continue;
+            if ((codexQueue || knownIdle) && expediteAgent is null && board.HasLiveReader(agent,worker.IdleSince)) continue;
             // One pending notice covers the inbox until the original worker consumes the signal.
             // changes() couples promotion to the same ticket, keeping older sidecars on their existing queue.
             bool queued=Write(tx=>HasRow(tx,"SELECT 1 FROM wakes WHERE ticket=$p0 AND state='started' AND chat NOT LIKE 'new:%'",worker.Ticket)
