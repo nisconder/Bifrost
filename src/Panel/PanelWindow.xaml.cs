@@ -19,14 +19,14 @@ public partial class PanelWindow : Window
         public string Caption=>Task+"   ·   "+Asked;
     }
     private static readonly Choice[] Hosts=RunView.Hosts.Select(h=>new Choice(h.Key,h.Value.Name)).ToArray();
-    private readonly Dictionary<(string,string),string> inspected=[];
+    private readonly Dictionary<string,string> inspected=[];
     private ProjectPanel panel;
     private RunView? view;
     private PlanProgress? snapshot=>view?.Status;
-    private string? scope,settingsFolder,settingsRun,inspectorKey,chatUrl,chatId,outputKey,actionNotice;
-    private bool settingsBound,piSettings,navHidden,compact;
+    private string? scope,inspectorKey,chatUrl,chatId,outputKey,actionNotice;
+    private bool piSettings,navHidden,compact;
     private readonly PanelFeed feed=new();
-    private List<TaskLine> tasks=[];
+    private List<TaskLine> tasks=[],pending=[];
     private List<DeliveredWork> outputs=[];
     private List<ObservedWork> history=[];
     private ILookup<string,ObservedWork>? actions;
@@ -34,7 +34,8 @@ public partial class PanelWindow : Window
         (actions??=history.Concat(snapshot?.Activity?.LastActions??[]).ToLookup(h=>h.TaskId))[row.Id]);
     private PanelRun? currentRun;
     private string? workspacePath,peerHost,issueTask;
-    private string? displayedRun,appliedSearch;
+    private string displayedRun="";
+    private string? appliedSearch;
     private long noticeExpires;
     private OutputFile? quickFile;
     private readonly DispatcherTimer searchDelay=new(){Interval=TimeSpan.FromMilliseconds(130)};
@@ -162,8 +163,7 @@ public partial class PanelWindow : Window
         WatchBoard(snapshot);
         workspacePath=currentRun?.Workspace??folder;
         Render(currentRun,workspacePath);
-        if(!settingsBound || settingsFolder!=workspacePath || settingsRun!=currentRun?.Id)
-            BindSettings(workspacePath,currentRun,snapshot);
+        if(settingsScope!=(workspacePath,displayedRun)) BindSettings(workspacePath);
         else
         {
             if(snapshot?.State!="draft"){ApplyDraft.IsEnabled=false;ApplyDraft.IsChecked=false;editingDraft=null;}
@@ -208,6 +208,7 @@ public partial class PanelWindow : Window
     {
         var p=snapshot;
         tasks=view?.Tasks(run!.Origin)??[];
+        pending=tasks.FindAll(t=>t.State!="已交付");
         actions=null;
         var key=panel.DataRoot+"/"+run?.Origin+"/"+run?.Id;
         if(displayedRun!=key)
@@ -222,14 +223,13 @@ public partial class PanelWindow : Window
             appliedSearch=RunSearch.Text;
             var tokens=Words(appliedSearch).ToHashSet(StringComparer.OrdinalIgnoreCase);
             jump=tasks.Find(t=>tokens.Contains(t.Id))?.Id;
-            if(jump is not null && run is not null)
+            if(jump is not null)
             {
                 WorkSearch.Clear();Unfinished.IsChecked=false;
-                inspected[(run.Origin,run.Id)]=jump;
                 TasksTab.IsSelected=true;
             }
         }
-        var stamp=(run?.Origin??"")+"/"+run?.Id+"/"+string.Join(',',p?.Activity?.Revisions.Select(v=>v.Event+"-"+v.Review?.RequestEvent)??[])
+        var stamp=string.Join(',',p?.Activity?.Revisions.Select(v=>v.Event+"-"+v.Review?.RequestEvent)??[])
             +"/"+string.Join(',',view?.Work.Select(w=>w.CompletionEvent)??[])
             +"/"+string.Join(',',tasks.Where(t=>t.Label=="署名待核对").Select(t=>t.Id));
         if(outputKey!=stamp)
@@ -255,7 +255,7 @@ public partial class PanelWindow : Window
 
     private void RenderBridge(PanelRun run,PlanProgress p)
     {
-        int done=tasks.Count(t=>t.State=="已交付");
+        int done=tasks.Count-pending.Count;
         var target=tasks.FirstOrDefault(t=>t.Label=="署名待核对")??RunView.Focus(tasks);
         var peers=view!.TargetHosts;
         peerHost=target is not null && peers.Contains(target.Host)?target.Host:peers.FirstOrDefault()??"";
@@ -345,8 +345,6 @@ public partial class PanelWindow : Window
 
     private void PopulateTasks(string? desired=null)
     {
-        var run=currentRun;
-        var pending=tasks.FindAll(t=>t.State!="已交付");
         Unfinished.IsEnabled=pending.Count>0 && pending.Count!=tasks.Count;
         if(!Unfinished.IsEnabled)Unfinished.IsChecked=false;
         var (visible,searching)=Search(Unfinished.IsChecked==true?pending:tasks,WorkSearch,ClearWork,NoWork,
@@ -354,9 +352,10 @@ public partial class PanelWindow : Window
         TaskCount.Text="工作项   "+CountLabel(visible.Count,tasks.Count);
         CompactCount.Text=$"{tasks.Count-pending.Count} / {tasks.Count} 已交付";
         LayoutTaskTable();
-        EmptyTaskText.Text=run?.Issue??(searching?"没有匹配的工作项。试试其他任务号或负责人。":
+        EmptyTaskText.Text=currentRun?.Issue??(searching?"没有匹配的工作项。试试其他任务号或负责人。":
             RunSearch.Text.Length>0||Filter!="all"?"试试其他关键词，或清除左侧筛选。":"在发起聊天确认分工后，任务会显示在这里。");
-        var current=desired??(run is null?null:inspected.GetValueOrDefault((run.Origin,run.Id)));
+        if(desired is not null) inspected[displayedRun]=desired;
+        var current=inspected.GetValueOrDefault(displayedRun);
         var picked=visible.FirstOrDefault(w=>w.Id==current)??RunView.Focus(visible);
         workBinding=true;
         try
@@ -383,11 +382,10 @@ public partial class PanelWindow : Window
     }
     private void ShowTask(TaskLine? row)
     {
-        var run=currentRun;var p=snapshot;
         Inspector.DataContext=row;
         Inspector.Visibility=Visible(row is not null);
-        if(p is null || row is null || run is null)return;
-        string key=run.Origin+"/"+run.Id+"/"+row.Id;
+        if(snapshot is not {} p || row is null || currentRun is not {} run)return;
+        string key=displayedRun+"/"+row.Id;
         if(key!=inspectorKey){Brief.IsExpanded=false;inspectorKey=key;InspectorScroll.ScrollToTop();}
         var (task,planned,detail,peer,_,_)=view!.Rows[row.Id];
         InspectId.Text=row.Id+"   /   "+row.Label;
@@ -431,17 +429,16 @@ public partial class PanelWindow : Window
 
     private void TaskChanged(object sender,SelectionChangedEventArgs e)
     {
-        if(workBinding || WorkRows.SelectedItem is not TaskLine row || currentRun is not {} run)return;
-        inspected[(run.Origin,run.Id)]=row.Id;
+        if(workBinding || WorkRows.SelectedItem is not TaskLine row || currentRun is null)return;
+        inspected[displayedRun]=row.Id;
         ShowTask(row);
     }
     private void SelectTask(string? id)
     {
-        if (id is null || currentRun is not {} run)return;
+        if (id is null || currentRun is null)return;
         Tabs.SelectedItem=TasksTab;
         WorkSearch.Clear();
         if(!WorkRows.Items.OfType<TaskLine>().Any(t=>t.Id==id))Unfinished.IsChecked=false;
-        inspected[(run.Origin,run.Id)]=id;
         PopulateTasks(id);
         InspectorScroll.ScrollToTop();
         if (compact)CompactPicker.Focus();else WorkRows.Focus();
@@ -621,7 +618,7 @@ public partial class PanelWindow : Window
             ChangeScope(data?new ProjectPanel(dialog.FolderName):panel,data?null:dialog.FolderName);
     }
     private async void ChangeScope(ProjectPanel next,string? folder)
-    {panel=next;scope=folder;scopeOptionsDirty=true;settingsBound=false;actionNotice=null;selectionVersion++;await RefreshAsync();}
+    {panel=next;scope=folder;scopeOptionsDirty=true;settingsScope=null;actionNotice=null;selectionVersion++;await RefreshAsync();}
     private async void OpenResource(object sender,RoutedEventArgs e)
     {
         try

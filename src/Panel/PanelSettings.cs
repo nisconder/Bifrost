@@ -11,10 +11,12 @@ public partial class PanelWindow
     private static PanelRun? Editable(PanelRun? run,PlanProgress? state) =>
         state?.State=="draft" && state.Proposal?.Targets.Any(t=>t.Host=="codex")==true ? run : null;
 
-    private void BindSettings(string? workspace,PanelRun? run,PlanProgress? state)
+    private (string? Folder,string Run)? settingsScope;
+    private string? settingsFolder=>settingsScope?.Folder;
+    private void BindSettings(string? workspace)
     {
-        (settingsBound,settingsFolder,settingsRun)=(true,workspace,run?.Id);
-        editingDraft=Editable(run,state);
+        settingsScope=(workspace,displayedRun);
+        editingDraft=Editable(currentRun,snapshot);
         ApplyDraft.IsChecked=false;
         var targets=view?.TargetHosts??[];
         HostPicker.ItemsSource=Hosts.UnionBy(targets.Select(id=>new Choice(id,RunView.Host(id))),h=>h.Value).ToList();
