@@ -57,21 +57,18 @@ internal sealed class DispatchSignal : IDisposable
 
 // Each in-flight delivery owns its ticket (or return chat) until it has finished.
 // The durable claim runs only when we have a slot, and completion wakes the pump.
-internal sealed class DispatchPump(DispatchSignal signal)
+internal sealed class DispatchPump(DispatchSignal signal,int capacity=4,int pollSeconds=2)
 {
-    internal const int Capacity = 4;
     private readonly Dictionary<string,Task> active = new(StringComparer.Ordinal);
-    internal bool HasRoom => active.Count < Capacity;
+    internal bool HasRoom => active.Count < capacity;
     internal IReadOnlyCollection<string> Keys => active.Keys;
 
-    internal void Start(string key, Func<Task> send)
+    internal void Start(string key, Func<Task> send) => active.Add(key,SendAsync(send));
+
+    private async Task SendAsync(Func<Task> send)
     {
-        async Task Run()
-        {
-            try { await send(); }
-            finally { signal.Set(); }
-        }
-        active.Add(key,Run());
+        try { await send(); }
+        finally { signal.Set(); }
     }
 
     internal async Task ProcessAsync(Action<DispatchPump> fill, CancellationToken stop)
@@ -80,13 +77,14 @@ internal sealed class DispatchPump(DispatchSignal signal)
         {
             while (!stop.IsCancellationRequested)
             {
-                foreach (var (key,task) in active.Where(pair => pair.Value.IsCompleted).ToArray())
+                foreach (var (key,task) in active)
                 {
+                    if (!task.IsCompleted) continue;
                     await task;
                     active.Remove(key);
                 }
                 fill(this);
-                await signal.WaitAsync(TimeSpan.FromSeconds(2), stop);
+                await signal.WaitAsync(TimeSpan.FromSeconds(pollSeconds),stop);
             }
         }
         finally { await Task.WhenAll(active.Values); }

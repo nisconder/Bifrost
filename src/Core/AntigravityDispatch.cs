@@ -175,47 +175,37 @@ public static class AntigravitySidecar
         var catalogs=new[]{new DispatchCatalog(root),new DispatchCatalog(root,origin:"antigravity")};
         var creations=AntigravityCreationReceipts.FromSidecar(Environment.GetEnvironmentVariable("ANTIGRAVITY_EXECUTABLE_DATA_DIR"));
         var starts=new AntigravityStartReceipts(profile,ConfiguredServerName);
-        var retryAfter=new Dictionary<string,long>();
-        Task<string?>? sending=null;
-        async Task<string?> SendAlert(DispatchCatalog catalog,string id,(string Chat,string Key) alert)
+        var retryAfter=new System.Collections.Concurrent.ConcurrentDictionary<string,long>();
+        async Task SendAlert(DispatchCatalog catalog,string id,(string Chat,string Key) alert)
         {
             string prompt="Harness Bridge status update "+Guid.ParseExact(id,"N").ToString("N")+
                 ". Read plan_status for this draft in the original chat. Tell the user display.headline, display.problem, display.next and link display.page. Continue authorized work and wait for actual receipts.";
             var sent=await SendNativeAsync(alert.Chat,prompt,stop);
-            if (sent.State=="queued") catalog.RearmAlert(id,alert.Key);
-            changed.Set();
-            return sent.State=="queued"?id:null;
+            if (sent.State!="queued") return;
+            catalog.RearmAlert(id,alert.Key);
+            retryAfter[id]=Environment.TickCount64+6000;
         }
-        try
+        // Page refreshes continue while the single native alert slot is occupied.
+        await new DispatchPump(changed,capacity:1,pollSeconds:6).ProcessAsync(pump=>
         {
-            while (!stop.IsCancellationRequested)
+            try { creations?.Poll(catalogs[0]); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            { Console.Error.WriteLine("暂时无法读取 Antigravity 创建回执 "+e.GetType().Name); }
+            foreach (var (id,due) in retryAfter)
+                if (due<=Environment.TickCount64) retryAfter.TryRemove(id,out _);
+            foreach (var catalog in catalogs)
             {
-                try { creations?.Poll(catalogs[0]); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                { Console.Error.WriteLine("暂时无法读取 Antigravity 创建回执 "+e.GetType().Name); }
-                if (sending is {IsCompleted:true})
+                var pages=catalog.PagesToUpdate();
+                if (catalog.Origin=="codex" && pages.Count>0) starts.Poll(catalog);
+                foreach (string id in pages)
                 {
-                    if (await sending is {} retry) retryAfter[retry]=Environment.TickCount64+6000;
-                    sending=null;
+                    var p=catalog.Status(id);
+                    catalog.SavePage(p,"进度页更新失败 ");
+                    if (pump.HasRoom && !retryAfter.ContainsKey(id) && catalog.Alert(p) is {} alert)
+                        pump.Start(id,()=>SendAlert(catalog,id,alert));
                 }
-                foreach (string retry in retryAfter.Keys.Where(k=>retryAfter[k]<=Environment.TickCount64).ToArray())
-                    retryAfter.Remove(retry);
-                foreach (var catalog in catalogs)
-                {
-                    var pages=catalog.PagesToUpdate();
-                    if (catalog.Origin=="codex" && pages.Count>0) starts.Poll(catalog);
-                    foreach (string id in pages)
-                    {
-                        var p=catalog.Status(id);
-                        catalog.SavePage(p,"进度页更新失败 ");
-                        if (sending is null && !retryAfter.ContainsKey(id) && catalog.Alert(p) is {} alert)
-                            sending=SendAlert(catalog,id,alert);
-                    }
-                }
-                await changed.WaitAsync(TimeSpan.FromSeconds(6),stop);
             }
-        }
-        finally { if (sending is not null) await sending; }
+        },stop);
     }
 
     private static async Task ReturnResultsAsync(string root,CancellationToken stop)
