@@ -59,18 +59,6 @@ internal sealed partial class ProjectStore
 
 internal sealed partial class DispatchCatalog
 {
-    internal void ObserveWorkerIdle(string chat,bool idle)
-    {
-        int changed=Write(tx=>idle
-            ? Execute(tx,"""
-                INSERT OR IGNORE INTO idle_chats(chat,observed)
-                SELECT $p0,$p1 WHERE EXISTS(SELECT 1 FROM wakes w JOIN drafts d ON w.draft=d.id
-                    WHERE w.chat=$p0 AND w.attempts>0 AND d.state IN ('running','complete'))
-                """,chat,Now)
-            : Execute(tx,"DELETE FROM idle_chats WHERE chat=$p0",chat));
-        if (idle && changed>0) DispatchSignal.Notify(root,DispatchSignal.ForOrigin(Origin));
-    }
-
     internal PlanProgress Resume(string id,string agent)
     {
         var draft=ReadDraft(id);

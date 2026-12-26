@@ -151,10 +151,13 @@ internal sealed partial class DispatchCatalog
     internal TargetChoice Choices(string workspace,string agent,List<WorkspaceChat>? live=null) =>
         Read(tx=>ResolveTarget(tx,"",Folder(workspace),ProjectStore.Name(agent),true,live));
 
-    internal void ObserveChat(string chat,IReadOnlyList<string>? workspaces,string? initialPrompt)
+    internal void ObserveWorkerIdle(string chat,bool idle)=>ObserveChat(chat,null,null,idle);
+
+    // Commit the workspace, creation receipt and idle flag together before waking a worker.
+    internal void ObserveChat(string chat,IReadOnlyList<string>? workspaces,string? initialPrompt,bool? idle=null)
     {
         chat=Conversation(chat);
-        Write(tx=>
+        int changed=Write(tx=>
         {
             if (workspaces is not null)
             {
@@ -173,7 +176,15 @@ internal sealed partial class DispatchCatalog
                 if (IssuedTicket(tx,ticket) is {} job && IsDedicated(job.Chat) && AntigravitySidecar.MatchesPrompt(job,initialPrompt))
                     LearnCreated(tx,job,chat);
             }
+            if (idle is null) return 0;
+            if (!idle.Value) return Execute(tx,"DELETE FROM idle_chats WHERE chat=$p0",chat);
+            return Execute(tx,"""
+                INSERT OR IGNORE INTO idle_chats(chat,observed)
+                SELECT $p0,$p1 WHERE EXISTS(SELECT 1 FROM wakes w JOIN drafts d ON w.draft=d.id
+                    WHERE w.chat=$p0 AND w.attempts>0 AND d.state IN ('running','complete'))
+                """,chat,Now);
         });
+        if (idle==true && changed>0) DispatchSignal.Notify(root,DispatchSignal.ForOrigin(Origin));
     }
 
     internal string[]? ReportedFolders(string chat) => Read(tx=>ReportedFolders(tx,chat));

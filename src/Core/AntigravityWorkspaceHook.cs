@@ -9,23 +9,18 @@ public static class AntigravityWorkspaceHook
         if (HostJson.ChatId(root.Text("conversationId")) is not {} chat) return;
         // The same personal plugin may also be loaded by the CLI or IDE. Only the App can receive our sidecar messages.
         string brain=Path.Combine(profile,".gemini","antigravity","brain",chat);
-        string? artifact=root.Text("artifactDirectoryPath"),transcript=root.Text("transcriptPath");
-        static bool Same(string? actual,string expected) => !string.IsNullOrEmpty(actual) && Path.IsPathFullyQualified(actual)
-            && StringComparer.OrdinalIgnoreCase.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(actual)),expected);
-        if (!Same(artifact,brain) && !Same(transcript,Path.Combine(brain,".system_generated","logs","transcript.jsonl"))) return;
+        bool Matches(string field,string expected) => root.Text(field) is {} path && Path.IsPathFullyQualified(path) &&
+            StringComparer.OrdinalIgnoreCase.Equals(DispatchCatalog.Folder(path),expected);
+        if (!Matches("artifactDirectoryPath",brain) && !Matches("transcriptPath",Transcript(profile,chat))) return;
         List<string>? folders=null;
-        if (root.TryGetProperty("workspacePaths",out var paths) && paths.ValueKind==JsonValueKind.Array &&
+        if (root.Child("workspacePaths") is {ValueKind:JsonValueKind.Array} paths &&
             paths.EnumerateArray().All(p=>p.ValueKind==JsonValueKind.String && Path.IsPathFullyQualified(p.GetString()!)))
             folders=paths.EnumerateArray().Select(p=>p.GetString()!).ToList();
-        DispatchCatalog? forward=null;
-        if (folders is not null || root.Text("lastUserInput") is not null)
-        {
-            forward=new DispatchCatalog(dataRoot);
-            forward.ObserveChat(chat,folders,root.Text("lastUserInput"));
-        }
         bool stopped=root.Text("terminationReason")=="model_stop" && root.Child("fullyIdle").ValueKind==JsonValueKind.True;
-        if (forward is not null || File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("codex"))))
-            (forward ?? new DispatchCatalog(dataRoot)).ObserveWorkerIdle(chat,stopped);
+        var prompt=root.Text("lastUserInput");
+        if (folders is not null || prompt is not null) new DispatchCatalog(dataRoot).ObserveChat(chat,folders,prompt,stopped);
+        else if (File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("codex"))))
+            new DispatchCatalog(dataRoot).ObserveWorkerIdle(chat,stopped);
         if (!File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("antigravity")))) return;
         if (!root.TryGetProperty("toolCall",out var call))
             new DispatchCatalog(dataRoot,origin:"antigravity").IdleCoordinator(chat,stopped);
@@ -52,7 +47,7 @@ public static class AntigravityWorkspaceHook
 
     private static IEnumerable<JsonElement> RecordedCalls(string profile,string chat,bool full=false)
     {
-        string transcript=Transcript(profile,DispatchCatalog.Conversation(chat),full);
+        string transcript=Transcript(profile,chat,full);
         RejectInputIf(!File.Exists(transcript), "找不到所指定原聊天的宿主记录。");
         using var reader=new StreamReader(HostJson.OpenShared(transcript));
         while (reader.ReadLine() is { Length:>0 } line)
@@ -74,8 +69,8 @@ public static class AntigravityWorkspaceHook
         var (plan,tasks)=new ProjectStore(store,true).PublishedBy("antigravity");
         string folder=DispatchCatalog.Folder(workspace);
         JsonElement verified=default;
-        string boundary="(?<![\\w/\\\\.-])"+System.Text.RegularExpressions.Regex.Escape(folder.Replace('/','\\'))+"(?=$|[\\s`'\"),，。;；])";
-        RejectStateIf(!System.Text.RegularExpressions.Regex.IsMatch(plan.Context.Replace('/','\\'),boundary,System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+        string boundary="(?<![\\w/\\\\.-])"+Regex.Escape(folder.Replace('/','\\'))+"(?=$|[\\s`'\"),，。;；])";
+        RejectStateIf(!Regex.IsMatch(plan.Context.Replace('/','\\'),boundary,RegexOptions.IgnoreCase),
             "指定目录与原任务板中的工程目录不匹配。");
         foreach (var call in RecordedCalls(profile,chat,true))
         {
