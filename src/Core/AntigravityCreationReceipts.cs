@@ -12,8 +12,7 @@ internal sealed class AntigravityCreationReceipts(string events)
     {
         if (string.IsNullOrEmpty(data) || !Path.IsPathFullyQualified(data)) return null;
         var dir = new DirectoryInfo(Path.TrimEndingDirectorySeparator(data));
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return string.Equals(dir.Name,"data",comparison) ? dir.Parent?.FullName : null;
+        return DispatchCatalog.Paths.Equals(dir.Name,"data") ? dir.Parent?.FullName : null;
     }
 
     internal static AntigravityCreationReceipts? FromSidecar(string? data) =>

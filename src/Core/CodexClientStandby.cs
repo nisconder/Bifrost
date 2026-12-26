@@ -21,21 +21,18 @@ internal sealed class CodexClientStandby : IDisposable
             if (!closed && idle is null)
             {
                 var entry = idle = new Entry(folder, client is null ? OpenSpareAsync(folder!) : Task.FromResult(client));
-                expiry = new Timer(_ => Expire(entry),null,30_000,Timeout.Infinite);
+                expiry = new Timer(Expire,entry,30_000,Timeout.Infinite);
                 return;
             }
         }
         client?.Dispose();
     }
 
-    private void Expire(Entry entry)
+    private void Expire(object? owner)
     {
-        lock (gate)
-        {
-            if (!ReferenceEquals(idle,entry)) return;
-            Take();
-        }
-        _ = DiscardAsync(entry);
+        Entry? expired;
+        lock (gate) expired = ReferenceEquals(idle,owner) ? Take() : null;
+        if (expired is not null) _ = DiscardAsync(expired);
     }
 
     private async Task<CodexAppServer> OpenSpareAsync(string folder)
@@ -61,8 +58,7 @@ internal sealed class CodexClientStandby : IDisposable
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(closed,this);
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            spare = idle is not null && string.Equals(idle.Folder,folder,comparison) ? Take() : null;
+            spare = idle is not null && DispatchCatalog.Paths.Equals(idle.Folder,folder) ? Take() : null;
         }
         if (spare is not null)
         {

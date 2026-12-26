@@ -175,8 +175,7 @@ internal sealed class CodexAppServer(Process process) : IDisposable
     }
 
     internal static bool SameFolder(string? actual,string expected) => actual is not null && Path.IsPathFullyQualified(actual) &&
-        string.Equals(DispatchCatalog.Folder(actual),DispatchCatalog.Folder(expected),
-            OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal);
+        DispatchCatalog.Paths.Equals(DispatchCatalog.Folder(actual),DispatchCatalog.Folder(expected));
 
     private async Task ReadPagesAsync(string method, Func<string?,object> args, Action<JsonElement> add, CancellationToken ct)
     {
