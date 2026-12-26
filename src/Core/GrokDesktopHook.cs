@@ -63,15 +63,13 @@ public static class GrokDesktopHook
                 observations[entry.Agent]=entry.Seen;
     }
 
-    private static string? Field(JsonElement obj,string name)=>CodexAppServer.StringField(obj,name);
-
     private static JsonElement Payload(JsonElement value)
     {
         for (int level=0;level<5;level++)
         {
-            if (value.ValueKind==JsonValueKind.String) { using var json=JsonDocument.Parse(value.GetString()!);value=json.RootElement.Clone();continue; }
+            if (value.ValueKind==JsonValueKind.String) { value=JsonElement.Parse(value.GetString()!);continue; }
             if (value.ValueKind!=JsonValueKind.Object) return default;
-            if (value.TryGetProperty("isError",out var error) && error.ValueKind==JsonValueKind.True) return default;
+            if (value.Child("isError").ValueKind==JsonValueKind.True) return default;
             if (value.TryGetProperty("structuredContent",out var body)) { value=body;continue; }
             if (value.TryGetProperty("content",out var parts) && parts.ValueKind==JsonValueKind.Array && parts.GetArrayLength()>0 &&
                 parts[0].TryGetProperty("text",out var text)) {value=text;continue;}
@@ -86,8 +84,8 @@ public static class GrokDesktopHook
         string folder=DispatchCatalog.Folder(workspace);
         if (!input.TryGetProperty("workspace_roots",out var roots) || roots.ValueKind!=JsonValueKind.Array ||
             !roots.EnumerateArray().Any(item=>item.ValueKind==JsonValueKind.String && CodexAppServer.SameFolder(item.GetString(),folder))) return null;
-        string kind=Field(input,"hook_event_name")??"";
-        string? chat=Field(input,"conversation_id")??Field(input,"session_id");
+        string kind=input.Text("hook_event_name")??"";
+        string? chat=input.Text("conversation_id")??input.Text("session_id");
         if (kind is "workspaceOpen" or "sessionStart" or "sessionEnd")
             return GrokDesktopIntake.Observe(root,folder,server,agent,input,kind,chat);
         if (string.IsNullOrWhiteSpace(chat) || chat.Length>200) return null;
@@ -98,12 +96,12 @@ public static class GrokDesktopHook
             select (db, db.ReadDraft(offer.Draft));
         if (kind=="afterMCPExecution")
         {
-            if (Field(input,"mcp_server_name")!=server || Field(input,"tool_name") is not ("work_listen" or "project_join") ||
+            if (input.Text("mcp_server_name")!=server || input.Text("tool_name") is not ("work_listen" or "project_join") ||
                 !input.TryGetProperty("result_json",out var result)) return null;
             var body=Payload(result);
             if (body.ValueKind!=JsonValueKind.Object) return null;
             var member=body.TryGetProperty("participant",out var participant)?participant:body;
-            if (Field(member,"agent")==agent && Field(member,"project") is {} project &&
+            if (member.Text("agent")==agent && member.Text("project") is {} project &&
                 Candidates().Any(candidate=>candidate.Draft.RunProject==project))
             {
                 new Registrations(root).Register(key,server,agent,chat);
@@ -112,8 +110,8 @@ public static class GrokDesktopHook
             return null;
         }
         if (kind=="stop" && GrokDesktopIntake.Observe(root,folder,server,agent,input,kind,chat) is {} invite) return invite;
-        if (kind!="stop" || Field(input,"status")!="completed" ||
-            Field(input,"generation_id") is not {Length:>0 and <=200} generation ||
+        if (kind!="stop" || input.Text("status")!="completed" ||
+            input.Text("generation_id") is not {Length:>0 and <=200} generation ||
             !File.Exists(Path.Combine(root,"grok-listeners.sqlite"))) return null;
         var registrations=new Registrations(root);
         if (!registrations.Enter(key,server,agent,chat,generation)) return null;

@@ -108,12 +108,12 @@ public static class GrokDesktopIntake
         if (kind=="sessionStart")
         {
             if (!input.TryGetProperty("is_background_agent",out var bg) || bg.ValueKind!=JsonValueKind.False ||
-                CodexAppServer.StringField(input,"composer_mode") is "ask" or "edit") return null;
+                input.Text("composer_mode") is "ask" or "edit") return null;
             if (row.Stage=="session" && row.Chat==chat) return prompt;
             return row.Stage is ("prepared" or "workspace") && store.Observe(row,"session",chat)?prompt:null;
         }
-        if (row.Chat!=chat || CodexAppServer.StringField(input,"status")!="completed" ||
-            CodexAppServer.StringField(input,"generation_id") is not {Length:>0 and <=200} gen) return null;
+        if (row.Chat!=chat || input.Text("status")!="completed" ||
+            input.Text("generation_id") is not {Length:>0 and <=200} gen) return null;
         if (row.Stage=="offered" && row.Generation==gen) return prompt;
         return row.Stage=="session" && store.Observe(row,"offered",chat,gen)?prompt:null;
     }

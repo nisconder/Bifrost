@@ -17,7 +17,6 @@ internal sealed class ProgressPage
     internal string Fingerprint { get; }
     internal bool FilesPresent => File.Exists(path) && File.Exists(StateScriptPath(path));
 
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     private static string H(string? value)=>WebUtility.HtmlEncode(value??"");
     private static string Label(string state)=>state switch
@@ -104,7 +103,7 @@ internal sealed class ProgressPage
     {
         path = progress.Display!.Page;
         canonical = BuildCanonical(progress, finished, eventRevision, catalogRevision);
-        Fingerprint = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(canonical, JsonOptions)));
+        Fingerprint = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(canonical, JsonSerializerOptions.Web)));
     }
 
     internal void Write(long generation)
@@ -151,9 +150,9 @@ internal sealed class ProgressPage
         string refreshNote=canonical.Finished?" · 按事件实时刷新（无脚本兜底：每 15 秒检查追加任务）":" · 按事件实时刷新（无脚本兜底：每 6 秒自动刷新）";
         int noscriptRefresh=canonical.Finished?15:6;
         string stateFileName=Path.GetFileName(StateScriptPath(path));
-        string stateJson=JsonSerializer.Serialize(snapshot,JsonOptions).Replace("<","\\u003c",StringComparison.Ordinal);
+        string stateJson=JsonSerializer.Serialize(snapshot,JsonSerializerOptions.Web).Replace("<","\\u003c",StringComparison.Ordinal);
         string stateScript="window.__hbProgress&&window.__hbProgress("+stateJson+");\n";
-        string stateFileJson=JsonSerializer.Serialize(stateFileName,JsonOptions);
+        string stateFileJson=JsonSerializer.Serialize(stateFileName,JsonSerializerOptions.Web);
 
         string html=$$"""
             <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><noscript><meta http-equiv='refresh' content='{{noscriptRefresh}}'></noscript>

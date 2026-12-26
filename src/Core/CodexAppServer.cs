@@ -23,11 +23,7 @@ internal sealed class CodexAppServer : IDisposable
             return Path.IsPathFullyQualified(configured) && File.Exists(configured) ? configured :
                 throw new IOException("HARNESSBRIDGE_CODEX_CLI 需要指向已安装的 Codex 可执行文件。");
         string name = OperatingSystem.IsWindows() ? "codex.exe" : "codex";
-        foreach (string entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
-        {
-            string dir = entry.Trim().Trim('"');
-            if (Path.IsPathFullyQualified(dir) && File.Exists(Path.Combine(dir,name))) return Path.Combine(dir,name);
-        }
+        if (HarnessHost.FindOnPath(name) is {} installed) return installed;
         if (OperatingSystem.IsWindows())
         {
             foreach (string app in new[]{"ChatGPT","Codex"})
@@ -101,8 +97,7 @@ internal sealed class CodexAppServer : IDisposable
     private async Task<JsonElement> ReadAsync(CancellationToken ct)
     {
         string line = await process.StandardOutput.ReadLineAsync(ct) ?? throw new EndOfStreamException("Codex App Server 已关闭连接。");
-        using var doc=JsonDocument.Parse(line);
-        return doc.RootElement.Clone();
+        return JsonElement.Parse(line);
     }
 
     internal async Task<JsonElement> RequestAsync(string method,object parameters,CancellationToken ct)
@@ -147,12 +142,12 @@ internal sealed class CodexAppServer : IDisposable
 
     private static NativeAction? ActionFrom(JsonElement message)
     {
-        string? method=StringField(message,"method");
+        string? method=message.Text("method");
         if (method is not ("item/started" or "item/completed") || !message.TryGetProperty("params",out var p) ||
-            !p.TryGetProperty("item",out var item) || StringField(p,"threadId") is not {} thread ||
-            StringField(p,"turnId") is not {} turn) return null;
+            !p.TryGetProperty("item",out var item) || p.Text("threadId") is not {} thread ||
+            p.Text("turnId") is not {} turn) return null;
         bool started=method=="item/started";
-        string? note=StringField(item,"type") switch
+        string? note=item.Text("type") switch
         {
             "commandExecution" when started=>"开始执行命令",
             "commandExecution" when item.TryGetProperty("exitCode",out var code) && code.ValueKind==JsonValueKind.Number &&
@@ -193,29 +188,34 @@ internal sealed class CodexAppServer : IDisposable
         string.Equals(DispatchCatalog.Folder(actual),DispatchCatalog.Folder(expected),
             OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal);
 
-    internal static string? StringField(JsonElement item,string key) =>
-        item.ValueKind==JsonValueKind.Object && item.TryGetProperty(key,out var field) && field.ValueKind==JsonValueKind.String ? field.GetString() : null;
-
-    internal async Task<List<CodexModelChoice>> ModelsAsync(string? provider,bool includeHidden,CancellationToken ct)
+    private async Task ReadPagesAsync(string method, Func<string?,object> args, Action<JsonElement> add, CancellationToken ct)
     {
         var seen=new HashSet<string>(StringComparer.Ordinal);
-        var choices=new Dictionary<string,CodexModelChoice>(StringComparer.Ordinal);
         string? cursor=null;
         do
         {
-            var page=await RequestAsync("model/list",new {modelProvider=provider,includeHidden,limit=100,cursor},ct);
-            foreach (var row in page.GetProperty("data").EnumerateArray())
-            {
-                string? model=StringField(row,"model")??StringField(row,"id");
-                if (string.IsNullOrEmpty(model)) continue;
-                string[] efforts=row.TryGetProperty("supportedReasoningEfforts",out var options) && options.ValueKind==JsonValueKind.Array
-                    ? options.EnumerateArray().Select(e=>StringField(e,"reasoningEffort")).OfType<string>().Distinct().ToArray() : [];
-                choices.TryAdd(model,new(StringField(row,"id")??model,model,StringField(row,"displayName")??model,efforts,
-                    row.TryGetProperty("isDefault",out var def) && def.ValueKind==JsonValueKind.True));
-            }
-            cursor=StringField(page,"nextCursor");
-            if (cursor is not null && !seen.Add(cursor)) throw new IOException("Codex 模型清单返回了重复游标。");
+            var page=await RequestAsync(method,args(cursor),ct);
+            foreach (var row in page.GetProperty("data").EnumerateArray()) add(row);
+            // Model catalogs tolerate unknown cursor shapes. Thread discovery requires a string.
+            cursor = method=="model/list" ? page.Text("nextCursor") :
+                page.TryGetProperty("nextCursor",out var next) ? next.GetString() : null;
+            if (cursor is not null && !seen.Add(cursor))
+                throw new IOException(method=="model/list" ? "Codex 模型清单返回了重复游标。" : "Codex 对话列表返回了重复游标。");
         } while (cursor is not null);
+    }
+
+    internal async Task<List<CodexModelChoice>> ModelsAsync(string? provider,bool includeHidden,CancellationToken ct)
+    {
+        var choices=new Dictionary<string,CodexModelChoice>(StringComparer.Ordinal);
+        await ReadPagesAsync("model/list", cursor => new {modelProvider=provider,includeHidden,limit=100,cursor}, row =>
+        {
+            string? model=row.Text("model")??row.Text("id");
+            if (string.IsNullOrEmpty(model)) return;
+            var efforts=row.Child("supportedReasoningEfforts") is {ValueKind:JsonValueKind.Array} options
+                ? options.EnumerateArray().Select(e=>e.Text("reasoningEffort")).OfType<string>().Distinct().ToArray() : [];
+            choices.TryAdd(model,new(row.Text("id")??model,model,row.Text("displayName")??model,efforts,
+                row.Child("isDefault").ValueKind==JsonValueKind.True));
+        },ct);
         return choices.Values.ToList();
     }
 
@@ -223,25 +223,15 @@ internal sealed class CodexAppServer : IDisposable
     {
         string folder=DispatchCatalog.Folder(workspace);
         var found=new Dictionary<string,WorkspaceChat>(StringComparer.Ordinal);
-        var cursors=new HashSet<string>(StringComparer.Ordinal);
-        string? cursor=null;
-        do
+        await ReadPagesAsync("thread/list", cursor => new {cwd=folder,archived=false,useStateDbOnly=true,modelProviders=Array.Empty<string>(),
+            sourceKinds=new[]{"vscode","appServer"},limit=100,cursor}, t =>
         {
-            var page=await RequestAsync("thread/list",new {cwd=folder,archived=false,useStateDbOnly=true,modelProviders=Array.Empty<string>(),
-                sourceKinds=new[]{"vscode","appServer"},limit=100,cursor},ct);
-            foreach (var t in page.GetProperty("data").EnumerateArray())
-            {
-                if (!SameFolder(t.GetProperty("cwd").GetString(),folder)) continue;
-                if (t.TryGetProperty("canAcceptDirectInput",out var direct) && direct.ValueKind==JsonValueKind.False) continue;
-                string? source=t.TryGetProperty("originator",out var origin)?origin.GetString():null;
-                if (source is not ("Codex Desktop" or "ChatGPT Desktop" or "harness_bridge")) continue;
-                string id=DispatchCatalog.Conversation(t.GetProperty("id").GetString()!);
-                found[id]=new(id,DateTimeOffset.FromUnixTimeSeconds(t.GetProperty("updatedAt").GetInt64()),
-                    StringField(t,"name"),StringField(t,"model"),StringField(t,"reasoningEffort"));
-            }
-            cursor=page.TryGetProperty("nextCursor",out var c)?c.GetString():null;
-            if (cursor is not null && !cursors.Add(cursor)) throw new IOException("Codex 对话列表返回了重复游标。");
-        } while (cursor is not null);
+            if (!SameFolder(t.GetProperty("cwd").GetString(),folder) || t.Child("canAcceptDirectInput").ValueKind==JsonValueKind.False) return;
+            if (!t.TryGetProperty("originator",out var origin) || origin.GetString() is not ("Codex Desktop" or "ChatGPT Desktop" or "harness_bridge")) return;
+            string id=DispatchCatalog.Conversation(t.GetProperty("id").GetString()!);
+            found[id]=new(id,DateTimeOffset.FromUnixTimeSeconds(t.GetProperty("updatedAt").GetInt64()),
+                t.Text("name"),t.Text("model"),t.Text("reasoningEffort"));
+        },ct);
         return found.Values.OrderByDescending(x=>x.LastSeen).ToList();
     }
 

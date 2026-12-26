@@ -9,7 +9,6 @@ internal static class PiLauncher
     private static string Profile => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private static string Local => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     private static string Extension => Path.Combine(Profile,".pi","agent","extensions","bifrost");
-    private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
 
     internal static Settings? Installed(string root)
     {
@@ -18,7 +17,7 @@ internal static class PiLauncher
         if (!File.Exists(file) || !File.Exists(Path.Combine(Extension,"index.ts"))) return null;
         try
         {
-            var cfg=JsonSerializer.Deserialize<Settings>(File.ReadAllText(file),Json);
+            var cfg=JsonSerializer.Deserialize<Settings>(File.ReadAllText(file),JsonSerializerOptions.Web);
             return cfg is {AutoLaunch:true} && Path.IsPathFullyQualified(cfg.Data) && CodexAppServer.SameFolder(cfg.Data,root) ? cfg : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException)

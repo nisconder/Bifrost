@@ -15,20 +15,17 @@ public static class AntigravitySidecar
 
     internal static string? CreatedConversation(string receipt)
     {
-        static string? Canonical(string? text) => Guid.TryParseExact(text,"D",out var id) && id!=Guid.Empty ? id.ToString("D") : null;
         try
         {
-            using var document=JsonDocument.Parse(receipt);
-            var root=document.RootElement;
-            if (root.ValueKind==JsonValueKind.String) return Canonical(root.GetString());
-            if (root.ValueKind==JsonValueKind.Object)
-                foreach (string name in new[]{"conversationId","conversation_id","id"})
-                    if (root.TryGetProperty(name,out var value) && value.ValueKind==JsonValueKind.String && Canonical(value.GetString()) is { } chat) return chat;
+            var root = JsonElement.Parse(receipt);
+            if (root.ValueKind == JsonValueKind.String) return HostJson.ChatId(root.GetString());
+            foreach (string name in new[] { "conversationId", "conversation_id", "id" })
+                if (HostJson.ChatId(root.Text(name)) is {} chat) return chat;
         }
         catch (JsonException) { }
         // Text-mode shims emit either the UUID or a one-line creation acknowledgement.
         var match=Regex.Match(receipt.Trim(),@"^(?:(?:created\s+(?:new\s+)?conversation|new\s+conversation|conversation(?:\s+id)?)[\s:=]+)?([0-9a-f-]{36})[.!]?$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
-        return match.Success?Canonical(match.Groups[1].Value):null;
+        return match.Success?HostJson.ChatId(match.Groups[1].Value):null;
     }
 
     private static bool ValidServerName(string name) => name.Length is >=1 and <=64 && char.IsAsciiLetter(name[0]) &&
@@ -69,21 +66,6 @@ public static class AntigravitySidecar
             (job.Continuation ? " New bridge input is ready in this same approved run. Read assignment clarifications and dependency results. Use MCP for replies. Keep host permissions in effect." : "");
     }
 
-    private static string? FindAgentApi()
-    {
-        foreach (string dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
-        {
-            string absolute = dir.Trim().Trim('"');
-            if (!Path.IsPathFullyQualified(absolute)) continue;
-            foreach (string filename in ProgramFiles)
-            {
-                string path = Path.Combine(absolute,filename);
-                if (File.Exists(path)) return path;
-            }
-        }
-        return null;
-    }
-
     internal static Task<DeliveryResult> SendAsync(WakeJob job,CancellationToken stop) => SendNativeAsync(job.Chat,Prompt(job),stop);
 
     internal static string? CreationProjectIssue(string? expected,string? data,string profile)
@@ -102,11 +84,9 @@ public static class AntigravitySidecar
             using var stream=new FileStream(Path.Combine(profile,".gemini","config","config.json"),FileMode.Open,
                 FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
             using var doc=JsonDocument.Parse(stream);
-            if (doc.RootElement.ValueKind!=JsonValueKind.Object || !doc.RootElement.TryGetProperty("sidecars",out var services) ||
-                services.ValueKind!=JsonValueKind.Object || !services.TryGetProperty(service,out var item) ||
-                item.ValueKind!=JsonValueKind.Object || !item.TryGetProperty("enabled",out var enabled) ||
-                enabled.ValueKind!=JsonValueKind.True || !item.TryGetProperty("projectId",out var field) ||
-                field.ValueKind!=JsonValueKind.String || !Guid.TryParseExact(field.GetString(),"D",out var registered))
+            var item = doc.RootElement.Child("sidecars").Child(service);
+            if (item.Child("enabled").ValueKind != JsonValueKind.True ||
+                !Guid.TryParseExact(item.Text("projectId"),"D",out var registered))
                 return $"Antigravity 尚未为服务 {service} 登记可核对的目标工程，等待创建。";
             return registered==project ? null : $"Antigravity 当前登记的创建工程为 {registered:D}，此派工指定 {project:D}。请核对该 sidecar 的 projectId。";
         }
@@ -121,10 +101,10 @@ public static class AntigravitySidecar
             Environment.GetEnvironmentVariable("ANTIGRAVITY_EXECUTABLE_DATA_DIR"),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) is {} issue)
             return new("settings_blocked",issue);
-        string? shim = FindAgentApi();
+        string? shim = HarnessHost.FindOnPath(ProgramFiles);
         if (shim is null) return new("queued","等待 Antigravity sidecar 提供 agentapi。");
-        var args=new List<string>{OperationFor(create)};
-        args.Add(create?"--title="+DispatchCatalog.DedicatedTitle(chat):Guid.ParseExact(chat,"D").ToString("D"));
+        string operation=OperationFor(create);
+        string target=create?"--title="+DispatchCatalog.DedicatedTitle(chat):Guid.ParseExact(chat,"D").ToString("D");
         var start = new ProcessStartInfo { FileName=shim,UseShellExecute=false,CreateNoWindow=true,
             RedirectStandardOutput=true,RedirectStandardError=true };
         if (Path.GetExtension(shim).Equals(".bat",StringComparison.OrdinalIgnoreCase) ||
@@ -135,13 +115,9 @@ public static class AntigravitySidecar
             start.FileName = Path.Combine(Environment.SystemDirectory,"cmd.exe");
             start.Environment["HARNESSBRIDGE_AGENTAPI_SHIM"] = shim;
             // cmd treats '=' as a batch argument separator outside of quotes.
-            start.Arguments = "/d /v:off /s /c \"\"%HARNESSBRIDGE_AGENTAPI_SHIM%\" "+args[0]+" \""+args[1]+"\" \""+prompt+"\"\"";
+            start.Arguments = "/d /v:off /s /c \"\"%HARNESSBRIDGE_AGENTAPI_SHIM%\" "+operation+" \""+target+"\" \""+prompt+"\"\"";
         }
-        else
-        {
-            foreach (string arg in args) start.ArgumentList.Add(arg);
-            start.ArgumentList.Add(prompt);
-        }
+        else foreach (string arg in new[] {operation,target,prompt}) start.ArgumentList.Add(arg);
         using var child = new Process { StartInfo=start };
         try { if (!child.Start()) return new("queued","agentapi 尚未启动。"); }
         catch (Win32Exception e) { return new("queued","无法启动 agentapi，系统错误 " + e.NativeErrorCode); }

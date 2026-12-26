@@ -79,7 +79,6 @@ internal sealed partial class DispatchCatalog
 // This channel only signals approved work. Membership, claims and deliveries still go through MCP.
 public static class PiInbox
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static IEnumerable<PiNotice> Pending(string root,PiConnection link) =>
         DispatchCatalog.Readers(root).SelectMany(db => db.PiOffers(link));
 
@@ -125,7 +124,7 @@ public static class PiInbox
                     {
                         string? line=await read;
                         if (line is null || line.Length>1024*1024) break;
-                        var reply=JsonSerializer.Deserialize<Response>(line,Json);
+                        var reply=JsonSerializer.Deserialize<Response>(line,JsonSerializerOptions.Web);
                         read=reader.ReadLineAsync(ct).AsTask();
                         if (reply is null) continue;
                         lastResponse=Environment.TickCount64;
@@ -215,7 +214,7 @@ public static class PiInbox
                     if (busy || current is not null) continue;
                     current=Pending(root,link).FirstOrDefault(n=>!sessions.HasNotice(n));
                     if (current is not null)
-                        await writer.WriteLineAsync(JsonSerializer.Serialize(new {type="offer",notice=current},Json).AsMemory(),ct);
+                        await writer.WriteLineAsync(JsonSerializer.Serialize(new {type="offer",notice=current},JsonSerializerOptions.Web).AsMemory(),ct);
                 }
             }
             finally

@@ -17,6 +17,13 @@ public sealed record HarnessHost(string Id, bool ProjectTools, bool PlanCoordina
             ? host with { PlanCoordinator=true,NativeChatWake=true,PiSession=pi.Chat } : host;
     }
 
+    internal static string? FindOnPath(params string[] names) =>
+        (from entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+         let folder = entry.Trim().Trim('"')
+         where Path.IsPathFullyQualified(folder)
+         from name in names
+         select Path.Combine(folder,name)).FirstOrDefault(File.Exists);
+
     public static HarnessHost Describe(string? id)
     {
         if (string.IsNullOrEmpty(id) || id.Length > 64 || !char.IsAsciiLetterLower(id[0])

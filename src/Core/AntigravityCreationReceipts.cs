@@ -74,14 +74,9 @@ internal sealed class AntigravityCreationReceipts(string events)
             if (stream.Length is 0 or > 65536) return null;
             using var doc = JsonDocument.Parse(stream);
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("error", out var error) ||
-                error.ValueKind != JsonValueKind.String || error.GetString() != "" ||
-                !root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object ||
-                !payload.TryGetProperty("newConversation", out var created) || created.ValueKind != JsonValueKind.Object ||
-                !created.TryGetProperty("prompt", out var prompt) || prompt.ValueKind != JsonValueKind.String ||
-                !created.TryGetProperty("conversationId", out var id) || id.ValueKind != JsonValueKind.String ||
-                !Guid.TryParseExact(id.GetString(), "D", out var guid) || guid == Guid.Empty) return null;
-            return (prompt.GetString()!, guid.ToString("D"));
+            var created = root.Child("payload").Child("newConversation");
+            return root.Text("error") == "" && created.Text("prompt") is {} prompt &&
+                HostJson.ChatId(created.Text("conversationId")) is {} chat ? (prompt, chat) : null;
         }
         catch (JsonException) { return null; }
         catch (FileNotFoundException) { return null; }

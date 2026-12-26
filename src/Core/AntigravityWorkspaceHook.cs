@@ -6,38 +6,31 @@ public static class AntigravityWorkspaceHook
     {
         using var document=await JsonDocument.ParseAsync(input);
         var root=document.RootElement;
-        if (root.ValueKind!=JsonValueKind.Object) return;
-        string? Field(string key) => root.TryGetProperty(key,out var v) && v.ValueKind==JsonValueKind.String ? v.GetString() : null;
-        if (!Guid.TryParseExact(Field("conversationId"),"D",out var id) || id==Guid.Empty) return;
+        if (HostJson.ChatId(root.Text("conversationId")) is not {} chat) return;
         // The same personal plugin may also be loaded by the CLI or IDE. Only the App can receive our sidecar messages.
-        string brain=Path.Combine(profile,".gemini","antigravity","brain",id.ToString("D"));
-        string? artifact=Field("artifactDirectoryPath"),transcript=Field("transcriptPath");
+        string brain=Path.Combine(profile,".gemini","antigravity","brain",chat);
+        string? artifact=root.Text("artifactDirectoryPath"),transcript=root.Text("transcriptPath");
         static bool Same(string? actual,string expected) => !string.IsNullOrEmpty(actual) && Path.IsPathFullyQualified(actual)
             && StringComparer.OrdinalIgnoreCase.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(actual)),expected);
         if (!Same(artifact,brain) && !Same(transcript,Path.Combine(brain,".system_generated","logs","transcript.jsonl"))) return;
-        string chat=id.ToString("D");
         List<string>? folders=null;
         if (root.TryGetProperty("workspacePaths",out var paths) && paths.ValueKind==JsonValueKind.Array &&
             paths.EnumerateArray().All(p=>p.ValueKind==JsonValueKind.String && Path.IsPathFullyQualified(p.GetString()!)))
             folders=paths.EnumerateArray().Select(p=>p.GetString()!).ToList();
         DispatchCatalog? forward=null;
-        if (folders is not null || Field("lastUserInput") is not null)
+        if (folders is not null || root.Text("lastUserInput") is not null)
         {
             forward=new DispatchCatalog(dataRoot);
-            forward.ObserveChat(chat,folders,Field("lastUserInput"));
+            forward.ObserveChat(chat,folders,root.Text("lastUserInput"));
         }
-        bool stopped=Field("terminationReason")=="model_stop" &&
-            root.TryGetProperty("fullyIdle",out var idle) && idle.ValueKind==JsonValueKind.True;
+        bool stopped=root.Text("terminationReason")=="model_stop" && root.Child("fullyIdle").ValueKind==JsonValueKind.True;
         if (forward is not null || File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("codex"))))
             (forward ?? new DispatchCatalog(dataRoot)).ObserveWorkerIdle(chat,stopped);
-        if (root.TryGetProperty("toolCall",out var call))
-        {
-            if (string.IsNullOrEmpty(Field("error")) && File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("antigravity"))))
-                new DispatchCatalog(dataRoot,origin:"antigravity").ObserveExecution(call,chat);
-            return;
-        }
-        if (File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("antigravity"))))
+        if (!File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("antigravity")))) return;
+        if (!root.TryGetProperty("toolCall",out var call))
             new DispatchCatalog(dataRoot,origin:"antigravity").IdleCoordinator(chat,stopped);
+        else if (string.IsNullOrEmpty(root.Text("error")))
+            new DispatchCatalog(dataRoot,origin:"antigravity").ObserveExecution(call,chat);
     }
 
     // An upgrade can land after the original chat already stopped. Reconstruct its subscription from real tool calls.
@@ -45,8 +38,7 @@ public static class AntigravityWorkspaceHook
     {
         chat=DispatchCatalog.Conversation(chat);
         var catalog=new DispatchCatalog(dataRoot,origin:"antigravity");
-        int found=0;
-        foreach (var call in RecordedCalls(profile,chat)) if (catalog.ObserveExecution(call,chat)) found++;
+        int found=RecordedCalls(profile,chat).Count(call => catalog.ObserveExecution(call,chat));
         if (found>0) catalog.IdleCoordinator(chat,true,runningOnly:true);
         return found;
     }
@@ -76,7 +68,6 @@ public static class AntigravityWorkspaceHook
         if (!File.Exists(Path.Combine(store,"project.sqlite"))) throw new ArgumentException("找不到指定工程的原任务板。");
         var (plan,tasks)=new ProjectStore(store,true).PublishedBy("antigravity");
         string folder=DispatchCatalog.Folder(workspace);
-        var json=new JsonSerializerOptions(JsonSerializerDefaults.Web);
         JsonElement verified=default;
         string boundary="(?<![\\w/\\\\.-])"+System.Text.RegularExpressions.Regex.Escape(folder.Replace('/','\\'))+"(?=$|[\\s`'\"),，。;；])";
         if (!System.Text.RegularExpressions.Regex.IsMatch(plan.Context.Replace('/','\\'),boundary,System.Text.RegularExpressions.RegexOptions.IgnoreCase))
@@ -88,7 +79,7 @@ public static class AntigravityWorkspaceHook
                 !a.TryGetProperty("plan",out var body) || body.GetString()!=plan.Plan ||
                 !a.TryGetProperty("context",out var context) || context.GetString()!=plan.Context ||
                 !a.TryGetProperty("tasks",out var items)) continue;
-            var actual=ProjectStore.ValidateTasks(items.Deserialize<WorkItem[]>(json)!);
+            var actual=ProjectStore.ValidateTasks(items.Deserialize<WorkItem[]>(JsonSerializerOptions.Web)!);
             if (JsonSerializer.Serialize(actual)==JsonSerializer.Serialize(tasks)) { verified=call.Clone(); break; }
         }
         if (verified.ValueKind==JsonValueKind.Undefined) throw new InvalidOperationException("原聊天的真实发布记录、工程目录和冻结分工未同时匹配。");

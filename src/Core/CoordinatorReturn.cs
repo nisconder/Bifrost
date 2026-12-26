@@ -22,8 +22,7 @@ internal sealed partial class DispatchCatalog
 
     private static string? Field(JsonElement obj,string key)
     {
-        if (obj.ValueKind!=JsonValueKind.Object || !obj.TryGetProperty(key,out var val) || val.ValueKind!=JsonValueKind.String) return null;
-        string? raw=val.GetString();
+        string? raw=obj.Text(key);
         if (raw?.StartsWith('"')!=true || !raw.EndsWith('"')) return raw;
         try { return JsonSerializer.Deserialize<string>(raw); } catch (JsonException) { return raw; }
     }

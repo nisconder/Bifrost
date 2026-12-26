@@ -96,18 +96,16 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
             if (lastStep is null && !line.Contains("work_start",StringComparison.Ordinal)) continue;
             try
             {
-                using var doc=JsonDocument.Parse(line);
-                var row=doc.RootElement;
-                if (row.ValueKind!=JsonValueKind.Object || !row.TryGetProperty("step_index",out var index) ||
-                    index.ValueKind!=JsonValueKind.Number || !index.TryGetInt32(out int step) || step<0 ||
-                    Text(row,"source")!="MODEL" || !row.TryGetProperty("created_at",out var time) ||
-                    time.ValueKind!=JsonValueKind.String || !time.TryGetDateTimeOffset(out var at))
+                var row=JsonElement.Parse(line);
+                if (row.Child("step_index") is not { ValueKind:JsonValueKind.Number } index ||
+                    !index.TryGetInt32(out int step) || step<0 || row.Text("source")!="MODEL" ||
+                    row.Child("created_at") is not { ValueKind:JsonValueKind.String } time || !time.TryGetDateTimeOffset(out var at))
                 { lastStep=null; continue; }
-                string? type=Text(row,"type");
+                string? type=row.Text("type");
                 if (type=="PLANNER_RESPONSE")
                 {
                     lastStep=null;
-                    if (Text(row,"status")=="DONE" && step>lastDenialStep &&
+                    if (row.Text("status")=="DONE" && step>lastDenialStep &&
                         at.ToUnixTimeMilliseconds()>=since && MatchesBatch(row,start.Ticket,out remainingResults))
                     { lastStep=step; callTime=at; }
                     continue;
@@ -116,7 +114,7 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
                 { lastStep=null; continue; }
                 lastStep=step;
                 remainingResults--;
-                if (Text(row,"status")=="ERROR" && Text(row,"error") is {} error &&
+                if (row.Text("status")=="ERROR" && row.Text("error") is {} error &&
                     (error==expected || error.StartsWith(expected+"\n",StringComparison.Ordinal) ||
                      error.StartsWith(expected+"\r\n",StringComparison.Ordinal)))
                 {
@@ -133,7 +131,7 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
     private bool MatchesBatch(JsonElement row,string ticket,out int resultCount)
     {
         resultCount=0;
-        if (!row.TryGetProperty("tool_calls",out var calls) || calls.ValueKind!=JsonValueKind.Array) return false;
+        if (row.Child("tool_calls") is not {ValueKind:JsonValueKind.Array} calls) return false;
         resultCount=calls.GetArrayLength();
         int starts=0;
         bool matches=false;
@@ -142,11 +140,8 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
             bool parsed=DispatchCatalog.ReadMcpCall(call,server,out var name,out var args);
             if (name!="work_start") continue;
             starts++;
-            matches=parsed && Text(args,"ticket")==ticket;
+            matches=parsed && args.Text("ticket")==ticket;
         }
         return starts==1 && matches;
     }
-
-    private static string? Text(JsonElement row,string key) =>
-        row.TryGetProperty(key,out var value) && value.ValueKind==JsonValueKind.String ? value.GetString() : null;
 }
