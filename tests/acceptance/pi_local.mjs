@@ -26,7 +26,7 @@ for(const folder of [space,other,agentDir,data]) mkdirSync(folder,{recursive:tru
 const marker=randomUUID(), replyPath=join(space,"pi-reply.txt");
 writeFileSync(join(space,"issuer.txt"),marker);
 writeFileSync(join(other,"issuer.txt"),"wrong-workspace");
-let roots=[space];
+let roots=[space], otherUris=[];
 const packaged=resolve(dirname(command),"../Pi/index.ts");
 copyFileSync(existsSync(packaged)?packaged:new URL("../../src/Pi/index.ts",import.meta.url),join(root,"index.ts"));
 writeFileSync(join(root,"bridge.json"),JSON.stringify({command,data}));
@@ -101,7 +101,7 @@ createInterface({input:bridge.stdout}).on("line",line=>{
     const msg=JSON.parse(line);
     if(msg.method==="roots/list") {
         bridge.stdin.write(JSON.stringify({jsonrpc:"2.0",id:msg.id,result:{
-            roots:roots.map(path=>({uri:pathToFileURL(path).href}))}})+"\n");
+            roots:[...roots.map(path=>pathToFileURL(path).href),...otherUris].map(uri=>({uri}))}})+"\n");
         return;
     }
     inflight.get(msg.id)?.(msg);
@@ -148,6 +148,14 @@ try {
     await assert.rejects(call("plan_targets",{workspace:"outputs",host:"pi"}),/绝对目录/);
     const normal=await call("plan_targets",{workspace:space+"\\.\\",host:"pi",agent:"pi"});
     assert.equal(normal.pi.workspace,space);
+    // Only unique, unadorned local folders are valid root candidates.
+    otherUris=["https://invalid.example/repository", pathToFileURL(other).href+"?branch=main",
+        pathToFileURL(other).href+"#section",pathToFileURL(join(root,"missing")).href];
+    roots=[space,space];
+    assert.equal((await implicit()).target.conversationId,chat);
+    roots=[];
+    await assert.rejects(implicit(),/没有挂载/);
+    otherUris=[];
     roots=[other,space];
     await assert.rejects(implicit(),/多个目录/);
     assert.equal((await targets()).target.conversationId,chat);
