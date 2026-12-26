@@ -63,10 +63,7 @@ internal sealed class PiSessions : SqliteStore
             CREATE TABLE IF NOT EXISTS preferences(folder TEXT PRIMARY KEY,model TEXT,effort TEXT);
             CREATE TABLE IF NOT EXISTS refusals(origin TEXT NOT NULL,draft TEXT NOT NULL,agent TEXT NOT NULL,
                 task TEXT NOT NULL,signal INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(origin,draft,agent,task,signal));
-            """, tx =>
-        {
-            if (!HasColumn(tx,"notices","workspace")) Execute(tx,"ALTER TABLE notices ADD COLUMN workspace TEXT");
-        });
+            """,tx=>AddMissingColumn(tx,"notices","workspace","TEXT"));
     }
 
     private static PiSessions? Reader(string root) => File.Exists(Path.Combine(root,FileName)) ? new(root,true) : null;

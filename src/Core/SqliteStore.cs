@@ -51,6 +51,14 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
     protected static bool HasColumn(SqliteTransaction tx, string table, string column) =>
         HasRow(tx, "SELECT 1 FROM pragma_table_info($p0) WHERE name=$p1", table, column);
 
+    // Schema identifiers and types are fixed by the stores. A batch may share a single schema read.
+    protected static bool AddMissingColumn(SqliteTransaction tx,string table,string name,string type,List<string>? existing=null)
+    {
+        if (existing?.Contains(name) ?? HasColumn(tx,table,name)) return false;
+        Execute(tx,$"ALTER TABLE {table} ADD COLUMN {name} {type}");
+        return true;
+    }
+
     protected static DateTimeOffset Timestamp(SqliteDataReader row,int index) =>
         DateTimeOffset.FromUnixTimeMilliseconds(row.GetInt64(index));
 

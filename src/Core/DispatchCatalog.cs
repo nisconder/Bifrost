@@ -144,17 +144,13 @@ internal sealed partial class DispatchCatalog : SqliteStore
             """, Migrate);
     }
 
-    private static void Migrate(SqliteTransaction migration)
+    private static void Migrate(SqliteTransaction tx)
     {
-        if (!HasColumn(migration,"drafts","workspace"))
-            Execute(migration,"ALTER TABLE drafts ADD COLUMN workspace TEXT");
-        if (!HasColumn(migration,"continuations","attempts"))
-        {
-            Execute(migration,"ALTER TABLE continuations ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
-            // The previous version did not count attempts. Preserve its already-sent reminders.
-            Execute(migration,"UPDATE continuations SET attempts=2 WHERE state IN ('sent','uncertain')");
-        }
-        Execute(migration,"CREATE INDEX IF NOT EXISTS drafts_workspace ON drafts(workspace,created)");
+        AddMissingColumn(tx,"drafts","workspace","TEXT");
+        // The previous version did not count attempts. Preserve its already-sent reminders.
+        if (AddMissingColumn(tx,"continuations","attempts","INTEGER NOT NULL DEFAULT 0"))
+            Execute(tx,"UPDATE continuations SET attempts=2 WHERE state IN ('sent','uncertain')");
+        Execute(tx,"CREATE INDEX IF NOT EXISTS drafts_workspace ON drafts(workspace,created)");
     }
 
     internal bool CheckManagedJoin(string id,string agent,string host,PiConnection? pi=null) => Read(tx =>

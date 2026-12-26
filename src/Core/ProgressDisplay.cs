@@ -192,17 +192,6 @@ internal sealed partial class DispatchCatalog
         return View("working","已接单，等待下一项任务","任务按原计划的依赖顺序领取。");
     }
 
-    private static void EnsurePageMetaColumns(SqliteTransaction tx)
-    {
-        var existing = Select(tx, "SELECT name FROM pragma_table_info('progress_pages')", r => r.GetString(0));
-        foreach (string name in new[] { "board_rev", "catalog_rev", "generation", "fingerprint", "written_at" })
-        {
-            if (existing.Contains(name)) continue;
-            string type = name == "fingerprint" ? "TEXT" : "INTEGER NOT NULL DEFAULT 0";
-            Execute(tx, $"ALTER TABLE progress_pages ADD COLUMN {name} {type}");
-        }
-    }
-
     // Explicit recovery and panel requests surface failures. Background writers only log transient errors.
     internal void SavePage(PlanProgress progress,string? warning=null,bool tolerateSqlite=false) =>
         AfterCommit(()=>TrySavePage(progress),warning,tolerateSqlite);
@@ -225,7 +214,9 @@ internal sealed partial class DispatchCatalog
 
         return Write(tx=>
         {
-            EnsurePageMetaColumns(tx);
+            var columns=Select(tx,"SELECT name FROM pragma_table_info('progress_pages')",r=>r.GetString(0));
+            foreach (var name in new[] { "board_rev","catalog_rev","generation","fingerprint","written_at" })
+                AddMissingColumn(tx,"progress_pages",name,name=="fingerprint"?"TEXT":"INTEGER NOT NULL DEFAULT 0",columns);
             var (dbState,saved)=Select(tx,"""
                 SELECT d.state,p.final,p.board_rev,p.catalog_rev,p.generation,p.fingerprint,p.written_at
                 FROM drafts d LEFT JOIN progress_pages p ON p.draft=d.id WHERE d.id=$p0

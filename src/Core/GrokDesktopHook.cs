@@ -45,7 +45,7 @@ public static class GrokDesktopHook
         internal string? Offer(string signal,string prompt) => Write(tx=>{
             if (!Current(tx)) return null;
             if (Scalar(tx,"SELECT prompt FROM offered WHERE "+Turn,folder,server,agent,chat,generation) is string prior) return prior;
-            if (!HasColumn(tx,"offered","at")) Execute(tx,"ALTER TABLE offered ADD COLUMN at INTEGER");
+            AddMissingColumn(tx,"offered","at","INTEGER");
             return Execute(tx,"INSERT OR IGNORE INTO offered(folder,server,agent,chat,generation,signal,prompt,at) VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7)",
                 folder,server,agent,chat,generation,signal,prompt,Now)==1 ? prompt : null;
         });
