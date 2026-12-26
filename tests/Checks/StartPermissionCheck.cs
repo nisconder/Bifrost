@@ -63,7 +63,11 @@ internal static class StartPermissionCheck
             Batch(8,at,Call(server,job.Ticket),Call(server,"wrong")),Error(9,at,server),
             Batch(10,at,Call(server,job.Ticket)),Error(11,at,other),Error(12,at,server),
             Batch(13,at,Call(server,job.Ticket)),Error(14,at,server,"USER"),
-            Batch(15,at,Call(server,job.Ticket)),"partially written record",Error(17,at,server)
+            Batch(15,at,Call(server,job.Ticket)),"partially written record",Error(17,at,server),
+            Batch(18,at,Call(server,job.Ticket),new {name="call_mcp_tool",
+                args=new {ServerName=server,ToolName="work_start",Arguments="{truncated"}}),Error(19,at,server),
+            // A result in a different batch cannot be attributed to the ticket even at the same timestamp.
+            Batch(20,at,Call(server,job.Ticket)),Batch(21,at,Call(other,job.Ticket)),Error(22,at,server)
         ]);
         var recovery=AntigravitySidecar.RecoverStartDenials(data,id,profile);
         Check(recovery==(0,0),"unrelated, old, ambiguous or user-authored failure attributed to the worker");
