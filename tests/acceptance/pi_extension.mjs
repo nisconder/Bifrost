@@ -23,7 +23,7 @@ try {
     const {default: install}=await import(pathToFileURL(extension));
     await exercise(install,false);
     await exercise(install,true);
-    console.log("PASS scoped startup, manual binding, Pi model restoration, user override, refused and deferred offers");
+    console.log("PASS scoped startup, reconnect on the existing pipe, manual binding, Pi model restoration, user override, refused and deferred offers");
 } finally {
     hooks.deregister();
     unlinkSync(extension);
@@ -35,9 +35,14 @@ async function exercise(install,dedicated) {
     const fast={provider:"fixture",id:"fast",levels:["off","low"]};
     const deep={provider:"fixture",id:"deep",levels:["medium","high"]};
     const events={}, messages=[];
-    let effort="low", socket, busy=false, throwOnSend=false;
+    let effort="low", socket, pipe, busy=false, throwOnSend=false;
+    const disconnected=Promise.withResolvers();
     const ctx={
-        cwd:root, mode:dedicated?"rpc":"tui", model:fast, hasUI:false,
+        cwd:root, mode:dedicated?"rpc":"tui", model:fast, hasUI:true,
+        ui:{setStatus(name,text) {
+            assert.equal(name,"bifrost");
+            if (text.includes("disconnected")) disconnected.resolve();
+        }},
         modelRegistry:{getAvailable:()=>[fast,deep]},
         sessionManager:{getSessionId:()=>dedicated?"bifrost-"+"a".repeat(24):"manual"},
         isIdle:()=>!busy,hasPendingMessages:()=>false
@@ -50,7 +55,9 @@ async function exercise(install,dedicated) {
             assert.equal(options.cwd,root);
             assert.equal(options.exposure,"direct");
             const nonce=options.args[options.args.indexOf("--pi-pipe")+1];
-            socket=createConnection("\\\\.\\pipe\\Bifrost-Pi-"+nonce);
+            assert.equal(pipe,undefined,"session_start registered a second server");
+            pipe="\\\\.\\pipe\\Bifrost-Pi-"+nonce;
+            socket=createConnection(pipe);
         },
         getThinkingLevel:()=>effort,setThinkingLevel:value=>effort=value,
         async setModel(next) { ctx.model=next;return true; },
@@ -69,7 +76,8 @@ async function exercise(install,dedicated) {
             assert.equal(socket,undefined);
         }
         await events.session_start({},ctx);
-        const frames=createInterface({input:socket})[Symbol.asyncIterator]();
+        await events.session_start({},ctx);
+        let frames=createInterface({input:socket})[Symbol.asyncIterator]();
         const send=frame=>socket.write(JSON.stringify(frame)+"\n");
         const expect=async type=>{
             let frame;
@@ -84,6 +92,16 @@ async function exercise(install,dedicated) {
         await expect("ready");
         send({type:"connected"});
         assert.deepEqual((await expect("models")).models.map(m=>m.id),["fixture/fast","fixture/deep"]);
+        const closed=once(socket,"close");
+        socket.end();
+        await Promise.all([closed,disconnected.promise]);
+        socket=createConnection(pipe);
+        frames=createInterface({input:socket})[Symbol.asyncIterator]();
+        const ready=await expect("ready");
+        assert.equal(ready.model,"fixture/fast");
+        assert.equal(ready.busy,false);
+        send({type:"connected"});
+        await expect("models");
         let seq=0;
         async function offer(type,extra={}) {
             const key=String(++seq);
