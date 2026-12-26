@@ -67,16 +67,16 @@ public partial class PanelWindow : Window
         Width=Math.Min(Width,SystemParameters.WorkArea.Width);
         Height=Math.Min(Height,SystemParameters.WorkArea.Height);
         HostPicker.ItemsSource=Hosts;
-        searchDelay.Tick+=async (_,_)=>{searchDelay.Stop();await RefreshAsync();};
+        foreach (var tick in new[]{timer,searchDelay,changes}) tick.Tick+=RefreshOnTick;
         Loaded+=async (_,_)=>{ResizeLayout();await RefreshAsync();if(!closed)timer.Start();};
-        timer.Tick+=async (_,_)=>await RefreshAsync();
-        changes.Tick+=async (_,_)=>
-        {
-            changes.Stop();
-            Interlocked.Exchange(ref changeQueued,0);
-            await RefreshAsync();
-        };
         Closed+=(_,_)=>{closed=true;timer.Stop();changes.Stop();watch?.Dispose();searchDelay.Stop();CancelModelRead();};
+    }
+
+    private async void RefreshOnTick(object? sender,EventArgs e)
+    {
+        if(sender is DispatcherTimer tick && tick!=timer) tick.Stop();
+        if(sender==changes) Interlocked.Exchange(ref changeQueued,0);
+        await RefreshAsync();
     }
 
     // A file notification is only a prompt to re-read the board. The database remains the source
@@ -155,7 +155,7 @@ public partial class PanelWindow : Window
             BindSettings(workspacePath,currentRun,snapshot);
         else
         {
-            if(snapshot?.State!="draft"){ApplyDraft.IsEnabled=false;ApplyDraft.Visibility=Visibility.Collapsed;ApplyDraft.IsChecked=false;editingDraft=null;}
+            if(snapshot?.State!="draft"){ApplyDraft.IsEnabled=false;ApplyDraft.IsChecked=false;editingDraft=null;}
             UpdateSettingsReceipt();
         }
         DataLocationItem.ToolTip="切换数据目录"+Environment.NewLine+panel.DataRoot;
@@ -239,8 +239,8 @@ public partial class PanelWindow : Window
         if(p is not null && run is not null) RenderBridge(run,p);
         PopulateTasks(jump);
         RenderQuestions(p);
-        NextGrokButton.Visibility=Visible(p?.State=="running" && p.Deliveries.Count(d=>d.Host=="grok-build")==1 && tasks.Any(t=>t.Host=="grok-build" && t.State=="待领取") &&
-            p.Deliveries.Single(d=>d.Host=="grok-build").GrokDesktop?.Stage is (null or "ended"));
+        NextGrokButton.Visibility=Visible(p?.State=="running" && tasks.Any(t=>t.Host=="grok-build" && t.State=="待领取") &&
+            p.Deliveries.Where(d=>d.Host=="grok-build").ToArray() is [var grok] && grok.GrokDesktop?.Stage is (null or "ended"));
     }
 
     private void RenderBridge(PanelRun run,PlanProgress p)
@@ -263,24 +263,21 @@ public partial class PanelWindow : Window
         CountText.Text=done+" / "+tasks.Count;
         CountText.FontSize=tasks.Count>99?11:tasks.Count>9?13:16;
         Dial.Value=tasks.Count==0?0:done/(double)tasks.Count;Dial.Tone=run.Tone;
-        var stage=run.Stage;
-        string headline=p.Display?.Headline??"计划待确认";
         var question=p.Activity?.Questions.FirstOrDefault(q=>q.AnswerEvent is null)?.Question;
-        bool complete=stage=="complete";
-        if (complete)headline="全部任务已交付";
-        else if(target?.Label=="署名待核对")headline=target.Id+" 交付署名待核对";
-        else if (stage=="working" && target is {State:"已领取"})
-            headline=target.Label=="返工中"?target.Owner+" 正在修订 "+target.Id:target.Owner+" 已领取 "+target.Id;
-        else if(stage=="question" && question is {} ask)
+        bool complete=run.Stage=="complete";
+        string Person(string id)=>RunView.Host(id==p.Coordinator ? run.CoordinatorHost : view.Peer(id)?.Host??id);
+        Headline.Text=run.Stage switch
         {
-            var to=ask.To==p.Coordinator?RunView.Host(run.CoordinatorHost):RunView.Host(view.Peer(ask.To)?.Host??ask.To);
-            headline=ask.TaskId+" 等待 "+to+" 答复";
-        }
-        else if(stage=="desktop_turn_required" && target?.Host=="grok-build") headline=target.Id+" 等待 Grok 桌面接入";
-        else if(stage is "waiting" or "ready" or "queued" && target is {State:"待领取"})
-            headline=target.Id+" 等待 "+target.Owner+(target.Label=="退回待修"?" 返工":" 领取");
-        else if(stage=="ready" && target is {State:"待原负责人续办"})headline=target.Id+" 等待 "+target.Owner+" 续办";
-        Headline.Text=headline;
+            "complete"=>"全部任务已交付",
+            _ when target?.Label=="署名待核对"=>target.Id+" 交付署名待核对",
+            "working" when target is {State:"已领取"}=>target.Owner+(target.Label=="返工中"?" 正在修订 ":" 已领取 ")+target.Id,
+            "question" when question is {} ask=>ask.TaskId+" 等待 "+Person(ask.To)+" 答复",
+            "desktop_turn_required" when target?.Host=="grok-build"=>target.Id+" 等待 Grok 桌面接入",
+            "waiting" or "ready" or "queued" when target is {State:"待领取"}=>
+                target.Id+" 等待 "+target.Owner+(target.Label=="退回待修"?" 返工":" 领取"),
+            "ready" when target is {State:"待原负责人续办"}=>target.Id+" 等待 "+target.Owner+" 续办",
+            _=>p.Display?.Headline??"计划待确认"
+        };
         var activeFiles=outputs.Where(o=>o.IsCurrent).SelectMany(o=>o.Files).Distinct().ToArray();
         quickFile=complete && activeFiles is [{CanOpen:true} single]?single:null;
         var latest=timelines.Select(item=>(Task:item.Key,Receipt:item.Value.FirstOrDefault()))
@@ -288,7 +285,7 @@ public partial class PanelWindow : Window
         var recent=latest.Receipt?.Time is {} last?
             last.ToLocalTime().ToString(last.LocalDateTime.Date==DateTime.Today?"HH:mm:ss":"MM-dd HH:mm")+"   "+latest.Task+" · "+latest.Receipt.Text:
             "尚未收到任务动作";
-        string subtitle=complete?$"{outputs.Count} 条回执  ·  {activeFiles.Length} 份文件":stage=="draft"?"请在发起聊天中确认计划":recent;
+        string subtitle=complete?$"{outputs.Count} 条回执  ·  {activeFiles.Length} 份文件":run.Stage=="draft"?"请在发起聊天中确认计划":recent;
         NextText.Text=subtitle;
         NextText.ToolTip=subtitle+Environment.NewLine+p.Display?.Next;
         PrimaryAction.IsEnabled=true;
@@ -299,7 +296,7 @@ public partial class PanelWindow : Window
         if (run.Attention)
         {
             string? reason=target?.OwnershipIssue??p.Display?.Problem??peer?.Detail;
-            ProblemText.Text=reason??p.Display?.Next??headline;
+            ProblemText.Text=reason??p.Display?.Next??Headline.Text;
             Alert.Visibility=Visibility.Visible;
         }
     }
@@ -339,7 +336,6 @@ public partial class PanelWindow : Window
         var run=currentRun;
         var pending=tasks.Where(t=>t.State!="已交付").ToList();
         Unfinished.IsEnabled=pending.Count>0 && pending.Count!=tasks.Count;
-        Unfinished.Visibility=Visible(Unfinished.IsEnabled);
         if(!Unfinished.IsEnabled)Unfinished.IsChecked=false;
         var visible=Unfinished.IsChecked==true?pending:tasks;
         string[] terms=Words(WorkSearch.Text);
@@ -383,6 +379,7 @@ public partial class PanelWindow : Window
     private void ShowTask(TaskLine? row)
     {
         var run=currentRun;var p=snapshot;
+        Inspector.DataContext=row;
         Inspector.Visibility=Visible(row is not null);
         if(p is null || row is null || run is null)return;
         string key=run.Origin+"/"+run.Id+"/"+row.Id;
@@ -391,8 +388,7 @@ public partial class PanelWindow : Window
         var planned=p.Division?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
         var detail=view.Work.GetValueOrDefault(row.Id);
         var peer=view.Peer(row.Role);
-        InspectId.Text=row.Id+"   /   "+row.Label;InspectTitle.Text=row.Title;
-        InspectMark.Host=row.Host;
+        InspectId.Text=row.Id+"   /   "+row.Label;
         string model=peer?.ReportedModel is {} name?"   ·   "+name+(peer.ReportedEffort is {} level?"  /  "+level:""):"";
         InspectOwner.Text=row.Owner+(row.Role==row.Host?"":"   ·   "+row.Role)+model;
         DependencyText.Visibility=Visible(row.Dependencies.Length>0);
@@ -403,9 +399,8 @@ public partial class PanelWindow : Window
         }).ToList();
         SetItems(DependencyLinks,upstream);
         bool needsHelp=run.Attention && issueTask==row.Id;
-        var prior=p.Activity?.Revisions.LastOrDefault(v=>v.TaskId==row.Id && v.Review is not null)?.Review;
         string? problem=row.OwnershipIssue??detail?.Blocker??(needsHelp?p.Display?.Problem??peer?.Detail??p.Display?.Headline:null);
-        string? feedback=row.State!="已交付"?prior?.Feedback:null;
+        string? feedback=row.State!="已交付"?view.Review(row.Id)?.Feedback:null;
         BlockerTitle.Text=problem is not null?"待处理":feedback is not null?"返工反馈":"上次提问";
         BlockerText.Text=problem??feedback??detail?.PreviousBlocker;
         BlockerCard.Visibility=Visible(!string.IsNullOrWhiteSpace(BlockerText.Text));
@@ -431,10 +426,9 @@ public partial class PanelWindow : Window
         CopyChatButton.Visibility=Visible(chatId is not null);
         PeerSettingsButton.Visibility=Visible(peer is not null || p.Proposal?.Targets.Any(t=>t.Agent==row.Role)==true);
         var latest=outputs.FirstOrDefault(o=>o.TaskId==row.Id);
+        LatestResult.DataContext=latest;
         LatestResult.Visibility=Visible(latest is not null);
         ResultHeading.Text=latest?.IsCurrent==false?"上一次交付":"交付摘要";
-        ResultText.Text=latest?.Result;
-        SetItems(TaskFiles,latest?.Files??[]);
     }
 
     private void TaskChanged(object sender,SelectionChangedEventArgs e)
@@ -454,10 +448,7 @@ public partial class PanelWindow : Window
         InspectorScroll.ScrollToTop();
         if (compact)CompactPicker.Focus();else WorkRows.Focus();
     }
-    private void VisitDependency(object sender,RoutedEventArgs e)
-    {
-        if(sender is Button{Tag:string id}) SelectTask(id);
-    }
+    private void VisitDependency(object sender,RoutedEventArgs e)=>SelectTask((sender as Button)?.Tag as string);
     private void ShowOutputs() { OutputSearch.Clear(); FilesOnly.IsChecked=false; ApplyOutputs(); OutputsTab.IsSelected=true; }
     private void InspectOutput(object sender,RoutedEventArgs e)
     {
@@ -534,24 +525,24 @@ public partial class PanelWindow : Window
             return;
         }
         if (Keyboard.Modifiers!=ModifierKeys.Control)return;
-        if(e.Key==Key.K)
-        {
-            e.Handled=true;navHidden=false;ResizeLayout();RunSearch.Focus();RunSearch.SelectAll();
-        }
-        else if(e.Key==Key.B){e.Handled=true;ToggleNavigation(this,e);}
-        else if(e.Key==Key.F)
+        if(e.Key==Key.B){e.Handled=true;ToggleNavigation(this,e);}
+        else if(e.Key is Key.F or Key.K)
         {
             e.Handled=true;
-            if(TasksTab.IsSelected && compact){CompactPicker.IsDropDownOpen=true;return;}
-            if(SettingsTab.IsSelected && ModelPicker.IsVisible && ModelPicker.IsEnabled){OpenModelPicker(this,e);return;}
-            TextBox? box=TasksTab.IsSelected?WorkSearch:OutputsTab.IsSelected?OutputSearch:null;
-            if(box is null)return;
-            if(box==WorkSearch)WorkSearchBox.Visibility=Visibility.Visible;
-            box.Focus();box.SelectAll();
+            if(e.Key==Key.K){navHidden=false;ResizeLayout();FocusSearch(RunSearch);}
+            else if(TasksTab.IsSelected && compact)CompactPicker.IsDropDownOpen=true;
+            else if(SettingsTab.IsSelected && ModelPicker.IsVisible && ModelPicker.IsEnabled)OpenModelPicker(this,e);
+            else if(TasksTab.IsSelected){WorkSearchBox.Visibility=Visibility.Visible;FocusSearch(WorkSearch);}
+            else if(OutputsTab.IsSelected)FocusSearch(OutputSearch);
         }
         else if(e.Key is >=Key.D1 and <=Key.D4 &&
             Tabs.Items.OfType<TabItem>().Where(i=>i.Visibility==Visibility.Visible).ElementAtOrDefault(e.Key-Key.D1) is {} tab)
         { e.Handled=true;tab.IsSelected=true; }
+    }
+    private static void FocusSearch(TextBox field)
+    {
+        field.Focus();
+        field.SelectAll();
     }
     private void SearchChanged(object sender,TextChangedEventArgs e)
     {
@@ -563,7 +554,7 @@ public partial class PanelWindow : Window
     }
     private void ClearField(object sender,RoutedEventArgs e)
     {
-        var field=sender==ClearSearch?RunSearch:sender==ClearWork?WorkSearch:sender==ClearOutput?OutputSearch:ModelSearch;
+        if (sender is not Button { CommandTarget:TextBox field }) return;
         field.Clear();
         field.Focus();
     }
@@ -575,8 +566,9 @@ public partial class PanelWindow : Window
     private void ResetFilter(object sender,RoutedEventArgs e){RunSearch.Clear();AllRuns.IsChecked=true;}
     private void FilterItems(object sender,RoutedEventArgs e)
     {
-        if (sender is TextBox && (!IsLoaded || binding)) return;
-        if (sender==WorkSearch || sender==Unfinished) PopulateTasks();
+        if (sender is TextBox && (!IsLoaded || (sender==ModelSearch ? modelBinding : binding))) return;
+        if (sender==ModelSearch) ShowModels(keepSearch:true);
+        else if (sender==WorkSearch || sender==Unfinished) PopulateTasks();
         else ApplyOutputs();
     }
     private void PeerSelected(object sender,RoutedEventArgs e)=>SelectTask(RunView.Focus(tasks.Where(t=>t.Host==peerHost))?.Id);

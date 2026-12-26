@@ -72,7 +72,6 @@ public partial class PanelWindow
         DesktopScroll.Visibility=DesktopSettings.Visibility=Visible(!codex && !piHost);
         GrokControls.Visibility=Visible(grok);
         ApplyDraft.IsEnabled=codex && editingDraft is not null;
-        ApplyDraft.Visibility=Visible(ApplyDraft.IsEnabled);
         if (!codex) ApplyDraft.IsChecked=false;
         if (!codex || reset) CancelModelRead();
         bool switched=reset || piSettings!=piHost;
@@ -149,15 +148,10 @@ public partial class PanelWindow
     }
     private void ModelMenuOpened(object sender,EventArgs e)
     {
-        ModelSearch.Focus();
-        ModelSearch.SelectAll();
+        FocusSearch(ModelSearch);
         if(Models.SelectedItem is {} selected)Models.ScrollIntoView(selected);
     }
     private void ModelMenuClosed(object sender,EventArgs e) => ShowModels();
-    private void SearchModels(object sender,TextChangedEventArgs e)
-    {
-        if (!modelBinding && IsLoaded) ShowModels(keepSearch:true);
-    }
     private void ModelMenuKey(object sender,KeyEventArgs e)
     {
         if(e.Key==Key.Escape)
@@ -220,11 +214,13 @@ public partial class PanelWindow
         SettingsMessage.Text="保存后，下一份计划会沿用原聊天的设置。";
     }
 
+    private InferenceSettings? SelectedSettings => stagedModel is {} model && Efforts.SelectedItem is Depth level
+        ? new(model==Inherit?null:model.Model,level.Value) : null;
+
     private void EffortChanged(object sender,SelectionChangedEventArgs e)
     {
-        if(modelBinding || !IsLoaded || Efforts.SelectedItem is not Depth level || stagedModel is null)return;
-        bool dirty=(stagedModel==Inherit?null:stagedModel.Model)!=saved.Model || level.Value!=saved.Effort;
-        SettingsMessage.Text=dirty?"设置已更改，保存后对新计划生效。":"与已保存的默认值一致。";
+        if(modelBinding || !IsLoaded || SelectedSettings is not {} setting)return;
+        SettingsMessage.Text=setting!=saved?"设置已更改，保存后对新计划生效。":"与已保存的默认值一致。";
     }
 
     private void ShowDepths(CodexModelChoice? model,string? selected)
@@ -265,11 +261,10 @@ public partial class PanelWindow
 
     private async void SaveSettings(object sender,RoutedEventArgs e)
     {
-        if (!modelLoaded || settingsFolder is not {} folder || stagedModel is not CodexModelChoice choice || Efforts.SelectedItem is not Depth depth) return;
+        if (!modelLoaded || settingsFolder is not {} folder || stagedModel is not {} choice || SelectedSettings is not {} setting) return;
         if (choice!=Inherit && !choices.Contains(choice)) {SettingsMessage.Text="请从本次宿主返回的清单重新选择模型。";return;}
-        if (choice!=Inherit && depth.Value is {} requested && !choice.Efforts.Contains(requested))
+        if (choice!=Inherit && setting.Effort is {} requested && !choice.Efforts.Contains(requested))
         {SettingsMessage.Text="所选模型当前未返回这个推理档位，请重新选择。";return;}
-        var setting=new InferenceSettings(choice==Inherit?null:choice.Model,depth.Value);
         bool pi=piSettings,update=!pi && ApplyDraft.IsEnabled && ApplyDraft.IsChecked==true;
         try
         {
@@ -313,7 +308,6 @@ public partial class PanelWindow
                 var p=panel.Status(run);
                 editingDraft=Editable(run with {Revision=p.Revision},p);
                 ApplyDraft.IsEnabled=editingDraft is not null;
-                ApplyDraft.Visibility=Visible(ApplyDraft.IsEnabled);
             }
             await LoadModelsAsync();
         }

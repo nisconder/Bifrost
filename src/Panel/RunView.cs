@@ -52,6 +52,9 @@ internal sealed class RunView(PlanProgress p)
     internal readonly Dictionary<string,ChatWork> Work=p.Chat.Work.ToDictionary(w=>w.TaskId);
     internal readonly Dictionary<string,WorkStatus> Assigned=(p.Tasks??[]).ToDictionary(t=>t.Task.Id);
     private readonly ILookup<string,ChatDelivery> deliveries=p.Deliveries.ToLookup(d=>d.Agent);
+    private ILookup<string,TaskReview>? reviews;
+    internal TaskReview? Review(string id)=>(reviews??=(p.Activity?.Revisions??[])
+        .Where(v=>v.Review is not null).ToLookup(v=>v.TaskId,v=>v.Review!))[id].LastOrDefault();
     internal ChatDelivery? Peer(string agent)=>deliveries[agent].FirstOrDefault();
 
     internal static string[] TargetHosts(PlanProgress? plan) =>
@@ -83,10 +86,9 @@ internal sealed class RunView(PlanProgress p)
         string label=stage switch
         {
             "draft"=>"待确认","offline"=>"离线","question"=>"待答复","desktop_turn_required"=>"待接入",
-            "complete"=>"已交付","error"=>"读取失败","blocked"=>"阻塞","overdue"=>"待检查",
+            "complete"=>"已交付","error"=>"读取失败","blocked"=>"阻塞","overdue"=>"待检查","ready" when resume=>"待续办",
             "working"=>"已领取","approved" or "queued"=>"排队中","waiting" or "ready" or "sent"=>"待领取",_=>"未完成"
         };
-        if (stage=="ready" && resume) label="待续办";
         int done=work.Count(w=>w.State=="已交付" && (!owners.TryGetValue(w.TaskId,out var owner) || Verified(owner,w.CompletionEvent)));
         if (done<work.Count(w=>w.State=="已交付")){stage="blocked";label="待核对";}
         var last=(p.Activity?.LastActions??[]).Select(a=>a.At)
@@ -117,16 +119,16 @@ internal sealed class RunView(PlanProgress p)
                 $"计划由 {Host(receipt.ExpectedHost)}（{receipt.Owner}）交付，回执来自 {Host(receipt.SubmittedFrom??"未知宿主")}（{receipt.SubmittedBy??"未署名"}）。":null;
             if(mismatch)status="阻塞";
             var delivered=state?.DeliveryAt<ready?null:state?.DeliveryAt;
+            var review=Review(t.Id);
             var label=status switch
             {
                 "阻塞" when mismatch=>"署名待核对",
                 "待原负责人续办"=>"待续办",
+                "待领取" when review is not null=>"退回待修",
+                "已领取" when review is not null=>"返工中",
                 "待领取" when delivered is not null && state?.DeliveryState=="sent"=>"已投递 · 待领",
                 _=>status
             };
-            var review=p.Activity?.Revisions.LastOrDefault(r=>r.TaskId==t.Id && r.Review is not null)?.Review;
-            if (review is not null && status=="待领取")label="退回待修";
-            if (review is not null && status=="已领取")label="返工中";
             string? detail=mismatch?"回执与原负责人或宿主不匹配":status=="等待依赖"?"等待 "+string.Join("、",t.DependsOn??[]):
                 status=="待领取" && review is not null?"原任务已退回，等待修订":
                 state?.LastAction?.Kind=="question" && status=="阻塞"?"已提问，等待答复":state?.Blocker??state?.LastAction?.Kind switch
@@ -179,23 +181,21 @@ internal sealed class RunView(PlanProgress p)
         Add(task?.Timing?.Claimed,row.Owner+" 已领取任务","blue");
         if(row.OwnershipIssue is not null)Add(task?.Timing?.Completed,"交付署名待核对","red");
         else Add(task?.Timing?.Completed,row.Owner+" 已提交交付回执","green");
-        if (peer?.Pi is {} pi)
+        if (peer?.Pi?.Receipts?.GetValueOrDefault(row.Id) is {} receipt)
         {
-            if (pi.Receipts?.GetValueOrDefault(row.Id) is {} receipt)
-            {
-                if (receipt.FirstAt is {} first) receipts.Add(new(first,null,"Pi 已收到派工","blue"));
-                receipts.Add(new(receipt.At,null,receipt.FirstAt is null?"Pi 已收到派工":"Pi 已收到续办通知","blue"));
-            }
+            if (receipt.FirstAt is {} first) receipts.Add(new(first,null,"Pi 已收到派工","blue"));
+            receipts.Add(new(receipt.At,null,receipt.FirstAt is null?"Pi 已收到派工":"Pi 已收到续办通知","blue"));
         }
-        else if (peer?.SentAt is {} sent && (task?.Timing?.Ready?.Time is not {} start || sent>=start))
+        if (peer is {Pi:null, SentAt:{} sent} && (task?.Timing?.Ready?.Time is not {} start || sent>=start))
             receipts.Add(new(sent,null,"已投递到目标聊天","blue"));
         if (peer?.GrokDesktop is {} seen && (task?.Timing?.Ready?.Time is not {} ready || seen.At>=ready))
             receipts.Add(new(seen.At,null,DesktopAction(seen)));
         if (peer?.StartDenied is {} denied) receipts.Add(new(denied.At,null,"宿主拒绝接单请求","red",denied.Server+"/work_start"));
         string Name(string id)=>id==row.Role?row.Owner:id==p.Coordinator?Host(p.CoordinatorHost??id):Host(Peer(id)?.Host??id);
+        var seenEvents=receipts.Select(r=>r.Event).ToHashSet();
         foreach(var action in actions)
         {
-            if(receipts.Any(r=>r.Event==action.Event))continue;
+            if(!seenEvents.Add(action.Event))continue;
             string who=Name(action.Actor);
             var entry=action.Kind switch
             {
