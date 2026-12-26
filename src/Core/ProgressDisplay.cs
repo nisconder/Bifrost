@@ -43,11 +43,10 @@ internal sealed partial class DispatchCatalog
             ? new DispatchCatalog(root,true).ReportedFolders(chat) : null;
         if (paths is null) return "AGY 原对话尚无宿主工作区回执。工程路径来自计划。";
         if (paths.Length==0) return "AGY 原对话报告未挂载工程目录，文件操作可能需要单独授权。";
-        foreach (string path in paths)
-            if (CoversWorkspace(path,folder)) return "AGY 原对话的工作区覆盖本工程："+path;
-        foreach (string path in paths)
-            if (MalformedDriveUnc(path))
-                return $"AGY 原聊天报告无效工作目录 {path}。本次计划的工程 URI 为 {new Uri(folder).AbsoluteUri}。等待宿主重新挂载原聊天。";
+        if (paths.FirstOrDefault(path=>CoversWorkspace(path,folder)) is {} covered)
+            return "AGY 原对话的工作区覆盖本工程："+covered;
+        if (paths.FirstOrDefault(MalformedDriveUnc) is {} invalid)
+            return $"AGY 原聊天报告无效工作目录 {invalid}。本次计划的工程 URI 为 {new Uri(folder).AbsoluteUri}。等待宿主重新挂载原聊天。";
         return "AGY 原对话的工作区不包含本工程。宿主报告的目录为 "+string.Join("、",paths);
     }
 
@@ -86,9 +85,12 @@ internal sealed partial class DispatchCatalog
         catch (Exception e) when (e is SqliteException or IOException) { return default; }
     }
 
-    internal ProgressDisplay DescribeProgress(PlanProgress p) => Read(tx=>DescribeProgress(p,tx));
-    private ProgressDisplay DescribeProgress(PlanProgress p,SqliteTransaction tx)
+    internal static WorkStatus? ActiveWork(IEnumerable<WorkStatus> tasks) =>
+        tasks.FirstOrDefault(t=>t.State=="running") ?? tasks.FirstOrDefault(t=>t.State=="queued" && t.Timing?.Ready is not null);
+
+    internal ProgressDisplay DescribeProgress(PlanProgress p,SqliteTransaction? tx=null,ILookup<string,WorkStatus>? byOwner=null)
     {
+        if (tx is null) return Read(snapshot=>DescribeProgress(p,snapshot,byOwner));
         string path=Path.Combine(root,"status",Origin+"-"+p.DraftId+".html");
         // The first history row is also the current catalog revision.
         long? catalogRev=null;
@@ -102,8 +104,9 @@ internal sealed partial class DispatchCatalog
         string? access=null;
         if (Origin=="antigravity" && HasSchema(tx,"sandbox_receipts"))
         {
-            string? actual=(string?)Scalar(tx,"SELECT policy FROM sandbox_receipts WHERE draft=$p0",p.DraftId);
-            bool granted=HasRow(tx,"SELECT 1 FROM run_workspace_access WHERE draft=$p0",p.DraftId);
+            var (actual,granted)=Select(tx,"""
+                SELECT (SELECT policy FROM sandbox_receipts WHERE draft=$p0),EXISTS(SELECT 1 FROM run_workspace_access WHERE draft=$p0)
+                """,r=>(Optional(r,0),r.GetBoolean(1)),p.DraftId).Single();
             access=(actual,granted) switch
             {
                 ("workspaceWrite",_)=>"Codex 宿主已确认工程可写",
@@ -117,41 +120,36 @@ internal sealed partial class DispatchCatalog
             new(stage,headline,next,problem,path,history,access,AntigravityWorkspace(p),eventRev,catalogRev??0);
         if (IsEffectivelyComplete(p)) return View("complete","原作者已交付全部任务","可在发起聊天查收结果，并在下方核对各项提交事件。");
         if (p.State=="draft") return View("draft","计划待确认","在发起聊天确认这版分工后开始派工。");
-        var refused=p.Deliveries.FirstOrDefault(d=>d.StartDenied is not null);
-        if (refused?.StartDenied is {} denial)
+        if (p.Deliveries.Find(d=>d.StartDenied is not null) is {StartDenied:{} denial} refused)
             return View("blocked",refused.Agent+" 的接单请求已被 Antigravity 拒绝",
                 "请在原聊天所属工程核对工具权限。授权生效后，协调方"+(p.SidecarOnline?"可用原票重试。":"需恢复派工服务，再用原票重试。"),
                 $"Antigravity 于 {denial.At.ToLocalTime():yyyy-MM-dd HH:mm:ss zzz} 拒绝了 mcp({denial.Server}/work_start)（宿主记录第 {denial.HostStep} 步）。本次请求已结束。");
-        var settings=p.Deliveries.FirstOrDefault(d=>d.State=="settings_blocked");
+        var settings=p.Deliveries.Find(d=>d.State=="settings_blocked");
         if (settings?.Host=="antigravity") return View("blocked",settings.Agent+" 的目标工程待核对",
             "创建聊天前已暂停。工程登记匹配后可重试原票据。",settings.Detail);
         if (settings is not null) return View("blocked",settings.Agent+" 的模型或推理深度待匹配","原任务保留，可在设置匹配后重试原票据。",settings.Detail);
-        var issue=p.Deliveries.FirstOrDefault(d=>d.State=="uncertain" || (d.State=="started" && d.TurnInterrupted));
-        if (issue is not null) return View("blocked",issue.Agent+(issue.State=="started"?" 已领取，工作回合中断":" 的投递待核实"),
-            "协调方核对原聊天和最后一次接单回执，排除障碍后续接同一张票据。",issue.Detail??"尚未得到目标聊天的确定回执。");
-        var question=p.Activity?.Questions.FirstOrDefault(q=>q.AnswerEvent is null);
-        if (question is not null) return View("question",question.Question.TaskId+" 等待 "+question.Question.To+" 答复",
-            "问题已留在原任务，收到答复后由负责人续办。",question.Question.Question);
+        if (p.Deliveries.Find(d=>d.State=="uncertain" || (d.State=="started" && d.TurnInterrupted)) is {} issue)
+            return View("blocked",issue.Agent+(issue.State=="started"?" 已领取，工作回合中断":" 的投递待核实"),
+                "协调方核对原聊天和最后一次接单回执，排除障碍后续接同一张票据。",issue.Detail??"尚未得到目标聊天的确定回执。");
+        if (p.Activity?.Questions.Find(q=>q.AnswerEvent is null)?.Question is {} question)
+            return View("question",question.TaskId+" 等待 "+question.To+" 答复","问题已留在原任务，收到答复后由负责人续办。",question.Question);
         if (p.Activity?.AwaitingFinishPermission is {Length:>0} pending)
             return View("blocked","交付权限待处理","由原作者的宿主处理授权，原任务保留。",string.Join("、",pending));
-        var blockedTask=p.Tasks?.FirstOrDefault(t=>t.State=="blocked");
-        if (blockedTask is not null)
+        if (p.Tasks?.Find(t=>t.State=="blocked") is {} blockedTask)
             return View("blocked",blockedTask.Task.Id+" 已阻塞，等待 "+blockedTask.Task.Assignee+" 处理",
                 "原任务保留，解除阻塞后由负责人续办。",blockedTask.Result);
         if (!p.SidecarOnline && p.Deliveries.Any(d=>HarnessHost.Describe(d.Host).NativeChatWake && d.State!="complete"))
             return View("offline","派工服务离线","保留原票据。服务恢复后继续处理。","派工服务未报告心跳。");
         // A previously closed dispatch may still be queued for reconciliation after its original
         // worker has picked up new work. A task claim is stronger evidence than the wake queue.
-        bool IsWorking(string agent)=>p.Tasks?.Any(t=>t.Task.Assignee==agent && t.State=="running")==true;
-        var queued=p.Deliveries.FirstOrDefault(d=>d.State=="queued" && !IsWorking(d.Agent));
-        if (queued is not null) return View("queued","等待向 "+queued.Agent+" 派工",
-            queued.WaitingForDraft is null?"服务会自动投递并等待接单回执。":"同一目标聊天有前序运行，结束后自动投递。",queued.Detail);
-        foreach (var d in p.Deliveries.Where(d=>d.Pi is not null))
+        byOwner??=(p.Tasks??[]).ToLookup(t=>t.Task.Assignee);
+        bool IsWorking(string agent)=>byOwner[agent].Any(t=>t.State=="running");
+        if (p.Deliveries.Find(d=>d.State=="queued" && !IsWorking(d.Agent)) is {} queued)
+            return View("queued","等待向 "+queued.Agent+" 派工",
+                queued.WaitingForDraft is null?"服务会自动投递并等待接单回执。":"同一目标聊天有前序运行，结束后自动投递。",queued.Detail);
+        foreach (var d in p.Deliveries)
         {
-            var route=d.Pi!;
-            var work=p.Tasks?.FirstOrDefault(w=>w.Task.Assignee==d.Agent && w.State=="running")
-                ??p.Tasks?.FirstOrDefault(w=>w.Task.Assignee==d.Agent && w.State=="queued" && w.Timing?.Ready is not null);
-            if (work is null) continue;
+            if (d.Pi is not {} route || ActiveWork(byOwner[d.Agent]) is not {} work) continue;
             string label=work.Task.Id+" · Pi ";
             string chat="原会话 "+route.Chat+"。";
             if (d.Detail is not null || route.State is "error" or "launch_timeout")
@@ -161,8 +159,7 @@ internal sealed partial class DispatchCatalog
             if (work.State=="queued" && d.SentAt is null)
                 return View("queued",label+"待领取",chat+(route.State=="busy"?"当前回合结束后自动投递。":"等待 Pi 接收派工。"));
         }
-        var sending=p.Deliveries.FirstOrDefault(d=>!IsWorking(d.Agent) &&
-            (d.State is "sent" or "sending" || (d.State=="awaiting_join" && d.Pi is null)));
+        var sending=p.Deliveries.Find(d=>(d.State is "sent" or "sending" || d.State=="awaiting_join" && d.Pi is null) && !IsWorking(d.Agent));
         if (sending?.State=="awaiting_join" && sending.Host=="grok-build")
         {
             if(sending.GrokStandbyChat is not null || sending.GrokDesktop?.Stage is "session" or "offered" or "joined")
@@ -179,17 +176,16 @@ internal sealed partial class DispatchCatalog
                 "协调方核对原聊天与队列，确认尚未接单后可重试原票据。",sending.Detail);
         if (sending is not null) return View("waiting",sending.State=="sent"?"已投递，等待 "+sending.Agent+" 接单":"正在等待 "+sending.Agent+" 的接单回执",
             "收到目标宿主的真实接单事件后更新。",sending.Detail);
-        var current=p.Tasks?.FirstOrDefault(t=>t.State=="running");
-        if (current is not null) return View("working",current.Task.Assignee+" 已领取 "+current.Task.Id,"等待原作者提交，交付后通知发起聊天。");
-        var ready=p.Tasks?.FirstOrDefault(t=>t.State=="queued" && t.Timing?.Ready is not null);
+        var ready=ActiveWork(p.Tasks??[]);
+        if (ready is {State:"running",Task:var current}) return View("working",current.Assignee+" 已领取 "+current.Id,"等待原作者提交，交付后通知发起聊天。");
         if (ready?.Timing?.Claimed is {} claim)
             return View("ready",ready.Task.Id+" 等待原负责人 "+ready.Task.Assignee+" 续办",
                 "首次领取事件 #"+claim.Event+"。最近动作与上一次阻塞可在本项详情中查看。");
         if (ready is not null) return View("ready",ready.Task.Id+" 已解锁，等待 "+ready.Task.Assignee+" 领取",
             "就绪事件 #"+ready.Timing!.Ready!.Event+" 已提交。其他负责人可同时领取自己的就绪任务。");
-        var waitingTask=p.Tasks?.FirstOrDefault(t=>t.State=="queued");
-        if (waitingTask is not null) return View("working","等待 "+waitingTask.Task.Id+" 的前置依赖完成","依赖提交后自动解锁并通知对应负责人。");
-        return View("working","已接单，等待下一项任务","任务按原计划的依赖顺序领取。");
+        return p.Tasks?.Find(t=>t.State=="queued") is {} waitingTask
+            ? View("working","等待 "+waitingTask.Task.Id+" 的前置依赖完成","依赖提交后自动解锁并通知对应负责人。")
+            : View("working","已接单，等待下一项任务","任务按原计划的依赖顺序领取。");
     }
 
     // Explicit recovery and panel requests surface failures. Background writers only log transient errors.

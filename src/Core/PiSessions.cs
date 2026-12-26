@@ -207,7 +207,7 @@ internal sealed class PiSessions : SqliteStore
             """,[..key,chat,Folder(folder),Now-LiveMs,Now-LaunchMs]);
     });
 
-    internal static ChatDelivery Describe(string root,string origin,PlanProposal draft,ChatDelivery delivery,List<WorkStatus>? tasks,ReadySignal? signal)
+    internal static ChatDelivery Describe(string root,string origin,PlanProposal draft,ChatDelivery delivery,IEnumerable<WorkStatus> own,ReadySignal? signal)
     {
         var target=draft.Content.Target(delivery.Agent);
         if (draft.Content.Workspace is not {} folder || target.ConversationId is not {} chat) return delivery;
@@ -223,10 +223,9 @@ internal sealed class PiSessions : SqliteStore
                 WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND chat=$p3 ORDER BY at DESC,rowid DESC
                 """,r=>new PiReceipt(r.GetString(0),r.GetInt64(1),Timestamp(r,2),Optional(r,3),Optional(r,4),Optional(r,5))
                     { ReportedWorkspace=Optional(r,6) },origin,draft.DraftId,delivery.Agent,chat);
-            var own=tasks?.Where(t=>t.Task.Assignee==delivery.Agent).ToList()??[];
             // Retain the initial handoff for the timeline. A reply, new dependency or rework needs a new receipt.
             var active=own.FirstOrDefault(t=>t.Task.Id==signal?.Task && t.State is "queued" or "running")
-                ??own.FirstOrDefault(t=>t.State=="running")??own.FirstOrDefault(t=>t.State=="queued" && t.Timing?.Ready is not null);
+                ??DispatchCatalog.ActiveWork(own);
             long boundary=signal is not null && signal.Task==active?.Task.Id ? signal.Sequence : active?.Timing?.Ready?.Event??0;
             var ready=own.ToDictionary(t=>t.Task.Id,t=>t.Timing?.Ready?.Event??long.MaxValue);
             var latest=receipts.Where(r=>ready.TryGetValue(r.Task,out var seq) && seq<=r.Signal)

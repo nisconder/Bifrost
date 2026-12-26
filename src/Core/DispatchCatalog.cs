@@ -413,18 +413,19 @@ internal sealed partial class DispatchCatalog : SqliteStore
         var draft=snapshot is null?ReadDraft(id):ReadDraft(snapshot,id);
         var board=draft.State is "running" or "complete"?Board(draft,snapshot is not null):null;
         var (tasks,handoff,activity)=board?.DispatchWork(draft.Content)??default;
-        var open=tasks?.Where(t=>t.State!="done").Select(t=>t.Task.Assignee).ToHashSet();
-        bool done=open is {Count:0} && handoff?.AllSubmittedByOwners==true;
+        var byOwner=tasks?.ToLookup(t=>t.Task.Assignee);
+        bool? open=tasks?.Exists(t=>t.State!="done");
+        bool done=open==false && handoff?.AllSubmittedByOwners==true;
         if (snapshot is null && board is not null)
         {
             if (draft.State=="running" && done) Complete(draft.DraftId,board);
-            else if (open?.Count>0) ReopenPending(draft,board);
+            else if (open==true) ReopenPending(draft,board);
         }
 
         PlanProgress ReadProgress(SqliteTransaction tx)
         {
             var view=snapshot is null?ReadDraft(tx,id):draft;
-            if (view.State=="complete" && open?.Count>0) view=view with {State="running"};
+            if (view.State=="complete" && open==true) view=view with {State="running"};
             if (view.State=="running" && done) view=view with {State="complete"};
             // Read optional receipts in the same row, even on catalogs from before their introduction.
             var tables=Select(tx,"SELECT name FROM sqlite_master",r=>r.GetString(0)).ToHashSet();
@@ -450,7 +451,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
                     var target=targets[agent].Single();
                     bool native = HarnessHost.Describe(target.Host).NativeChatWake;
                     bool joined=members?.Contains(new(agent,target.Host))==true;
-                    if (state=="complete" && view.State=="running" && open?.Contains(agent)==true) state="queued";
+                    if (state=="complete" && view.State=="running" && byOwner?[agent].Any(t=>t.State!="done")==true) state="queued";
                     if (!native && state=="awaiting_join" && joined) state="started";
                     bool dedicated = IsDedicated(chat);
                     string? title=(dedicated?chat:Optional(r,5)) is {} destination
@@ -485,10 +486,10 @@ internal sealed partial class DispatchCatalog : SqliteStore
         }
         if (progress.Deliveries.Any(d=>d.Host=="pi"))
             progress=progress with { Deliveries=progress.Deliveries.Select(d=>d.Host=="pi"?
-                PiSessions.Describe(root,Origin,draft,d,progress.Tasks,progress.State=="running"?board?.PiReady(d.Agent):null):d).ToList() };
+                PiSessions.Describe(root,Origin,draft,d,byOwner?[d.Agent]??[],progress.State=="running"?board?.PiReady(d.Agent):null):d).ToList() };
         if (Peer=="codex" && draft.Content.PiCoordinatorSession is {} piSession && draft.Content.Workspace is {} folder)
             progress=progress with { SidecarOnline=progress.SidecarOnline || PiSessions.Online(root,folder,piSession) };
-        return progress with { Display=snapshot is null?DescribeProgress(progress):DescribeProgress(progress,snapshot) };
+        return progress with { Display=DescribeProgress(progress,snapshot,byOwner) };
     }
 
     internal void SignalQueue()
