@@ -17,7 +17,10 @@ public partial class PanelWindow : Window
     private sealed record FolderOption(string? Path,string Name);
     private sealed record Dependency(string Id,string Caption);
     private sealed record Exchange(string Task,string Asker,string Asked,string Question,string Answerer,
-        string Answered,string Answer,string Status,string Tone);
+        string Answered,string Answer,string Status,string Tone)
+    {
+        public string Caption=>Task+"   ·   "+Asked;
+    }
     private static readonly HostOption[] Hosts=[new("codex","Codex"),new("antigravity","Antigravity"),new("pi","Pi Agent"),new("grok-build","Grok 桌面")];
     private readonly Dictionary<(string,string),string> inspected=[];
     private ProjectPanel panel;
@@ -321,12 +324,7 @@ public partial class PanelWindow : Window
         QuestionsTab.Visibility=Visible(rows.Count>0);
         QuestionCount.Text="问答   "+rows.Count;
         SetItems(Conversations,rows);
-        if(rows.FirstOrDefault() is {} top)
-        {
-            AskerMark.Host=top.Asker;AnswererMark.Host=top.Answerer;
-            AskerCaption.Text=top.Task+"   ·   "+top.Asked;AnswererCaption.Text=top.Answered;
-            AskBrief.Text=top.Question;AnswerBrief.Text=top.Answer;
-        }
+        ConversationPreview.DataContext=rows.FirstOrDefault();
         ResizePreview();
     }
 
@@ -349,19 +347,18 @@ public partial class PanelWindow : Window
             visible=visible.Where(t=>terms.All(word=>Contains(t.Name+" "+t.State+" "+t.Role,word))).ToList();
         ClearWork.Visibility=Visible(WorkSearch.Text.Length>0);
         TaskCount.Text="工作项   "+CountLabel(visible.Count,tasks.Count);
-        CompactCount.Text=tasks.Count(t=>t.State=="已交付")+" / "+tasks.Count+" 已交付";
+        CompactCount.Text=$"{tasks.Count-pending.Count} / {tasks.Count} 已交付";
         NoWork.Visibility=Visible(visible.Count==0);
         LayoutTaskTable();
         EmptyTaskText.Text=run?.Issue??(terms.Length>0?"没有匹配的工作项。试试其他任务号或负责人。":
             RunSearch.Text.Length>0||Filter!="all"?"试试其他关键词，或清除左侧筛选。":"在发起聊天确认分工后，任务会显示在这里。");
-        var current=desired??(run is not null && inspected.TryGetValue((run.Origin,run.Id),out var savedTask)?savedTask:null);
+        var current=desired??(run is null?null:inspected.GetValueOrDefault((run.Origin,run.Id)));
         var picked=visible.FirstOrDefault(w=>w.Id==current)??RunView.Focus(visible);
         workBinding=true;
         try
         {
             bool changed=SetItems(WorkRows,visible);
-            if (changed) CompactPicker.ItemsSource=visible;
-            WorkRows.SelectedValue=CompactPicker.SelectedValue=picked?.Id;
+            WorkRows.SelectedValue=picked?.Id;
             if (picked is not null && (changed || desired is not null))WorkRows.ScrollIntoView(picked);
         }
         finally {workBinding=false;}
@@ -390,10 +387,9 @@ public partial class PanelWindow : Window
         if(p is null || row is null || run is null)return;
         string key=run.Origin+"/"+run.Id+"/"+row.Id;
         if(key!=inspectorKey){Brief.IsExpanded=false;inspectorKey=key;InspectorScroll.ScrollToTop();}
-        var work=p.Tasks?.FirstOrDefault(t=>t.Task.Id==row.Id);
-        var task=work?.Task??p.Proposal?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
+        var task=view!.Assigned.GetValueOrDefault(row.Id)?.Task??p.Proposal?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
         var planned=p.Division?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
-        var detail=view!.Work.GetValueOrDefault(row.Id);
+        var detail=view.Work.GetValueOrDefault(row.Id);
         var peer=view.Peer(row.Role);
         InspectId.Text=row.Id+"   /   "+row.Label;InspectTitle.Text=row.Title;
         InspectMark.Host=row.Host;
@@ -445,13 +441,7 @@ public partial class PanelWindow : Window
     {
         if(workBinding || WorkRows.SelectedItem is not TaskLine row || currentRun is not {} run)return;
         inspected[(run.Origin,run.Id)]=row.Id;
-        CompactPicker.SelectedValue=row.Id;
         ShowTask(row);
-    }
-    private void CompactChanged(object sender,SelectionChangedEventArgs e)
-    {
-        if(!workBinding && CompactPicker.SelectedValue is string id && !Equals(WorkRows.SelectedValue,id))
-            WorkRows.SelectedValue=id;
     }
     private void SelectTask(string? id)
     {

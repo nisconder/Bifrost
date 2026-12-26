@@ -50,7 +50,7 @@ internal sealed class RunView(PlanProgress p)
 {
     internal PlanProgress Status=>p;
     internal readonly Dictionary<string,ChatWork> Work=p.Chat.Work.ToDictionary(w=>w.TaskId);
-    private readonly Dictionary<string,WorkStatus> assigned=(p.Tasks??[]).ToDictionary(t=>t.Task.Id);
+    internal readonly Dictionary<string,WorkStatus> Assigned=(p.Tasks??[]).ToDictionary(t=>t.Task.Id);
     private readonly ILookup<string,ChatDelivery> deliveries=p.Deliveries.ToLookup(d=>d.Agent);
     internal ChatDelivery? Peer(string agent)=>deliveries[agent].FirstOrDefault();
 
@@ -104,7 +104,7 @@ internal sealed class RunView(PlanProgress p)
         return tasks.Select(t=>
         {
             var state=Work.GetValueOrDefault(t.Id);
-            var ready=assigned.GetValueOrDefault(t.Id)?.Timing?.Ready?.Time;
+            var ready=Assigned.GetValueOrDefault(t.Id)?.Timing?.Ready?.Time;
             var delivery=Peer(t.Assignee);
             string? host=state?.Host??delivery?.Host??p.Proposal?.Targets.FirstOrDefault(a=>a.Agent==t.Assignee)?.Host;
             host??=t.Assignee==(p.Coordinator??p.Proposal?.Coordinator)?p.CoordinatorHost??origin:null;
@@ -168,7 +168,7 @@ internal sealed class RunView(PlanProgress p)
 
     internal List<TaskReceipt> Receipts(TaskLine row,IEnumerable<ObservedWork> actions)
     {
-        var task=assigned.GetValueOrDefault(row.Id);
+        var task=Assigned.GetValueOrDefault(row.Id);
         var peer=Peer(row.Role);
         var receipts=new List<TaskReceipt>();
         void Add(WorkMoment? m,string text,string tone)
@@ -223,7 +223,7 @@ internal sealed class RunView(PlanProgress p)
         // A previous delivery to the same chat cannot acknowledge a newly appended task.
         var focus=Focus(jobs);
         var peer=focus is null?null:Peer(focus.Role);
-        var timing=focus is null?null:assigned.GetValueOrDefault(focus.Id)?.Timing;
+        var timing=focus is null?null:Assigned.GetValueOrDefault(focus.Id)?.Timing;
         var row=focus is null?null:Work.GetValueOrDefault(focus.Id);
         bool claimed=focus?.State is "已领取" or "已交付" || focus?.State=="阻塞" && timing?.Claimed is not null;
         bool sentHere=row?.DeliveryAt is {} at && (timing?.Ready is null || at>=timing.Ready.Time);

@@ -220,22 +220,22 @@
                                                 <TextBlock Text="最近问答" FontWeight="SemiBold"/>
                                             </DockPanel>
                                             <DockPanel Margin="0,0,0,10">
-                                                <b:AgentMark x:Name="AskerMark" Width="24" Height="24" Margin="0,1,10,0" VerticalAlignment="Top"/>
+                                                <b:AgentMark x:Name="AskerMark" Host="{Binding Asker}" Width="24" Height="24" Margin="0,1,10,0" VerticalAlignment="Top"/>
                                                 <StackPanel>
-                                                    <TextBlock x:Name="AskerCaption" Style="{StaticResource Caption}" FontWeight="SemiBold"/>
-                                                    <TextBlock x:Name="AskBrief" Foreground="#42516B" MaxHeight="38" LineHeight="19" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+                                                    <TextBlock x:Name="AskerCaption" Text="{Binding Caption}" Style="{StaticResource Caption}" FontWeight="SemiBold"/>
+                                                    <TextBlock x:Name="AskBrief" Text="{Binding Question}" Foreground="#42516B" MaxHeight="38" LineHeight="19" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
                                                 </StackPanel>
                                             </DockPanel>
                                             <DockPanel>
-                                                <b:AgentMark x:Name="AnswererMark" Width="24" Height="24" Margin="0,1,10,0" VerticalAlignment="Top"/>
+                                                <b:AgentMark x:Name="AnswererMark" Host="{Binding Answerer}" Width="24" Height="24" Margin="0,1,10,0" VerticalAlignment="Top"/>
                                                 <StackPanel>
-                                                    <TextBlock x:Name="AnswererCaption" Style="{StaticResource Caption}" FontWeight="SemiBold"/>
-                                                    <TextBlock x:Name="AnswerBrief" Foreground="#42516B" MaxHeight="38" LineHeight="19" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
+                                                    <TextBlock x:Name="AnswererCaption" Text="{Binding Answered}" Style="{StaticResource Caption}" FontWeight="SemiBold"/>
+                                                    <TextBlock x:Name="AnswerBrief" Text="{Binding Answer}" Foreground="#42516B" MaxHeight="38" LineHeight="19" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
                                                 </StackPanel>
                                             </DockPanel>
                                         </StackPanel>
                                     </Border>
-                                    <ListBox x:Name="WorkRows" AutomationProperties.Name="任务列表" SelectedValuePath="Id" SelectionChanged="TaskChanged" Margin="7,0,6,8"
+                                    <ListBox x:Name="WorkRows" AutomationProperties.Name="任务列表" SelectedValuePath="Id" SelectionChanged="TaskChanged" IsSynchronizedWithCurrentItem="True" Margin="7,0,6,8"
                                         ItemContainerStyle="{StaticResource ListRow}">
                                         <ListBox.ItemTemplate><DataTemplate>
                                             <Grid ToolTip="{Binding Title}">
@@ -267,7 +267,8 @@
                             <DockPanel x:Name="CompactRow" Visibility="Collapsed" VerticalAlignment="Center">
                                 <TextBlock x:Name="CompactCount" Style="{StaticResource Section}" Margin="1,0,14,0"/>
                                 <ComboBox x:Name="CompactPicker" AutomationProperties.Name="选择工作项" Background="White" BorderBrush="#D7DEF0"
-                                          Foreground="#35436A" SelectedValuePath="Id" SelectionChanged="CompactChanged" TextSearch.TextPath="Name"
+                                          Foreground="#35436A" SelectedValuePath="Id" TextSearch.TextPath="Name"
+                                          ItemsSource="{Binding ItemsSource,ElementName=WorkRows}" IsSynchronizedWithCurrentItem="True"
                                           MaxDropDownHeight="230" Tag="tasks">
                                     <ComboBox.ItemTemplate><DataTemplate>
                                         <TextBlock Text="{Binding Name}" Style="{StaticResource Single}" Foreground="#35436A" ToolTip="{Binding Title}"/>
