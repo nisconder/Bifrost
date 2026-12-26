@@ -411,35 +411,37 @@ internal sealed partial class DispatchCatalog : SqliteStore
         }
     }
 
-    internal PlanProgress Status(string id,bool readOnly=false)
+    // Read-only views keep the draft, deliveries and page history in one catalog snapshot.
+    // A write-capable caller must release its initial read before reconciling the board.
+    internal PlanProgress Status(string id,bool readOnly=false) =>
+        readOnly ? Read(tx=>Status(id,tx)) : Status(id,null);
+
+    private PlanProgress Status(string id,SqliteTransaction? snapshot)
     {
-        var draft = ReadDraft(id);
-        List<WorkStatus>? tasks=null;
-        OriginalHandoff? handoff=null;
-        RunActivity? activity=null;
-        ProjectStore? board=null;
-        if (draft.State is "running" or "complete")
+        var draft=snapshot is null?ReadDraft(id):ReadDraft(snapshot,id);
+        var board=draft.State is "running" or "complete"?Board(draft,snapshot is not null):null;
+        var (tasks,handoff,activity)=board?.DispatchWork(draft.Content)??default;
+        var open=tasks?.Where(t=>t.State!="done").Select(t=>t.Task.Assignee).ToHashSet();
+        bool done=open is {Count:0} && handoff?.AllSubmittedByOwners==true;
+        if (snapshot is null && board is not null)
         {
-            board=Board(draft,readOnly);
-            (tasks,handoff,activity)=board.DispatchWork(draft.Content);
-            if (!readOnly)
-            {
-                if (draft.State=="running" && handoff.AllSubmittedByOwners && tasks.All(t=>t.State=="done")) Complete(draft.DraftId,board);
-                else if (tasks.Any(t=>t.State!="done")) ReopenPending(draft,board);
-            }
+            if (draft.State=="running" && done) Complete(draft.DraftId,board);
+            else if (open?.Count>0) ReopenPending(draft,board);
         }
-        var progress = Read(tx =>
+
+        PlanProgress ReadProgress(SqliteTransaction tx)
         {
-            var view = ReadDraft(tx,id);
-            if (view.State=="complete" && tasks?.Any(t=>t.State!="done")==true) view=view with {State="running"};
-            if (view.State=="running" && tasks is {Count:>0} && tasks.All(t=>t.State=="done") && handoff?.AllSubmittedByOwners==true)
-                view=view with {State="complete"};
+            var view=snapshot is null?ReadDraft(tx,id):draft;
+            if (view.State=="complete" && open?.Count>0) view=view with {State="running"};
+            if (view.State=="running" && done) view=view with {State="complete"};
             // Read optional receipts in the same row, even on catalogs from before their introduction.
             var tables=Select(tx,"SELECT name FROM sqlite_master",r=>r.GetString(0)).ToHashSet();
             string Receipt(string table,string value,string condition="") => tables.Contains(table)
                 ? $"(SELECT {value} FROM {table} WHERE ticket=w.ticket {condition})" : "NULL";
             string Denial(string column) => Origin=="codex"
                 ? Receipt("start_denials",column,"AND attempt=w.attempts AND w.state IN ('sent','uncertain')") : "NULL";
+            var members=activity?.Members.ToHashSet();
+            var targets=view.Content.Targets.ToLookup(t=>t.Agent);
             var rows=Select(tx,$"""
                 SELECT w.agent,w.chat,w.state,w.attempts,w.detail,d.destination,
                     CASE WHEN w.state='queued' THEN ({EarlierWake} ORDER BY prev.rowid LIMIT 1) END,w.touched,
@@ -453,16 +455,14 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 """,r=>
                 {
                     string agent=r.GetString(0),chat=r.GetString(1),state=r.GetString(2);
-                    var target = view.Content.Target(agent);
+                    var target=targets[agent].Single();
                     bool native = HarnessHost.Describe(target.Host).NativeChatWake;
-                    bool joined = activity?.Members.Any(m => m.Name == agent && m.Host == target.Host) == true;
-                    if (state=="complete" && view.State=="running" && tasks?.Any(t=>t.Task.Assignee==agent && t.State!="done")==true)
-                        state="queued";
+                    bool joined=members?.Contains(new(agent,target.Host))==true;
+                    if (state=="complete" && view.State=="running" && open?.Contains(agent)==true) state="queued";
                     if (!native && state=="awaiting_join" && joined) state="started";
                     bool dedicated = IsDedicated(chat);
-                    string? destination = dedicated ? chat : Optional(r,5);
-                    string? title = destination is null ? null :
-                        TargetTitle(destination,view.Content.Workspace??"",agent,target.Host,target.Slot);
+                    string? title=(dedicated?chat:Optional(r,5)) is {} destination
+                        ? TargetTitle(destination,view.Content.Workspace??"",agent,target.Host,target.Slot) : null;
                     return new ChatDelivery(agent,!native || dedicated ? null : chat,state,r.GetInt32(3),
                         Optional(r,4), title, target.Host, Optional(r,6)) {
                         SentAt = state=="sent" ? Timestamp(r,7) : null,
@@ -474,12 +474,14 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 },view.DraftId);
             var beat = (long?)Scalar(tx,"SELECT beat FROM sidecar WHERE id=1");
             return new PlanProgress(view.DraftId,view.Revision,view.RunProject,view.State,beat >= Now - 15000,rows,view.State=="draft"?view.Content:null,tasks,
-                ContinuationReceipts(tx,view.DraftId),handoff,activity,view.Content.Division,view.Content.Project,view.Content.Workspace,view.Content.Coordinator)
+                rows.Count>0 && tables.Contains("continuations")?ContinuationReceipts(tx,view.DraftId):[],
+                handoff,activity,view.Content.Division,view.Content.Project,view.Content.Workspace,view.Content.Coordinator)
                 { ReasoningEffort=view.Content.ReasoningEffort,Model=view.Content.Model,CoordinatorHost=view.Content.CoordinatorHost,
                     CoordinatorConversationId=view.Content.PiCoordinatorSession ?? (tables.Contains("coordinator_returns")
                         ? (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",view.DraftId) : null) };
-        });
-        if (board is null && progress.State is ("running" or "complete")) return Status(id,readOnly);
+        }
+        var progress=snapshot is null?Read(ReadProgress):ReadProgress(snapshot);
+        if (board is null && progress.State is ("running" or "complete")) return Status(id);
         if (progress.Continuations is { Count:>0 } receipts) board?.InferReceipts(receipts);
         if (progress.Deliveries.Any(d=>d.Host=="grok-build"))
         {
@@ -494,7 +496,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 PiSessions.Describe(root,Origin,draft,d,progress.Tasks,progress.State=="running"?board?.PiReady(d.Agent):null):d).ToList() };
         if (Peer=="codex" && draft.Content.PiCoordinatorSession is {} piSession && draft.Content.Workspace is {} folder)
             progress=progress with { SidecarOnline=progress.SidecarOnline || PiSessions.Online(root,folder,piSession) };
-        return progress with { Display=DescribeProgress(progress) };
+        return progress with { Display=snapshot is null?DescribeProgress(progress):DescribeProgress(progress,snapshot) };
     }
 
     internal void SignalQueue()

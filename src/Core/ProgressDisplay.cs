@@ -86,7 +86,8 @@ internal sealed partial class DispatchCatalog
         catch (Exception e) when (e is SqliteException or IOException) { return default; }
     }
 
-    internal ProgressDisplay DescribeProgress(PlanProgress p) => Read(tx=>
+    internal ProgressDisplay DescribeProgress(PlanProgress p) => Read(tx=>DescribeProgress(p,tx));
+    private ProgressDisplay DescribeProgress(PlanProgress p,SqliteTransaction tx)
     {
         string path=Path.Combine(root,"status",Origin+"-"+p.DraftId+".html");
         // The first history row is also the current catalog revision.
@@ -189,7 +190,7 @@ internal sealed partial class DispatchCatalog
         var waitingTask=p.Tasks?.FirstOrDefault(t=>t.State=="queued");
         if (waitingTask is not null) return View("working","等待 "+waitingTask.Task.Id+" 的前置依赖完成","依赖提交后自动解锁并通知对应负责人。");
         return View("working","已接单，等待下一项任务","任务按原计划的依赖顺序领取。");
-    });
+    }
 
     private static void EnsurePageMetaColumns(SqliteTransaction tx)
     {

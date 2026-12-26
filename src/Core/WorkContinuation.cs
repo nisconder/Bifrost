@@ -94,7 +94,6 @@ internal sealed partial class DispatchCatalog
 
     private static List<ContinuationReceipt> ContinuationReceipts(SqliteTransaction tx,string id)
     {
-        if (!HasRow(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='continuations'")) return [];
         string attempts=!HasColumn(tx,"continuations","attempts")?"0":"c.attempts";
         return Select(tx,$"""
             SELECT w.agent,c.task,c.signal,c.state,c.detail,{attempts} FROM continuations c JOIN wakes w ON w.ticket=c.ticket
