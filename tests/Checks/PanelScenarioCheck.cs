@@ -256,6 +256,9 @@ internal static class PanelScenarioCheck
             }
             finally {File.Move(artifact+".moved",artifact);}
             var outFilter=screen.Control<TextBox>("OutputSearch");
+            outFilter.Text="   ";
+            Check(outputs.Items.Count==2 && screen.Control<Button>("ClearOutput").Visibility==Visibility.Visible,
+                "blank output filter hid file receipts or its clear affordance");
             outFilter.Text="T9 v2.txt";
             Check(outputs.Items.Count==1 && ((DeliveredWork)outputs.Items[0]).IsCurrent,"combined file and task search");
             outFilter.Text="v1.txt";
@@ -266,7 +269,10 @@ internal static class PanelScenarioCheck
             search.Text="T10 "+chat;
             screen.Wait(()=>runs.Items.Count==1 && Equals(work.SelectedValue,"T10"));
             var workSearch=screen.Control<TextBox>("WorkSearch");
-            workSearch.Text="重复 Codex";
+            workSearch.Text="   ";
+            Check(work.Items.Count==3 && screen.Control<Button>("ClearWork").Visibility==Visibility.Visible,
+                "blank work search changed visible rows or hid its clear button");
+            workSearch.Text="  重复   Codex  ";
             Check(work.Items.Count==1 && Task("T9") is not null,"task search did not filter by owner and title");
             workSearch.Text="__missing__";
             Check(work.Items.Count==0 && !screen.Control<Border>("Inspector").IsVisible,"task search left stale inspector");
@@ -290,6 +296,11 @@ internal static class PanelScenarioCheck
             var filter=screen.Control<TextBox>("ModelSearch");
             screen.Click("ModelPicker");
             screen.Wait(()=>menu.IsOpen);
+            int allModels=models.Items.Count;
+            filter.Text="   ";
+            Check(models.Items.Count==allModels && models.SelectedIndex==2 &&
+                screen.Control<Button>("ClearModels").Visibility==Visibility.Collapsed,
+                "blank model search must preserve the selection without activating its filter");
             filter.Text="FAST local";
             Check(models.Items.Count==1 && models.SelectedIndex==-1,"model search changed the selected model");
             screen.Click("ClearModels");
