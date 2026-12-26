@@ -74,10 +74,15 @@ internal sealed partial class DispatchCatalog
         {
             RejectStateIf(!HarnessHost.Describe(target.Host).NativeChatWake,
                 "该宿主通过 MCP project_join 和 work_next 等待任务，尚无原生对话唤醒接口。");
-            ReconcileContinuations(draft,Board(draft),agent);
+            ReconcileWorkers(draft,Board(draft),agent);
         }
         return Status(id);
     }
+
+    private const string Unconfirmed = """
+        draft=$p0 AND (state='awaiting_join' OR (attempts>0 AND state IN ('sending','sent','uncertain')))
+        AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=wakes.ticket AND c.state IN ('queued','sending'))
+        """;
 
     private const string WorkerFilter="w.attempts>0 AND w.chat NOT LIKE 'new:%' AND ($p1 IS NULL OR w.agent=$p1)";
 
@@ -92,25 +97,37 @@ internal sealed partial class DispatchCatalog
                 Optional(r,4),r.GetInt32(5)),id,agent);
     }
 
-    private void ReconcileContinuations(PlanProposal draft,ProjectStore board,string? expediteAgent=null)
+    private void ReconcileWorkers(PlanProposal draft,ProjectStore board,string? expediteAgent=null)
     {
-        var (workers,waiting)=Read(tx=>
+        var (workers,waiting,joined)=Read(tx=>
         {
             var active=Select(tx,$"""
                 SELECT w.ticket,w.agent,COALESCE(i.observed,0) FROM wakes w LEFT JOIN idle_chats i ON i.chat=w.chat
                 WHERE w.draft=$p0 AND {WorkerFilter}
                 """,r=>(Ticket:r.GetString(0),Agent:r.GetString(1),IdleSince:r.GetInt64(2)),draft.DraftId,expediteAgent).ToDictionary(w=>w.Agent);
-            return (active,active.Count==0 ? [] : ContinuationReceipts(tx,draft.DraftId,true,expediteAgent));
+            return (active,active.Count==0 ? [] : ContinuationReceipts(tx,draft.DraftId,true,expediteAgent),
+                expediteAgent is null ? Select(tx,$"SELECT agent FROM wakes WHERE {Unconfirmed}",r=>r.GetString(0),draft.DraftId) : []);
         });
-        if (workers.Count==0) return;
+        if (joined.Count>0)
+        {
+            var members=board.Read(ProjectStore.Members).ToHashSet();
+            var targets=draft.Content.Targets.ToLookup(t=>t.Agent);
+            joined.RemoveAll(a=>!members.Contains(new(a,targets[a].Single().Host)));
+        }
         board.InferReceipts(waiting,includeDenials:true);
         var changes=waiting.Where(r=>r.State is "received" or "permission_blocked");
-        if (changes.Any()) Write(tx=>ExecuteRows(tx,"""
-            UPDATE wakes SET state='started',detail=NULL WHERE ticket=$p0 AND state='queued'
-            AND EXISTS(SELECT 1 FROM continuations WHERE ticket=$p0 AND task=$p1 AND signal=$p2 AND state='queued');
-            UPDATE continuations SET state=$p3,detail=NULL WHERE ticket=$p0 AND task=$p1 AND signal=$p2
-            """,changes.Select(r=>new object[]{workers[r.Agent].Ticket,r.TaskId,r.EventSequence,r.State})));
-
+        // Publish both kinds of acknowledgements in order, under the same catalog write lock.
+        if (joined.Count>0 || changes.Any()) Write(tx=>
+        {
+            ExecuteRows(tx,$"UPDATE wakes SET state='started',detail=NULL WHERE {Unconfirmed} AND agent=$p1",
+                joined.Select(a=>new object[]{draft.DraftId,a}));
+            ExecuteRows(tx,"""
+                UPDATE wakes SET state='started',detail=NULL WHERE ticket=$p0 AND state='queued'
+                AND EXISTS(SELECT 1 FROM continuations WHERE ticket=$p0 AND task=$p1 AND signal=$p2 AND state='queued');
+                UPDATE continuations SET state=$p3,detail=NULL WHERE ticket=$p0 AND task=$p1 AND signal=$p2
+                """,changes.Select(r=>new object[]{workers[r.Agent].Ticket,r.TaskId,r.EventSequence,r.State}));
+        });
+        if (workers.Count==0) return;
         bool codexQueue=Origin=="antigravity";
         foreach (var (agent,signal) in board.ReadySignals(workers.Keys,expediteAgent is not null,codexQueue))
         {

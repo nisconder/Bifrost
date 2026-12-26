@@ -344,11 +344,6 @@ internal sealed partial class DispatchCatalog(string dataRoot,bool readOnly=fals
         SignalQueue();
     }
 
-    private const string Unconfirmed = """
-        draft=$p0 AND (state='awaiting_join' OR (attempts>0 AND state IN ('sending','sent','uncertain')))
-        AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=wakes.ticket AND c.state IN ('queued','sending'))
-        """;
-
     internal void Reconcile(PiConnection? pi=null)
     {
         if (pi is null) AuditClosed();
@@ -362,15 +357,7 @@ internal sealed partial class DispatchCatalog(string dataRoot,bool readOnly=fals
             if (draft.State!="running") continue;
             var board=Board(draft);
             ReopenPending(draft,board);
-            if (ReadRows($"SELECT agent FROM wakes WHERE {Unconfirmed}",r=>r.GetString(0),draft.DraftId) is {Count:>0} waiting)
-            {
-                var members=board.Read(ProjectStore.Members).ToHashSet();
-                var targets=draft.Content.Targets.ToLookup(t=>t.Agent);
-                var joined=waiting.Where(a=>members.Contains(new(a,targets[a].Single().Host))).ToArray();
-                if (joined.Length>0) Write($"UPDATE wakes SET state='started',detail=NULL WHERE {Unconfirmed} AND agent IN (SELECT value FROM json_each($p1))",
-                    draft.DraftId,JsonSerializer.Serialize(joined));
-            }
-            ReconcileContinuations(draft,board);
+            ReconcileWorkers(draft,board);
             if (board.Finished() && board.DispatchWork(draft.Content).Item2.AllSubmittedByOwners) Complete(draft.DraftId,board);
         }
     }
