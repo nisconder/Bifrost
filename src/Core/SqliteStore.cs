@@ -55,30 +55,40 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
 
     internal static string? Optional(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 
-    private static T Query<T>(SqliteTransaction tx, string sql, object?[] args, Func<SqliteCommand,T> run)
+    // One command per statement. Batch inserts rebind the values in the caller's transaction.
+    private static T Query<T>(SqliteTransaction tx,string sql,Func<SqliteCommand,T> run,params IEnumerable<object?[]> rows)
     {
-        using var cmd = tx.Connection!.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = sql;
-        for (int i = 0; i < args.Length; i++) cmd.Parameters.AddWithValue("$p" + i, args[i] ?? DBNull.Value);
-        return run(cmd);
+        using var cmd=tx.Connection!.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText=sql;
+        T result=default!;
+        foreach (var values in rows)
+        {
+            cmd.Parameters.Clear();
+            for (int i=0;i<values.Length;i++) cmd.Parameters.AddWithValue("$p"+i,values[i] ?? DBNull.Value);
+            result=run(cmd);
+        }
+        return result;
     }
 
+    protected static void InsertRows(SqliteTransaction tx,string sql,IEnumerable<object?[]> rows) =>
+        Query(tx,sql,cmd=>cmd.ExecuteNonQuery(),rows);
+
     internal static int Execute(SqliteTransaction tx, string sql, params object?[] args) =>
-        Query(tx, sql, args, cmd => cmd.ExecuteNonQuery());
+        Query(tx,sql,cmd=>cmd.ExecuteNonQuery(),args);
 
     internal static object? Scalar(SqliteTransaction tx, string sql, params object?[] args) =>
-        Query(tx, sql, args, cmd => cmd.ExecuteScalar()) is { } value and not DBNull ? value : null;
+        Query(tx,sql,cmd=>cmd.ExecuteScalar(),args) is { } value and not DBNull ? value : null;
 
     internal static bool HasRow(SqliteTransaction tx, string sql, params object?[] args) =>
         Scalar(tx, sql, args) is not null;
 
     internal static List<T> Select<T>(SqliteTransaction tx, string sql, Func<SqliteDataReader,T> read, params object?[] args) =>
-        Query(tx, sql, args, cmd =>
+        Query(tx,sql,cmd =>
         {
             using var reader = cmd.ExecuteReader();
             var results = new List<T>();
             while (reader.Read()) results.Add(read(reader));
             return results;
-        });
+        },args);
 }

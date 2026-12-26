@@ -22,59 +22,77 @@ internal sealed partial class ProjectStore
     private static WorkQuestion? Question(SqliteTransaction tx, string id) =>
         Select(tx,$"SELECT {QuestionFields} FROM questions WHERE id=$p0",ReadQuestion,id).SingleOrDefault();
 
-    private static TaskReview? LatestReview(SqliteTransaction tx,string id)
-    {
-        if (!HasSchema(tx,"task_reviews")) return null;
-        return Select(tx,"SELECT r.completion,r.request,e.body FROM task_reviews r JOIN events e ON e.seq=r.request WHERE r.task=$p0 ORDER BY r.request DESC LIMIT 1",
-            r=>new TaskReview(r.GetInt64(0),r.GetInt64(1),r.GetString(2)),id).SingleOrDefault();
-    }
+    private static TaskReview? LatestReview(SqliteTransaction tx,string id) => Select(tx,"""
+        SELECT r.completion,r.request,e.body FROM task_reviews r JOIN events e ON e.seq=r.request
+        WHERE r.task=$p0 ORDER BY r.request DESC LIMIT 1
+        """,r=>new TaskReview(r.GetInt64(0),r.GetInt64(1),r.GetString(2)),id).SingleOrDefault();
 
-    private static WorkStatus? Status(SqliteTransaction tx, string id) =>
-        id is null ? null : WorkResults(tx,id).SingleOrDefault();
+    private const string UnfinishedParent="SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=t.id AND p.state!='done'";
+    private const string NextTask = $"""
+        SELECT COALESCE(
+          (SELECT id FROM tasks WHERE assignee=$p0 AND state='running' ORDER BY rowid LIMIT 1),
+          (SELECT id FROM tasks t WHERE assignee=$p0 AND state='queued' AND NOT EXISTS({UnfinishedParent}) ORDER BY rowid LIMIT 1)
+        ) AS id
+        """;
 
-    // Compute a whole board in one pass. A rework request starts a new claim window.
-    // An already claimed task keeps its ready time if a parent is later sent back.
-    private static List<WorkStatus> WorkResults(SqliteTransaction tx, string? id = null,
-        bool withParents = false, Dictionary<string,long>? open = null)
+    private sealed record TaskRow(WorkItem Task,string CreatedBy,string State,string? Result,TaskEvidence? Evidence,bool Blocked);
+    private sealed record Milestone(string Task,string Kind,WorkMoment At);
+
+    // Mutations and claims read just the selected rows. Only board views and handoffs need the history.
+    private static List<TaskRow> TaskRows(SqliteTransaction tx,string filter,string? key=null,bool initial=false)
     {
-        var review = HasSchema(tx,"task_reviews")
-            ? "(SELECT MAX(request) FROM task_reviews JOIN events ON seq=request WHERE task_reviews.task=t.id)" : "NULL";
-        var evidence = HasSchema(tx,"delivery_evidence")
-            ? "(SELECT data FROM delivery_evidence WHERE seq=completed AND state='done')" : "NULL";
-        var clock = !HasRow(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_clock'")
-            ? "SELECT NULL seq,NULL at" : "SELECT seq,at FROM event_clock";
-        var filter = id is null ? "" : withParents ? "WHERE id=$p0 OR id IN (SELECT needs FROM deps WHERE task=$p0)" : "WHERE id=$p0";
+        string evidence = key is not null || HasSchema(tx,"delivery_evidence") ? """
+            (SELECT data FROM delivery_evidence d JOIN events e USING(seq) WHERE t.state='done' AND e.task=t.id AND e.kind='completed')
+            """ : "NULL";
         return Select(tx,$"""
-            WITH current AS (
-              SELECT rowid AS pos,*,COALESCE({review},0) AS since FROM tasks t {filter}
-            ), rounds AS MATERIALIZED (
-              SELECT *, (SELECT MIN(seq) FROM events WHERE task=t.id AND kind='claimed' AND seq>t.since) AS claimed,
-                        (SELECT MAX(seq) FROM events WHERE task=t.id AND kind='completed') AS completed FROM current t
-            ), times AS MATERIALIZED (
-              SELECT *, (SELECT MAX(seq) FROM events WHERE (seq=r.since OR (kind='assigned' AND task=r.id)
-                OR (kind IN ('completed','previous_delivery') AND task IN (SELECT needs FROM deps WHERE task=r.id)))
-                AND (r.claimed IS NULL OR seq<r.claimed)
-                AND (r.claimed IS NOT NULL OR NOT EXISTS (
-                  SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=r.id AND p.state!='done'))) AS ready
-              FROM rounds r
-            ), clock AS ({clock})
             SELECT id,assignee,instruction,acceptance,creator,state,result,{evidence},
-              (SELECT json_group_array(needs ORDER BY needs) FROM deps WHERE task=t.id),
-              ready,a.at,claimed,b.at,completed,c.at,since FROM times t
-              LEFT JOIN clock a ON a.seq=ready LEFT JOIN clock b ON b.seq=claimed LEFT JOIN clock c ON c.seq=completed
-            ORDER BY {(withParents ? "id!=$p0,id" : "pos")}
-            """,r =>
-        {
-            WorkMoment? Moment(int i) => r[i] is long seq
-                ? new(seq,r[i+1] is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null) : null;
-            if (open is not null && r.GetString(5)!="done") open.Add(r.GetString(0),r.GetInt64(15));
-            return new WorkStatus(new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),
-                JsonSerializer.Deserialize<string[]>(r.GetString(8))),r.GetString(4),r.GetString(5),Optional(r,6),
-                ReadEvidence(r,7),new(Moment(9),Moment(11),Moment(13)));
-        },id is null ? [] : [id]);
+              (SELECT json_group_array(needs ORDER BY needs) FROM deps WHERE task=t.id {(initial?"AND initial=1":"")}),
+              EXISTS({UnfinishedParent}) FROM tasks t {filter}
+            """,r=>new TaskRow(new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),JsonSerializer.Deserialize<string[]>(r.GetString(8))),
+                r.GetString(4),r.GetString(5),Optional(r,6),ReadEvidence(r,7),r.GetBoolean(9)),key is null?[]:[key]);
     }
 
-    private static WorkStatus Owned(SqliteTransaction tx, string id, string actor)
+    private static TaskRow? Status(SqliteTransaction tx,string id,bool initial=false) =>
+        id is null ? null : TaskRows(tx,"WHERE id=$p0",id,initial).SingleOrDefault();
+
+    private static List<WorkStatus> WorkResults(SqliteTransaction tx,TaskRow? current=null,Dictionary<string,long>? open=null)
+    {
+        var tasks=current is null ? TaskRows(tx,"ORDER BY rowid") : [current with { State="running" }];
+        if (current?.Task.DependsOn is { Length:>0 })
+            tasks.AddRange(TaskRows(tx,"WHERE id IN (SELECT needs FROM deps WHERE task=$p0) ORDER BY id",current.Task.Id));
+        var history=Milestones(tx,current?.Task.Id,tasks);
+        return tasks.ConvertAll(t=>
+        {
+            var events=history[t.Task.Id];
+            long since=events.LastOrDefault(e=>e.Kind=="review")?.At.Event??0;
+            if (t.State!="done") open?.Add(t.Task.Id,since);
+            var claim=events.FirstOrDefault(e=>e.Kind=="claimed" && e.At.Event>since)?.At;
+            // An already claimed task keeps its ready time if a parent is later sent back.
+            var ready=claim is null && t.Blocked ? null : events.Where(e=>e.Kind is "assigned" or "review")
+                .Concat(t.Task.DependsOn!.SelectMany(parent=>history[parent]).Where(e=>e.Kind is "completed" or "previous_delivery"))
+                .Where(e=>claim is null || e.At.Event<claim.Event).MaxBy(e=>e.At.Event)?.At;
+            var complete=events.LastOrDefault(e=>e.Kind=="completed")?.At;
+            return new WorkStatus(t.Task,t.CreatedBy,t.State,t.Result,t.Evidence,new(ready,claim,complete));
+        });
+    }
+
+    private static ILookup<string,Milestone> Milestones(SqliteTransaction tx,string? id,List<TaskRow> tasks)
+    {
+        // The parents' own prerequisites can set their ready time, even though they are not part of this packet.
+        var deps=id is null || tasks.Count==1 ? [] : tasks.SelectMany(t=>t.Task.DependsOn!).Distinct().ToArray();
+        bool reviews=id is not null || HasSchema(tx,"task_reviews");
+        bool clock=id is not null || HasRow(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_clock'");
+        string filter=id is null?"e.task IS NOT NULL":deps.Length==0?"e.task=$p0":"e.task IN (SELECT value FROM json_each($p0))";
+        return Select(tx,$"""
+            SELECT e.task,{(reviews?"CASE WHEN r.request IS NOT NULL THEN 'review' ELSE e.kind END":"e.kind")},e.seq,{(clock?"c.at":"NULL")}
+            FROM events e {(reviews?"LEFT JOIN task_reviews r ON r.request=e.seq":"")} {(clock?"LEFT JOIN event_clock c ON c.seq=e.seq":"")}
+            WHERE {filter} AND (e.kind IN ('assigned','claimed','completed','previous_delivery') {(reviews?"OR r.request IS NOT NULL":"")})
+            ORDER BY e.seq
+            """,r=>new Milestone(r.GetString(0),r.GetString(1),new(r.GetInt64(2),r[3] is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms):null)),
+            id is null?[]:[deps.Length==0?id:JsonSerializer.Serialize(deps.Append(id))]).ToLookup(e=>e.Task);
+    }
+
+    private static TaskRow Owned(SqliteTransaction tx, string id, string actor)
     {
         var row = Status(tx,id) ?? throw new ArgumentException("未找到任务。");
         RejectStateIf(row.Task.Assignee != actor, "只有这项任务的负责人能变更其状态。");
@@ -221,10 +239,9 @@ internal sealed partial class ProjectStore
         return Write(tx =>
         {
             var row = Owned(tx,task,actor);
-            var prior = Question(tx,id);
-            if (prior is not null)
+            if (Question(tx,id) is {} prior)
             {
-                RejectStateIf(prior.TaskId != task || prior.AskedBy != actor || prior.To != to || prior.Question != question,
+                RejectStateIf(prior != new WorkQuestion(id,task,actor,to,question,prior.Answer),
                     "问题编号已用于另一条提问。");
                 return prior.Answer is null ? "blocked" : "answered";
             }
@@ -245,25 +262,21 @@ internal sealed partial class ProjectStore
         {
             var question = Question(tx,id) ?? throw new ArgumentException("未找到此问题。");
             RejectStateIf(question.To != actor, "此问题发给了另一位成员。");
-            if (!resolved)
-            {
-                if (HasRow(tx,"SELECT 1 FROM events WHERE task=$p0 AND reference=$p1 AND kind='block_update' AND body=$p2",question.TaskId,id,answer))
-                    return question.Answer is null ? "blocked" : "answered";
-                RejectStateIf(question.Answer is not null, "该问题已答复。新的阻塞应由负责人在原任务上登记。");
-                CheckFileHandoff(tx,answer);
-                Event(tx,"block_update",actor,question.AskedBy,question.TaskId,id,answer);
-                return "blocked";
-            }
+            if (!resolved && HasRow(tx,"SELECT 1 FROM events WHERE task=$p0 AND reference=$p1 AND kind='block_update' AND body=$p2",
+                question.TaskId,id,answer)) return question.Answer is null ? "blocked" : "answered";
             if (question.Answer is not null)
             {
+                RejectStateIf(!resolved, "该问题已答复。新的阻塞应由负责人在原任务上登记。");
                 RejectStateIf(question.Answer != answer, "此问题已有不同答复。");
                 return "answered";
             }
             CheckFileHandoff(tx,answer);
-            Execute(tx,"UPDATE questions SET answer=$p1 WHERE id=$p0",id,answer);
-            Execute(tx,"UPDATE tasks SET state='queued' WHERE id=$p0 AND state='blocked'",question.TaskId);
-            Event(tx,"answer",actor,question.AskedBy,question.TaskId,id,answer);
-            return "answered";
+            if (resolved) Execute(tx,"""
+                UPDATE questions SET answer=$p1 WHERE id=$p0;
+                UPDATE tasks SET state='queued' WHERE id=$p2 AND state='blocked'
+                """,id,answer,question.TaskId);
+            Event(tx,resolved?"answer":"block_update",actor,question.AskedBy,question.TaskId,id,answer);
+            return resolved ? "answered" : "blocked";
         });
     }
 
@@ -286,19 +299,12 @@ internal sealed partial class ProjectStore
                     """,id,task)) throw new InvalidOperationException("新增依赖会形成环。");
                 Execute(tx,"INSERT INTO deps(task,needs,initial) VALUES($p0,$p1,0)",task,id);
             }
-            if (!HasRow(tx,"SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=$p0 AND p.state!='done' LIMIT 1",task))
+            if (Execute(tx,$"UPDATE tasks AS t SET state='queued' WHERE id=$p0 AND EXISTS({UnfinishedParent})",task)==0)
                 return "running";
-            Execute(tx,"UPDATE tasks SET state='queued' WHERE id=$p0",task);
             Event(tx,"waiting",actor,actor,task,null,string.Join(", ",ids));
             return "queued";
         });
     }
-
-    private const string NextTask = """
-        SELECT id,state FROM tasks t WHERE assignee=$p0 AND (state='running' OR (state='queued' AND NOT EXISTS(
-          SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=t.id AND p.state!='done')))
-        ORDER BY state='running' DESC,t.rowid LIMIT 1
-        """;
 
     internal WorkTurn Next(string actor, long? after) => Write(tx =>
     {
@@ -310,27 +316,27 @@ internal sealed partial class ProjectStore
         if (start > saved) Execute(tx,"UPDATE members SET ack=$p1 WHERE name=$p0",actor,start);
 
         // Resume before claiming. Read the selected task and its dependencies together in dependency order.
-        var (id,state) = Select(tx,NextTask,r=>(r.GetString(0),r.GetString(1)),actor).SingleOrDefault();
+        var next=TaskRows(tx,$"WHERE id=({NextTask})",actor).SingleOrDefault();
         WorkPacket? packet = null;
-        if (id is not null)
+        if (next is not null)
         {
-            if (state=="queued")
+            string id=next.Task.Id;
+            if (next.State=="queued")
             {
                 Execute(tx,"UPDATE tasks SET state='running' WHERE id=$p0",id);
-                Event(tx,"claimed",actor,actor,id,null,"running");
+                high=Event(tx,"claimed",actor,actor,id,null,"running");
             }
-            var work = WorkResults(tx,id,withParents:true);
+            var work = WorkResults(tx,next);
             packet = new(work[0],RequirePlan(tx),Notes(tx),work[1..],
                 Select(tx,$"SELECT {QuestionFields} FROM questions WHERE task=$p0 ORDER BY rowid",ReadQuestion,id))
                 { Rework=LatestReview(tx,id) };
-            high = Revision(tx);
         }
         var events = Select(tx,$"""
             SELECT {EventFields},{EventEvidence} FROM events WHERE seq>$p0 AND
             (recipient=$p1 OR (recipient IS NULL AND actor!=$p1)) ORDER BY seq LIMIT 64
             """,ReadEvent,start,actor);
         long cursor = events.Count == 64 ? events[^1].Seq : high;
-        string status = packet is not null ? state=="queued" ? "work" : "resume" :
+        string status = next is not null ? next.State=="queued" ? "work" : "resume" :
             events.Count > 0 ? "events" : Finished(tx) ? "complete" : "idle";
         return new WorkTurn(status,cursor,packet,events);
     });

@@ -86,8 +86,8 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         string scope = key[..32];
         RejectInputIf(!File.Exists(Path.Combine(dataRoot,"projects",scope,"project.sqlite")), "未找到该项目。");
         var board = OpenBoard(scope);
-        string name = board.Store.Identify(key[33..],options.Side!);
-        RejectStateIf(board.Store.RegisteredName() is { } registered && ProjectScope(CheckProject(registered,name))!=scope,
+        var (name,registered) = board.Store.Identify(key[33..],options.Side!);
+        RejectStateIf(registered is not null && ProjectScope(CheckProject(registered,name))!=scope,
             "旧成员句柄的工程编号不匹配。请在原桥实例重新领取已派工的任务。");
         var participant = new Participant(scope,name,board);
         if (!attach) return participant;

@@ -75,20 +75,21 @@ internal sealed partial class ProjectStore : SqliteStore
         return token;
     });
 
-    internal string Identify(string token, string host) => Read(tx =>
-        (string?)Scalar(tx, "SELECT name FROM members WHERE token=$p0 AND host=$p1", token, host)
-        ?? throw new ArgumentException("此成员句柄与当前项目或宿主不匹配。"));
+    internal (string Agent,string? Project) Identify(string token,string host) =>
+        ReadRows("SELECT name,(SELECT name FROM board_identity WHERE id=1) FROM members WHERE token=$p0 AND host=$p1",
+            r=>(r.GetString(0),Optional(r,1)),token,host).SingleOrDefault() is (not null,_) member ? member :
+            throw new ArgumentException("此成员句柄与当前项目或宿主不匹配。");
 
-    internal bool HasMember(string agent,string host) => ReadExists("SELECT 1 FROM members WHERE name=$p0 AND host=$p1",agent,host);
+    internal bool HasMember(string agent,string host) => MemberHost(agent)==host;
     internal string? MemberHost(string name)=>ReadText("SELECT host FROM members WHERE name=$p0",name);
     private static void Contact(SqliteTransaction tx,string name)=>Execute(tx,"INSERT INTO worker_contact(name,seen) VALUES($p0,$p1) ON CONFLICT(name) DO UPDATE SET seen=excluded.seen",name,Now);
     internal bool HasLiveReader(string name,long idleSince=0)=>Read(tx=>HasRow(tx,
         "SELECT 1 FROM worker_contact WHERE name=$p0 AND seen>=$p1 AND seen>$p2",name,
         Now-10_000,idleSince));
 
-    private static void Attach(SqliteTransaction tx, string name, ProjectRoute route) => Execute(tx,
+    private static int Attach(SqliteTransaction tx, string name, ProjectRoute route) => Execute(tx,
         "UPDATE members SET port=$p1,instance=$p2,wake_token=$p3 WHERE name=$p0", name, route.Port, route.Instance, route.Token);
-    internal void Attach(string name, ProjectRoute route) => Write(tx => { Attach(tx,name,route); return true; });
+    internal void Attach(string name, ProjectRoute route) => Write(tx => Attach(tx,name,route));
     internal void Detach(string instance) => Write(
         "UPDATE members SET port=NULL,instance=NULL,wake_token=NULL WHERE instance=$p0",instance);
     internal List<ProjectRoute> Routes() => ReadRows("SELECT DISTINCT port,instance,wake_token FROM members WHERE port IS NOT NULL",
@@ -117,15 +118,15 @@ internal sealed partial class ProjectStore : SqliteStore
         return new(Name(item.Id),Name(item.Assignee),Body(item.Instruction),Body(item.Acceptance),deps);
     }
 
-    private static void InsertTask(SqliteTransaction tx, WorkItem item, string creator)
-        => Execute(tx, "INSERT INTO tasks(id,assignee,instruction,acceptance,creator) VALUES($p0,$p1,$p2,$p3,$p4)",
-            item.Id,item.Assignee,item.Instruction,item.Acceptance,creator);
-
-    private static void LinkTask(SqliteTransaction tx, WorkItem item, string creator)
+    // Insert all vertices before their edges so a plan may refer to later tasks. The array order is the claim order.
+    private static void InsertTasks(SqliteTransaction tx,string actor,params WorkItem[] tasks)
     {
-        foreach (string need in item.DependsOn!)
-            Execute(tx,"INSERT INTO deps(task,needs) VALUES($p0,$p1)",item.Id,need);
-        Event(tx,"assigned",creator,item.Assignee,item.Id,null,item.Instruction);
+        InsertRows(tx,"INSERT INTO tasks(id,assignee,instruction,acceptance,creator) VALUES($p0,$p1,$p2,$p3,$p4)",
+            tasks.Select(t=>new object[]{t.Id,t.Assignee,t.Instruction,t.Acceptance,actor}));
+        InsertRows(tx,"INSERT INTO deps(task,needs) VALUES($p0,$p1)",
+            tasks.SelectMany(t=>t.DependsOn!.Select(need=>new object[]{t.Id,need})));
+        InsertRows(tx,"INSERT INTO events(kind,actor,recipient,task,body) VALUES('assigned',$p0,$p1,$p2,$p3)",
+            tasks.Select(t=>new object[]{actor,t.Assignee,t.Id,t.Instruction}));
     }
 
     internal static WorkItem[] ValidateTasks(WorkItem[] tasks,HashSet<string>? peerInputs=null)
@@ -152,8 +153,8 @@ internal sealed partial class ProjectStore : SqliteStore
     internal string Publish(string actor, string plan, string context, WorkItem[] tasks,IReadOnlyDictionary<string,string>? hosts=null)
     {
         Body(plan); Body(context);
-        var normalized = ValidateTasks(tasks);
-        string original = JsonSerializer.Serialize(normalized);
+        var normalized=ValidateTasks(tasks);
+        string original=JsonSerializer.Serialize(normalized);
         return Write(tx =>
         {
             if (hosts is not null) foreach (var (name,host) in hosts)
@@ -170,8 +171,7 @@ internal sealed partial class ProjectStore : SqliteStore
             }
             Execute(tx,"INSERT INTO plan(id,owner,body,context,original_tasks) VALUES(1,$p0,$p1,$p2,$p3)",actor,plan,context,original);
             Event(tx,"plan",actor,null,null,null,plan);
-            foreach (var item in normalized) InsertTask(tx,item,actor);
-            foreach (var item in normalized) LinkTask(tx,item,actor);
+            InsertTasks(tx,actor,normalized);
             return "published";
         });
     }
@@ -182,17 +182,15 @@ internal sealed partial class ProjectStore : SqliteStore
         return Write(tx =>
         {
             RequirePlan(tx);
-            if (Status(tx,item.Id) is {} previous)
+            if (HasRow(tx,"SELECT 1 FROM tasks WHERE id=$p0",item.Id) && Status(tx,item.Id,initial:true) is {} previous)
             {
                 RejectStateIf(previous.CreatedBy!=actor || (previous.Task with { DependsOn=item.DependsOn })!=item ||
-                    !Select(tx,"SELECT needs FROM deps WHERE task=$p0 AND initial=1 ORDER BY needs",
-                        r => r.GetString(0),item.Id).SequenceEqual(item.DependsOn!), "此任务标识已用于另一条派工。");
+                    !previous.Task.DependsOn!.SequenceEqual(item.DependsOn!), "此任务标识已用于另一条派工。");
                 return item.Id;
             }
             foreach (string need in item.DependsOn!)
                 RejectInputIf(!HasRow(tx,"SELECT 1 FROM tasks WHERE id=$p0",need), "补充任务的依赖必须是已有任务。");
-            InsertTask(tx,item,actor);
-            LinkTask(tx,item,actor);
+            InsertTasks(tx,actor,item);
             return item.Id;
         });
     }
