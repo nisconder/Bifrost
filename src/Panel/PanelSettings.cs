@@ -136,7 +136,7 @@ public partial class PanelWindow
 
     private void OpenModelPicker(object sender,RoutedEventArgs e)
     {
-        if (e is KeyEventArgs {Key:not (Key.Down or Key.F4)}) return;
+        if (sender==ModelPicker && e is KeyEventArgs {Key:not (Key.Down or Key.F4)}) return;
         if (e is KeyEventArgs) e.Handled=true;
         ModelPicker.BringIntoView();
         ModelMenu.IsOpen=true;
