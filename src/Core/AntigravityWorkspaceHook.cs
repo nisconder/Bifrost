@@ -6,7 +6,7 @@ public static class AntigravityWorkspaceHook
     {
         using var document=await JsonDocument.ParseAsync(input);
         var root=document.RootElement;
-        if (HostJson.ChatId(root.Text("conversationId")) is not {} chat) return;
+        if (BridgeId.Chat(root.Text("conversationId")) is not {} chat) return;
         // The same personal plugin may also be loaded by the CLI or IDE. Only the App can receive our sidecar messages.
         string brain=Path.Combine(profile,".gemini","antigravity","brain",chat);
         bool Matches(string field,string expected) => root.Text(field) is {} path && Path.IsPathFullyQualified(path) &&

@@ -32,11 +32,10 @@ public sealed record TargetChoice(ChatTarget Target,string Reason,List<Workspace
 
 internal sealed partial class DispatchCatalog
 {
-    internal static string Folder(string path)
-    {
-        RejectInputIf(string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path), "请让 Codex 传入当前工作目录的绝对路径。");
-        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-    }
+    internal static string Folder(string path) =>
+        !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path)
+            ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))
+            : throw new ArgumentException("请让 Codex 传入当前工作目录的绝对路径。");
 
     internal static StringComparer Paths => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     internal static string FolderKey(string folder) => OperatingSystem.IsWindows() ? folder.ToUpperInvariant() : folder;
@@ -53,8 +52,7 @@ internal sealed partial class DispatchCatalog
         RejectInputIf(!target.Dedicated || folder is null, "自动派工需要 Codex 提供当前工程的绝对路径 workspace。");
         string keyText=FolderKey(folder)+"\0"+target.Agent;
         if (target.Slot>0) keyText+="\0"+target.Slot.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        byte[] key=Encoding.UTF8.GetBytes(keyText);
-        return "new:"+Convert.ToHexString(SHA256.HashData(key));
+        return "new:"+BridgeId.Key(keyText);
     }
 
     private static string KnownDestination(SqliteTransaction tx,string key) => IsDedicated(key)

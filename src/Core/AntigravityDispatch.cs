@@ -12,12 +12,12 @@ public static class AntigravitySidecar
     internal static string? CreatedConversation(string receipt)
     {
         var root=HostJson.ParseOptional(receipt);
-        if (root.ValueKind==JsonValueKind.String) return HostJson.ChatId(root.GetString());
+        if (root.ValueKind==JsonValueKind.String) return BridgeId.Chat(root.GetString());
         foreach (string name in new[] { "conversationId", "conversation_id", "id" })
-            if (HostJson.ChatId(root.Text(name)) is {} chat) return chat;
+            if (BridgeId.Chat(root.Text(name)) is {} chat) return chat;
         // Text-mode shims emit either the UUID or a one-line creation acknowledgement.
         var match=Regex.Match(receipt.Trim(),@"^(?:(?:created\s+(?:new\s+)?conversation|new\s+conversation|conversation(?:\s+id)?)[\s:=]+)?([0-9a-f-]{36})[.!]?$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
-        return match.Success?HostJson.ChatId(match.Groups[1].Value):null;
+        return match.Success?BridgeId.Chat(match.Groups[1].Value):null;
     }
 
     private static bool ValidServerName(string name) => name.Length is >=1 and <=64 && char.IsAsciiLetter(name[0]) &&
@@ -40,8 +40,8 @@ public static class AntigravitySidecar
     {
         string server=serverName ?? ConfiguredServerName;
         RejectInputIf(!ValidServerName(server), "HARNESSBRIDGE_MCP_SERVER 需要使用宿主登记的服务器名（字母开头，最长 64 个字母、数字、下划线或连字符）。");
-        string safe = Guid.ParseExact(job.Ticket,"N").ToString("N");
-        string run = publishedProject is null ? "HB-" + Guid.ParseExact(job.DraftId,"N").ToString("N") : Escape(publishedProject);
+        string safe = BridgeId.Ticket(job.Ticket);
+        string run = publishedProject is null ? "HB-" + BridgeId.Ticket(job.DraftId) : Escape(publishedProject);
         // Encode all non-identifier characters as JSON UTF-16 escapes. Even the batch shim only sees shell-safe ASCII.
         static string Escape(string value) => string.Concat(value.Select(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-'
             ? c.ToString() : "\\u"+((int)c).ToString("X4")));
@@ -178,7 +178,7 @@ public static class AntigravitySidecar
         var retryAfter=new System.Collections.Concurrent.ConcurrentDictionary<string,long>();
         async Task SendAlert(DispatchCatalog catalog,string id,(string Chat,string Key) alert)
         {
-            string prompt="Harness Bridge status update "+Guid.ParseExact(id,"N").ToString("N")+
+            string prompt="Harness Bridge status update "+BridgeId.Ticket(id)+
                 ". Read plan_status for this draft in the original chat. Tell the user display.headline, display.problem, display.next and link display.page. Continue authorized work and wait for actual receipts.";
             var sent=await SendNativeAsync(alert.Chat,prompt,stop);
             if (sent.State!="queued") return;
@@ -215,13 +215,13 @@ public static class AntigravitySidecar
         long nextGrant=0;
         async Task SendGrant(string draft,string chat)
         {
-            string prompt="Harness Bridge workspace grant "+Guid.ParseExact(draft,"N").ToString("N")+
+            string prompt="Harness Bridge workspace grant "+BridgeId.Ticket(draft)+
                 ". The operator approved workspace-write for the original project directory of this run. Answer the pending worker question with work_answer so the same Codex chat resumes. File handoffs use paths, checksums and test summaries. Check plan_status and await the actual workspace receipt and delivery.";
             if ((await SendNativeAsync(chat,prompt,stop)).State=="queued") catalog.RearmWorkspaceNotice(draft);
         }
         async Task SendReturn(CoordinatorNotice notice)
         {
-            string id=Guid.ParseExact(notice.Draft,"N").ToString("N");
+            string id=BridgeId.Ticket(notice.Draft);
             string prompt="Harness Bridge coordinator update "+id+". Codex posted new work in this approved run. "+
                 "Use plan_status with this draftId and work_next with your coordinator member in this original chat. "+
                 "Answer pending questions and verify the returned work. Finish your assigned tasks and report actual results here.";

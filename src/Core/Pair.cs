@@ -17,9 +17,7 @@ public sealed record Pair(string Side, string Session, string DirectoryPath, int
         RejectInputIf(session.Length is < 1 or > 100 || session.Any(char.IsControl), "配对名称需要 1 至 100 个可显示字符。");
         int basePort = port ?? (demo ? 46341 : 46351);
         RejectInputIf(basePort is < 1024 or > 65534, "起始端口应在 1024 到 65534 之间。");
-        var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(session)))[..32];
-        root ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HarnessBridge");
-        var directory = Path.Combine(Path.GetFullPath(root), demo ? "demo" : "live", digest);
+        var directory = Path.Combine(Path.GetFullPath(root ?? ProjectCoordinator.DefaultRoot), demo ? "demo" : "live", BridgeId.Key(session)[..32]);
         Directory.CreateDirectory(directory);
         return new Pair(side, session, directory, basePort);
     }
@@ -28,7 +26,7 @@ public sealed record Pair(string Side, string Session, string DirectoryPath, int
     {
         var target = Path.Combine(DirectoryPath, "pair.key");
         if (!File.Exists(target))
-            AtomicTextFile.Stage(DirectoryPath,"",Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),temp=>
+            AtomicTextFile.Stage(DirectoryPath,"",RandomNumberGenerator.GetHexString(64),temp=>
             {
                 try { File.Move(temp,target,false); }
                 catch (IOException) when (File.Exists(target)) { /* A concurrent peer published its key first. */ }

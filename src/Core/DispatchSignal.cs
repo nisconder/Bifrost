@@ -17,7 +17,7 @@ internal sealed class DispatchSignal : IDisposable
         try
         {
             string folder=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)).ToUpperInvariant();
-            string key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(folder)));
+            string key=BridgeId.Key(folder);
             string name=@"Local\HarnessBridge-"+key+"-"+channel;
             if (listen) return new EventWaitHandle(false,EventResetMode.AutoReset,name);
             if (EventWaitHandle.TryOpenExisting(name,out var signal))

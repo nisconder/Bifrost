@@ -27,7 +27,7 @@ internal sealed class ProjectTransport : IAsyncDisposable
 
     private ProjectTransport(Action<string> wake)
     {
-        Route = new(0,Guid.NewGuid().ToString("N"),Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
+        Route = new(0,BridgeId.New(),RandomNumberGenerator.GetHexString(64));
         protocol = new A2AServer(new WakeAgent(wake),new InMemoryTaskStore(),new ChannelEventNotifier(),NullLogger<A2AServer>.Instance);
         app = new(0, Route.Token, CardName(Route.Instance),
             new AgentSkill { Id="wake", Name="项目变更通知", Description="通知已提交的项目事件。", Tags=["coordination"] }, protocol);
@@ -58,7 +58,7 @@ internal sealed class ProjectTransport : IAsyncDisposable
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",peer.Token);
             var reply = await new A2AClient(rpc,client).SendMessageAsync(new SendMessageRequest
             {
-                Message=new Message { Role=Role.User,MessageId=Guid.NewGuid().ToString("N"),ContextId=project,Parts=[Part.FromText("work changed")] }
+                Message=new Message { Role=Role.User,MessageId=BridgeId.New(),ContextId=project,Parts=[Part.FromText("work changed")] }
             },ct.Token);
             return reply.Message?.Parts.FirstOrDefault()?.Text == "received";
         }

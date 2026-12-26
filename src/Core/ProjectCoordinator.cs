@@ -16,10 +16,9 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     }
 
     private sealed record Participant(string Project, string Name, Board Board);
-    public static string DataRoot(LaunchOptions options) => options.Data ?? Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"HarnessBridge");
-    internal static string ProjectScope(string project) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ProjectStore.Name(project))))[..32];
+    internal static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"HarnessBridge");
+    public static string DataRoot(LaunchOptions options) => options.Data ?? DefaultRoot;
+    internal static string ProjectScope(string project) => BridgeId.Key(ProjectStore.Name(project))[..32];
     internal static string BoardPath(string root, string project) => Path.Combine(root,"projects",ProjectScope(project));
     private readonly string dataRoot = DataRoot(options);
     private readonly ConcurrentDictionary<string,Lazy<Board>> boards = new(StringComparer.Ordinal);

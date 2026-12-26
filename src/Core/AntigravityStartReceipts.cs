@@ -59,7 +59,7 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
         int recorded=0;
         foreach (var start in pending)
         {
-            if (HostJson.ChatId(start.Chat) is not {} chat) continue;
+            if (BridgeId.Chat(start.Chat) is not {} chat) continue;
             var file=new FileInfo(AntigravityWorkspaceHook.Transcript(profile,chat));
             try
             {

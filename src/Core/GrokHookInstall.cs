@@ -18,7 +18,7 @@ public static class GrokHookInstall
         {
             if (item.Value?["args"] is not JsonArray args) continue;
             var values=args.Select(node=>node?.ToString()??"").ToArray();
-            if (Arg(values,"--side")=="grok-build" && CodexAppServer.SameFolder(Arg(values,"--data")??ProjectPanel.DefaultRoot,root))
+            if (Arg(values,"--side")=="grok-build" && CodexAppServer.SameFolder(Arg(values,"--data")??ProjectCoordinator.DefaultRoot,root))
                 matches.Add(item.Key);
         }
         RejectStateIf(matches.Count!=1, "需要一个连接当前数据目录且使用 --side grok-build 的工程 MCP 服务。");

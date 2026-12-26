@@ -20,7 +20,4 @@ internal static class HostJson
 
     internal static string? Text(this JsonElement value, string name) =>
         value.Child(name) is { ValueKind: JsonValueKind.String } field ? field.GetString() : null;
-
-    internal static string? ChatId(string? value) =>
-        Guid.TryParseExact(value,"D",out var id) && id != Guid.Empty ? id.ToString("D") : null;
 }

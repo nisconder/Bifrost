@@ -78,11 +78,8 @@ internal sealed class PiSessions : SqliteStore
 
     private static string Folder(string folder) => DispatchCatalog.FolderKey(DispatchCatalog.Folder(folder));
 
-    internal static string DedicatedId(string root, string folder, string agent)
-    {
-        byte[] key = Encoding.UTF8.GetBytes(Folder(root) + "\0" + Folder(folder) + "\0" + agent);
-        return "bifrost-" + Convert.ToHexStringLower(SHA256.HashData(key))[..24];
-    }
+    internal static string DedicatedId(string root, string folder, string agent) =>
+        "bifrost-" + Convert.ToHexStringLower(BridgeId.Digest(Folder(root) + "\0" + Folder(folder) + "\0" + agent))[..24];
 
     private static PiRoute Decode(SqliteDataReader row)
     {

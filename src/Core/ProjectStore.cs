@@ -69,7 +69,7 @@ internal sealed partial class ProjectStore : SqliteStore
     {
         RejectStateIf(HasRow(tx,"SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1",name,host), "这个成员已在批准的分工中绑定到其他宿主。");
         Execute(tx, "INSERT INTO members(name,host,token) VALUES($p0,$p1,$p2) ON CONFLICT(name) DO NOTHING",
-            name, host, Convert.ToHexString(RandomNumberGenerator.GetBytes(24)));
+            name, host, RandomNumberGenerator.GetHexString(48));
         string token = (string?)Scalar(tx, "SELECT token FROM members WHERE name=$p0 AND host=$p1", name, host)
             ?? throw new InvalidOperationException("该成员名已由另一个宿主使用。请给这个聊天选择独立成员名。");
         if (project is not null) Execute(tx,"INSERT OR IGNORE INTO board_identity(id,name) VALUES(1,$p0)",project);

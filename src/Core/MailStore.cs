@@ -39,8 +39,8 @@ public sealed class MailStore
                 INSERT INTO mail (incoming,message_id,task_id,body,state,created,updated,context_id)
                 VALUES ($p0,$p1,$p2,$p3,$p4,$p5,$p5,$p6)
                 ON CONFLICT(incoming,message_id) DO NOTHING
-                """, incoming, messageId, incoming ? Guid.NewGuid().ToString("N") : null, body,
-                incoming ? Delivery.Delivered : Delivery.Uncertain, now, contextId ?? (incoming ? Guid.NewGuid().ToString("N") : ""));
+                """, incoming, messageId, incoming ? BridgeId.New() : null, body,
+                incoming ? Delivery.Delivered : Delivery.Uncertain, now, contextId ?? (incoming ? BridgeId.New() : ""));
             var saved = Rows(tx, "WHERE incoming=$p0 AND message_id=$p1", incoming, messageId).Single();
             RejectInputIf(saved.Body != body || contextId is not null && saved.ContextId != contextId, "相同 messageId 的内容或上下文不同。");
             return saved;

@@ -146,12 +146,9 @@ internal static class CodexDispatch
         }
     }
 
-    internal static Guid MessageId(WakeJob job)
-    {
-        if (job.Signal is not long signal) return Guid.ParseExact(job.Ticket,"N");
-        byte[] hash=SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{job.Ticket}/{signal}")));
-        return new Guid(hash.AsSpan(0,16));
-    }
+    internal static Guid MessageId(WakeJob job) => job.Signal is long signal
+        ? new Guid(BridgeId.Digest(FormattableString.Invariant($"{job.Ticket}/{signal}")).AsSpan(0,16))
+        : Guid.ParseExact(job.Ticket,"N");
 
     private static string VerifyThread(JsonElement thread,string folder)
     {

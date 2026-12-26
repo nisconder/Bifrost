@@ -69,7 +69,7 @@ internal sealed class AntigravityCreationReceipts(string events)
             var root = doc.RootElement;
             var created = root.Child("payload").Child("newConversation");
             return root.Text("error") == "" && created.Text("prompt") is {} prompt &&
-                HostJson.ChatId(created.Text("conversationId")) is {} chat ? (prompt, chat) : null;
+                BridgeId.Chat(created.Text("conversationId")) is {} chat ? (prompt, chat) : null;
         }
         catch (Exception e) when (e is JsonException or FileNotFoundException) { return null; }
     }

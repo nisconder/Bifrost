@@ -71,7 +71,7 @@ public sealed class Endpoint : IAsyncDisposable
 
     public async Task<Receipt> SendAsync(string body, string? messageId = null, CancellationToken ct = default)
     {
-        var row = Store.Register(false, messageId ?? Guid.NewGuid().ToString("N"), body);
+        var row = Store.Register(false, messageId ?? BridgeId.New(), body);
         if (row.TaskId is not null) return new(row.MessageId, row.TaskId, row.State, Delivery.Label(row.State));
         string? taskId = null;
         var failure = await ContactAsync(ct, async peer =>

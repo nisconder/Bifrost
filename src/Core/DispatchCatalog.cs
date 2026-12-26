@@ -175,11 +175,9 @@ internal sealed partial class DispatchCatalog : SqliteStore
 
     internal void JoinedOffer(string id,string agent) => Write(tx=>Execute(tx,
         "UPDATE wakes SET state='started',touched=$p2 WHERE draft=$p0 AND agent=$p1 AND state='awaiting_join'",id,agent,Now));
-    private static string Id(string? id)
-    {
-        if (!Guid.TryParseExact(id,"N",out var guid)) throw new ArgumentException("无效的草案或启动票据编号。");
-        return guid.ToString("N");
-    }
+    private static string Id(string? id) => Guid.TryParseExact(id,"N",out var guid)
+        ? guid.ToString("N") : throw new ArgumentException("无效的草案或启动票据编号。");
+
     internal static string Conversation(string value)
     {
         string candidate = value.Trim();
@@ -189,7 +187,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
             if (path.Length == 2 && path[0] == "c") candidate = path[1];
         }
         else if (uri?.Scheme=="codex" && uri.Host=="threads") candidate=uri.AbsolutePath.Trim('/');
-        return HostJson.ChatId(candidate) ?? throw new ArgumentException("请提供目标聊天的完整 UUID 或宿主聊天链接。");
+        return BridgeId.Chat(candidate) ?? throw new ArgumentException("请提供目标聊天的完整 UUID 或宿主聊天链接。");
     }
 
     private const string ExecutedDrafts="SELECT id,revision,state,spec FROM drafts WHERE state IN ('running','complete')";
@@ -302,7 +300,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
             string serialized = JsonSerializer.Serialize(content);
             if (prior is not null && JsonSerializer.Serialize(prior.Content)==serialized) return prior;
             RejectStateIf(baseRevision!=prior?.Revision, "草案已有新版本，请读取或重新审阅最新计划。");
-            string id = prior?.DraftId ?? Guid.NewGuid().ToString("N");
+            string id = prior?.DraftId ?? BridgeId.New();
             int revision = (prior?.Revision ?? 0) + 1;
             Execute(tx,"""
                 INSERT INTO drafts(id,revision,state,spec,created,workspace) VALUES($p0,$p1,'draft',$p2,$p3,$p4)
@@ -350,7 +348,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
             if (spec.WorkspaceAccess=="workspace-write")
                 Execute(tx,"INSERT OR IGNORE INTO run_workspace_access(draft,workspace) VALUES($p0,$p1)",draft.DraftId,spec.Workspace);
             ExecuteRows(tx,"INSERT INTO wakes(ticket,draft,agent,chat,state,touched) VALUES($p0,$p1,$p2,$p3,$p4,$p5)",
-                spec.Targets.Select(t=>new object[]{Guid.NewGuid().ToString("N"),draft.DraftId,t.Agent,
+                spec.Targets.Select(t=>new object[]{BridgeId.New(),draft.DraftId,t.Agent,
                     KnownDestination(tx,Destination(t,spec.Workspace)),HarnessHost.Describe(t.Host).NativeChatWake?"queued":"awaiting_join",Now}));
             return true;
         });

@@ -40,7 +40,7 @@ public sealed record PanelRun(string Origin,string Id,string Project,string? Wor
 public sealed class ProjectPanel(string dataRoot)
 {
     public string DataRoot { get; } = Path.GetFullPath(dataRoot);
-    public static string DefaultRoot => ProjectCoordinator.DataRoot(new(null,"default",null,null));
+    public static string DefaultRoot => ProjectCoordinator.DefaultRoot;
 
     public List<string> Workspaces() => DispatchCatalog.Readers(DataRoot).SelectMany(db => db.PanelFolders())
         .Where(Path.IsPathFullyQualified).Select(folder=>Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)))
