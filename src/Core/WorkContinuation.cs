@@ -5,13 +5,16 @@ internal sealed record ReadySignal(string Task,long Sequence);
 
 internal sealed partial class ProjectStore
 {
+    internal static ReadySignal ReadSignal(SqliteDataReader r) => new(r.GetString(0),r.GetInt64(1));
+    private const string DeniedTasks = """
+        SELECT e.task FROM events e JOIN delivery_evidence d ON d.seq=e.seq JOIN tasks t ON t.id=e.task AND t.state!='done'
+        WHERE e.actor=$p0 AND json_extract(d.data,'$.FinishPermissionDenied')=1
+          AND e.seq>COALESCE((SELECT MAX(h.seq) FROM events h WHERE h.task=e.task AND h.kind='previous_delivery'),0)
+        """;
+
     // Wake for a new assignment, an answer, or a completed prerequisite. Initial assignments already have a dispatch ticket.
-    internal ReadySignal? ReadyToResume(string agent,bool includeHistorical=false,bool codexQueue=false) => Read(tx => Select(tx,"""
-        WITH denied(task) AS (
-          SELECT e.task FROM events e JOIN delivery_evidence d ON d.seq=e.seq JOIN tasks t ON t.id=e.task AND t.state!='done'
-          WHERE e.actor=$p0 AND json_extract(d.data,'$.FinishPermissionDenied')=1
-            AND e.seq>COALESCE((SELECT MAX(h.seq) FROM events h WHERE h.task=e.task AND h.kind='previous_delivery'),0)
-        ), ready(task,signal,priority) AS (
+    internal ReadySignal? ReadyToResume(string agent,bool includeHistorical=false,bool codexQueue=false) => Read(tx => Select(tx,$"""
+        WITH denied(task) AS ({DeniedTasks}), ready(task,signal,priority) AS (
         SELECT t.id,MAX(e.seq) AS signal,1
         FROM tasks t JOIN events e ON
           (e.kind='assigned' AND e.task=t.id AND NOT EXISTS(
@@ -31,7 +34,7 @@ internal sealed partial class ProjectStore
              OR e.kind='question' AND
             EXISTS(SELECT 1 FROM questions q WHERE q.id=e.reference AND q.answer IS NULL)))
         SELECT task,signal FROM ready ORDER BY priority,signal DESC,task LIMIT 1
-        """,r=>new ReadySignal(r.GetString(0),r.GetInt64(1)),agent,includeHistorical?1:0,codexQueue?1:0).SingleOrDefault());
+        """,ReadSignal,agent,includeHistorical?1:0,codexQueue?1:0).SingleOrDefault());
 
     internal bool SignalConsumed(string agent,ReadySignal signal) => Read(tx=>HasRow(tx,"""
         SELECT 1 FROM events e JOIN members m ON m.name=$p0 WHERE e.seq=$p2 AND
@@ -40,11 +43,8 @@ internal sealed partial class ProjectStore
           ELSE EXISTS(SELECT 1 FROM events c WHERE c.kind='claimed' AND c.actor=$p0 AND c.task=$p1 AND c.seq>e.seq) END
         """,agent,signal.Task,signal.Sequence));
 
-    internal bool FinishPermissionPending(string agent,string task) => Read(tx=>HasRow(tx,"""
-        SELECT 1 FROM tasks t JOIN events e ON e.task=t.id JOIN delivery_evidence d ON d.seq=e.seq
-        WHERE t.id=$p0 AND t.state!='done' AND e.actor=$p1 AND json_extract(d.data,'$.FinishPermissionDenied')=1
-            AND e.seq>COALESCE((SELECT MAX(h.seq) FROM events h WHERE h.task=e.task AND h.kind='previous_delivery'),0) LIMIT 1
-        """,task,agent));
+    internal bool FinishPermissionPending(string agent,string task) =>
+        Read(tx=>HasRow(tx,$"{DeniedTasks} AND t.id=$p1 LIMIT 1",agent,task));
 }
 
 internal sealed partial class DispatchCatalog
@@ -103,7 +103,7 @@ internal sealed partial class DispatchCatalog
         foreach (var worker in workers)
         {
             var waiting=Read(tx=>Select(tx,"SELECT task,signal FROM continuations WHERE ticket=$p0 AND state NOT IN ('received','permission_blocked','closed')",
-                r=>new ReadySignal(r.GetString(0),r.GetInt64(1)),worker.Ticket));
+                ProjectStore.ReadSignal,worker.Ticket));
             foreach (var old in waiting)
             {
                 var state=board.SignalConsumed(worker.Agent,old)?"received":

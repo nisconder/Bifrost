@@ -4,14 +4,9 @@ namespace HarnessBridge;
 
 internal sealed partial class ProjectStore
 {
-    // Follow Next's ordering, including a previous claim. A claim alone is not another dispatch.
-    internal ReadySignal? PiReady(string agent) => Read(tx => Select(tx, """
-        WITH ready AS (
-            SELECT t.id FROM tasks t
-            WHERE t.assignee=$p0 AND (t.state='running' OR (t.state='queued' AND NOT EXISTS (
-              SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=t.id AND p.state!='done')))
-            ORDER BY (t.state='running') DESC,t.rowid LIMIT 1
-        ), signals(task,seq,priority) AS (
+    // A claim alone does not generate another notification.
+    internal ReadySignal? PiReady(string agent) => Read(tx => Select(tx, $"""
+        WITH ready AS ({NextTask}), signals(task,seq,priority) AS (
             SELECT t.id,MAX(e.seq),1 FROM ready t JOIN events e ON
               (e.task=t.id AND (e.kind='assigned' OR (e.kind IN ('message','answer') AND e.recipient=$p0)))
               OR (e.kind='completed' AND EXISTS(SELECT 1 FROM deps d WHERE d.task=t.id AND d.needs=e.task))
@@ -21,20 +16,19 @@ internal sealed partial class ProjectStore
             WHERE e.kind='question' AND e.recipient=$p0 AND q.answer IS NULL
         )
         SELECT task,seq FROM signals ORDER BY priority,seq DESC LIMIT 1
-        """, r=>new ReadySignal(r.GetString(0),r.GetInt64(1)),agent).SingleOrDefault());
+        """, ReadSignal,agent).SingleOrDefault());
 }
 
 internal sealed partial class DispatchCatalog
 {
     internal static bool MatchesPi(PlanProposal draft,string agent,PiConnection? link)
     {
-        if (draft.Content.Coordinator==agent && draft.Content.CoordinatorHost=="pi")
-            return link is not null && draft.Content.PiCoordinatorSession==link.Chat &&
-                CodexAppServer.SameFolder(draft.Content.Workspace,link.Workspace);
-        var target=draft.Content.Targets.FirstOrDefault(t=>t.Host=="pi" && t.Agent==agent);
-        if (target is null) return false;
-        if (target.ConversationId is null) return true; // old, manual MCP plans
-        return link is not null && link.Chat==target.ConversationId && CodexAppServer.SameFolder(draft.Content.Workspace,link.Workspace);
+        var plan=draft.Content;
+        bool Bound(string? chat)=>link is not null && chat==link.Chat && CodexAppServer.SameFolder(plan.Workspace,link.Workspace);
+        if (plan.Coordinator==agent && plan.CoordinatorHost=="pi") return Bound(plan.PiCoordinatorSession);
+        // Legacy manual MCP plans may have a Pi target without a session.
+        return plan.Targets.FirstOrDefault(t=>t.Host=="pi" && t.Agent==agent) is {} target &&
+            (target.ConversationId is null || Bound(target.ConversationId));
     }
 
     internal PiNotice? PiWork(PlanProposal draft,string agent)
@@ -91,7 +85,12 @@ public static class PiInbox
     {
         PiSessions? sessions=null;
         PiNotice? current=null;
-        bool accepted=false, connected=false;
+        bool accepted=false;
+        void CheckInterrupted(string message)
+        {
+            if (accepted && current is not null && Pending(root,link).Any(n=>n.Key==current.Key))
+                sessions!.Interrupted(current,message);
+        }
         try
         {
             using var pipe = new NamedPipeClientStream(".", "Bifrost-Pi-"+link.Pipe.ToString("N"),PipeDirection.InOut,PipeOptions.Asynchronous);
@@ -131,73 +130,55 @@ public static class PiInbox
                         received=true;
                         if (reply.Model is not null) model=PiModel.ReceiptId(reply.Model);
                         if (reply.Effort is not null) effort=Label(reply.Effort,30);
-                        switch (reply.Type)
+                        if (reply.Type=="ready" && sessions is null)
                         {
-                            case "ready" when !connected:
-                                sessions=new PiSessions(root);
-                                busy=reply.Busy;
-                                connected=sessions.Connect(link,model,effort,busy);
-                                if (!connected)
-                                {
-                                    await writer.WriteLineAsync("""{"type":"conflict"}""");
-                                    return;
-                                }
-                                await writer.WriteLineAsync("""{"type":"connected"}""");
-                                changed=true;
-                                break;
-                            case "state":
-                                changed=busy!=reply.Busy;
-                                busy=reply.Busy;
-                                break;
-                            case "models" when connected && reply.Models is not null:
-                                sessions!.RememberModels(link,reply.Models);
-                                break;
-                            case "refused" when current is not null && current.Key==reply.Key && !accepted:
-                                sessions!.Refused(current,reply.Reason);
-                                Refresh(root,current);
-                                current=null;
-                                changed=true;
-                                busy=false;
-                                break;
-                            case "accepted" when current is not null && current.Key==reply.Key && !accepted:
-                                if (reply.Workspace is {} reported && !CodexAppServer.SameFolder(reported,link.Workspace))
-                                {
-                                    sessions!.Refused(current,"workspace");
+                            var store=new PiSessions(root);
+                            busy=reply.Busy;
+                            if (!store.Connect(link,model,effort,busy))
+                            {
+                                await writer.WriteLineAsync("""{"type":"conflict"}""");
+                                return;
+                            }
+                            sessions=store;
+                            await writer.WriteLineAsync("""{"type":"connected"}""");
+                            changed=true;
+                        }
+                        else if (reply.Type=="state") (changed,busy)=(busy!=reply.Busy,reply.Busy);
+                        else if (reply.Type=="models" && reply.Models is {} models) sessions?.RememberModels(link,models);
+                        else if (sessions is not null && current is not null && current.Key==reply.Key)
+                        {
+                            switch (reply.Type)
+                            {
+                                case "accepted" when !accepted:
+                                    if (reply.Workspace is {} path && !CodexAppServer.SameFolder(path,link.Workspace))
+                                    {
+                                        sessions.Refused(current,"workspace");
+                                        Refresh(root,current);
+                                        return;
+                                    }
+                                    sessions.Accepted(current,link,model,effort,reply.Workspace);
+                                    accepted=busy=changed=true;
+                                    var catalog=new DispatchCatalog(root,true,current.Origin);
+                                    report=catalog.NativeReporter(catalog.ReadDraft(current.Draft),current.Agent);
                                     Refresh(root,current);
-                                    return;
-                                }
-                                sessions!.Accepted(current,link,model,effort,reply.Workspace);
-                                accepted=busy=changed=true;
-                                var catalog=new DispatchCatalog(root,true,current.Origin);
-                                report=catalog.NativeReporter(catalog.ReadDraft(current.Draft),current.Agent);
-                                Refresh(root,current);
-                                break;
-                            case "action" when accepted && current?.Key==reply.Key:
-                                if (Label(reply.Tool,72) is {Length:>0} tool)
-                                {
+                                    break;
+                                case "action" when accepted && Label(reply.Tool,72) is {Length:>0} tool:
                                     report?.Invoke("Pi · "+tool);
                                     actionPending=true;
-                                }
-                                break;
-                            case "settled" when current is not null && current.Key==reply.Key:
-                                if (accepted && Pending(root,link).Any(n=>n.Key==current.Key))
-                                    sessions!.Interrupted(current,"Pi 回合结束，尚未提交该任务。请核对原会话后续接。");
-                                Refresh(root,current);
-                                report=null;
-                                actionPending=false;
-                                current=null;
-                                accepted=false;
-                                busy=reply.Busy;
-                                changed=true;
-                                break;
-                            case "deferred" when current is not null && current.Key==reply.Key && !accepted:
-                                current=null;
-                                busy=true;
-                                changed=true;
-                                break;
+                                    break;
+                                case "refused" or "deferred" when !accepted:
+                                case "settled":
+                                    if (reply.Type=="refused") sessions.Refused(current,reply.Reason);
+                                    if (reply.Type=="settled") CheckInterrupted("Pi 回合结束，尚未提交该任务。请核对原会话后续接。");
+                                    if (reply.Type!="deferred") Refresh(root,current);
+                                    busy=reply.Type=="deferred" || (reply.Type=="settled" && reply.Busy);
+                                    (current,report,accepted,actionPending)=(null,null,false,false);
+                                    changed=true;
+                                    break;
+                            }
                         }
                     }
-                    if (!connected || sessions is null) continue;
+                    if (sessions is null) continue;
                     // A stalled extension cannot renew its lease merely because the adapter is alive.
                     if (Environment.TickCount64-lastResponse>14_000) break;
                     if (received && !sessions.Pulse(link,busy,model,effort)) break;
@@ -230,10 +211,9 @@ public static class PiInbox
         }
         finally
         {
-            if (connected && sessions is not null)
+            if (sessions is not null)
             {
-                if (accepted && current is not null && Pending(root,link).Any(n=>n.Key==current.Key))
-                    sessions.Interrupted(current,"Pi 会话在回传前断开。请续接原会话。");
+                CheckInterrupted("Pi 会话在回传前断开。请续接原会话。");
                 sessions.Disconnect(link);
                 if (current is not null) Refresh(root,current);
                 DispatchSignal.Notify(root,DispatchChannel.Progress);

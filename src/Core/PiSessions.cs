@@ -37,6 +37,7 @@ public sealed record PiRoute(string State, string Chat, DateTimeOffset? LastSeen
 internal sealed record PiNotice(string Origin,string Draft,string Project,string Agent,string Task,long Signal,
     bool Return=false,string? Model=null,string? Effort=null,string? Workspace=null)
 {
+    internal object[] Identity => [Origin,Draft,Agent,Signal,Task];
     public string Key => $"{Origin}/{Draft}/{Agent}/{Task}/{Signal}";
 }
 
@@ -198,23 +199,20 @@ internal sealed class PiSessions : SqliteStore
         value==InferenceSettings.Inherit ? Execute(tx,"DELETE FROM preferences WHERE folder=$p0",Folder(folder)) :
         Execute(tx,"INSERT OR REPLACE INTO preferences VALUES($p0,$p1,$p2)",Folder(folder),value.Model,value.Effort));
 
+    private const string NoticeKey="origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4";
     internal void Refused(PiNotice notice,string? reason) => Write(tx=>Execute(tx,
-        "INSERT OR REPLACE INTO refusals VALUES($p0,$p1,$p2,$p3,$p4,$p5)",
-        notice.Origin,notice.Draft,notice.Agent,notice.Task,notice.Signal,reason switch
+        "INSERT OR REPLACE INTO refusals(origin,draft,agent,signal,task,reason) VALUES($p0,$p1,$p2,$p3,$p4,$p5)",
+        [..notice.Identity,reason switch
         {
             "workspace"=>"Pi 当前工作目录与发起方工程不一致。请从原工程目录接入 Pi，再续办原任务。",
             "effort"=>"所选推理档位当前不可用，Pi 尚未领取。请在原会话核对模型和档位。",
             "model"=>"此 Pi 会话没有可用的指定模型。请检查提供商、模型编号和登录状态。",
             "manual"=>"手动绑定的 Pi 聊天保留当前设置。请在原聊天匹配已确认的模型与档位。",
             _=>"Pi 未能应用指定设置，尚未投递。请核对原会话。"
-        }));
+        }]));
 
-    internal bool HasNotice(PiNotice notice) => Read(tx =>
-        HasRow(tx, """
-            SELECT 1 FROM notices WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4
-            UNION ALL SELECT 1 FROM refusals WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4
-            """,
-            notice.Origin, notice.Draft, notice.Agent, notice.Signal, notice.Task));
+    internal bool HasNotice(PiNotice notice) => Read(tx => HasRow(tx,
+        $"SELECT 1 FROM notices WHERE {NoticeKey} UNION ALL SELECT 1 FROM refusals WHERE {NoticeKey}",notice.Identity));
 
     internal static void ObserveReturn(string root,string project,long sequence) =>
         new PiSessions(root).Write(tx=>Execute(tx,"""
@@ -229,22 +227,21 @@ internal sealed class PiSessions : SqliteStore
         Execute(tx, """
             INSERT OR IGNORE INTO notices(origin,draft,agent,signal,task,chat,at,model,effort,workspace)
             VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9)
-            """, notice.Origin, notice.Draft, notice.Agent, notice.Signal, notice.Task, link.Chat, Now, model, effort, workspace));
+            """, [..notice.Identity,link.Chat,Now,model,effort,workspace]));
 
     internal void Interrupted(PiNotice notice, string issue) => Write(tx =>
-        Execute(tx, "UPDATE notices SET issue=$p5 WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4",
-            notice.Origin, notice.Draft, notice.Agent, notice.Signal, notice.Task, issue));
+        Execute(tx,$"UPDATE notices SET issue=$p5 WHERE {NoticeKey}",[..notice.Identity,issue]));
 
     internal void Retry(PiNotice notice,string folder,string chat) => Write(tx =>
     {
-        Execute(tx,"DELETE FROM refusals WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4",
-            notice.Origin,notice.Draft,notice.Agent,notice.Signal,notice.Task);
-        return Execute(tx,"""
-            DELETE FROM notices WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4 AND chat=$p5
+        var key=notice.Identity;
+        Execute(tx,$"DELETE FROM refusals WHERE {NoticeKey}",key);
+        return Execute(tx,$"""
+            DELETE FROM notices WHERE {NoticeKey} AND chat=$p5
             AND (issue IS NOT NULL OR NOT EXISTS(
                 SELECT 1 FROM sessions WHERE folder=$p6 AND chat=$p5
                 AND (state='busy' AND seen>=$p7 OR state='starting' AND seen>=$p8)))
-            """,notice.Origin,notice.Draft,notice.Agent,notice.Signal,notice.Task,chat,Folder(folder),Now-LiveMs,Now-LaunchMs);
+            """,[..key,chat,Folder(folder),Now-LiveMs,Now-LaunchMs]);
     });
 
     internal static ChatDelivery Describe(string root,string origin,PlanProposal draft,ChatDelivery delivery,List<WorkStatus>? tasks,ReadySignal? signal)

@@ -296,6 +296,12 @@ internal sealed partial class ProjectStore
         });
     }
 
+    private const string NextTask = """
+        SELECT id,state FROM tasks t WHERE assignee=$p0 AND (state='running' OR (state='queued' AND NOT EXISTS(
+          SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=t.id AND p.state!='done')))
+        ORDER BY state='running' DESC,t.rowid LIMIT 1
+        """;
+
     internal WorkTurn Next(string actor, long? after) => Write(tx =>
     {
         Contact(tx,actor);
@@ -306,11 +312,7 @@ internal sealed partial class ProjectStore
         if (start > saved) Execute(tx,"UPDATE members SET ack=$p1 WHERE name=$p0",actor,start);
 
         // Resume before claiming. Read the selected task and its dependencies together in dependency order.
-        var (id,state) = Select(tx,"""
-            SELECT id,state FROM tasks t WHERE assignee=$p0 AND (state='running' OR (state='queued' AND NOT EXISTS(
-              SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=t.id AND p.state!='done')))
-            ORDER BY state='running' DESC,t.rowid LIMIT 1
-            """,r=>(r.GetString(0),r.GetString(1)),actor).SingleOrDefault();
+        var (id,state) = Select(tx,NextTask,r=>(r.GetString(0),r.GetString(1)),actor).SingleOrDefault();
         WorkPacket? packet = null;
         if (id is not null)
         {
