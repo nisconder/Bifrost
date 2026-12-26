@@ -26,11 +26,12 @@ public static class GrokDesktopHook
         private bool Current(SqliteTransaction tx) =>
             (string?)Scalar(tx,"SELECT chat FROM listener WHERE "+Scope,folder,server,agent)==chat;
 
-        internal void Register() => Write(tx=>{
-            Execute(tx,"CREATE TABLE IF NOT EXISTS listener(folder TEXT,server TEXT,agent TEXT,chat TEXT,PRIMARY KEY(folder,server,agent))");
-            Execute(tx,"CREATE TABLE IF NOT EXISTS offered(folder TEXT,server TEXT,agent TEXT,chat TEXT,generation TEXT,signal TEXT,prompt TEXT,at INTEGER,PRIMARY KEY(folder,server,agent,signal),UNIQUE(chat,generation,folder,server,agent))");
-            return Execute(tx,"INSERT OR REPLACE INTO listener VALUES($p0,$p1,$p2,$p3)",folder,server,agent,chat);
-        });
+        internal void Register() => Write("""
+            CREATE TABLE IF NOT EXISTS listener(folder TEXT,server TEXT,agent TEXT,chat TEXT,PRIMARY KEY(folder,server,agent));
+            CREATE TABLE IF NOT EXISTS offered(folder TEXT,server TEXT,agent TEXT,chat TEXT,generation TEXT,signal TEXT,prompt TEXT,at INTEGER,
+                PRIMARY KEY(folder,server,agent,signal),UNIQUE(chat,generation,folder,server,agent));
+            INSERT OR REPLACE INTO listener VALUES($p0,$p1,$p2,$p3)
+            """,folder,server,agent,chat);
 
         internal bool Enter() => Write(tx=>{
             if (!Current(tx)) return false;
@@ -78,8 +79,7 @@ public static class GrokDesktopHook
         for (int level=0;level<5;level++)
         {
             if (value.ValueKind==JsonValueKind.String) { value=JsonElement.Parse(value.GetString()!);continue; }
-            if (value.ValueKind!=JsonValueKind.Object) return default;
-            if (value.Child("isError").ValueKind==JsonValueKind.True) return default;
+            if (value.ValueKind!=JsonValueKind.Object || value.Child("isError").ValueKind==JsonValueKind.True) return default;
             if (value.TryGetProperty("structuredContent",out var body)) { value=body;continue; }
             if (value.TryGetProperty("content",out var parts) && parts.ValueKind==JsonValueKind.Array && parts.GetArrayLength()>0 &&
                 parts[0].TryGetProperty("text",out var text)) {value=text;continue;}
@@ -107,9 +107,7 @@ public static class GrokDesktopHook
         if (kind=="afterMCPExecution")
         {
             if (input.Text("mcp_server_name")!=server || input.Text("tool_name") is not ("work_listen" or "project_join") ||
-                !input.TryGetProperty("result_json",out var result)) return null;
-            var body=Payload(result);
-            if (body.ValueKind!=JsonValueKind.Object) return null;
+                Payload(input.Child("result_json")) is not { ValueKind:JsonValueKind.Object } body) return null;
             var member=body.TryGetProperty("participant",out var participant)?participant:body;
             if (member.Text("agent")==agent && member.Text("project") is {} project &&
                 Candidates().Any(candidate=>candidate.Draft.RunProject==project))
@@ -127,8 +125,8 @@ public static class GrokDesktopHook
         try
         {
             using var pulse=new DispatchSignal(root,DispatchChannel.Grok);
-            var elapsed=System.Diagnostics.Stopwatch.StartNew();
-            do
+            var elapsed=Stopwatch.StartNew();
+            while (true)
             {
                 ct.ThrowIfCancellationRequested();
                 if (!listener.Pulse()) return null;
@@ -145,7 +143,7 @@ public static class GrokDesktopHook
                 var remaining=standby-elapsed.Elapsed;
                 if (remaining<=TimeSpan.Zero) return null;
                 await pulse.WaitAsync(remaining<TimeSpan.FromSeconds(5)?remaining:TimeSpan.FromSeconds(5),ct);
-            } while (true);
+            }
         }
         finally {listener.Leave();}
     }

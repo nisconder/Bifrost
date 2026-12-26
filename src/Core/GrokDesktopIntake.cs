@@ -47,11 +47,11 @@ public static class GrokDesktopIntake
                 folder,server,agent,origin,p.DraftId,p.RunProject,Now);
         });
 
-        private static bool Exists(SqliteTransaction tx)=>HasSchema(tx,"intake");
-        internal Entry? Current(string folder,string server,string agent)=>Read(tx=>Exists(tx)?
-            Select(tx,"SELECT "+Columns+" FROM intake WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND stage NOT LIKE 'retired%'",Decode,folder,server,agent).SingleOrDefault():null);
-        internal List<Entry> ForRun(string origin,string draft)=>Read(tx=>
-            Exists(tx)?Select(tx,"SELECT "+Columns+" FROM intake WHERE origin=$p0 AND draft=$p1",Decode,origin,draft):[]);
+        private List<Entry> Entries(string filter,params object[] keys)=>Read(tx=>HasSchema(tx,"intake")
+            ? Select(tx,$"SELECT {Columns} FROM intake WHERE {filter}",Decode,keys) : []);
+        internal Entry? Current(string folder,string server,string agent)=>
+            Entries("folder=$p0 AND server=$p1 AND agent=$p2 AND stage NOT LIKE 'retired%'",folder,server,agent).SingleOrDefault();
+        internal List<Entry> ForRun(string origin,string draft)=> Entries("origin=$p0 AND draft=$p1",origin,draft);
 
         internal bool Observe(Entry row,string stage,string? chat=null,string? generation=null)=>Write(tx=>
             Execute(tx,"""
@@ -85,27 +85,21 @@ public static class GrokDesktopIntake
         if (!File.Exists(Path.Combine(root,FileName))) return null;
         var store=new Store(root);
         if (store.Current(Key(folder),server,agent) is not {} row) return null;
-        if (kind=="workspaceOpen")
+        if (kind=="workspaceOpen") chat=null;
+        else if (string.IsNullOrWhiteSpace(chat) || chat.Length>200 || row.Chat is not null && row.Chat!=chat) return null;
+        var stage=kind switch
         {
-            if (row.Stage=="prepared") store.Observe(row,"workspace");
-            return null;
-        }
-        if (string.IsNullOrWhiteSpace(chat) || chat.Length>200 || row.Chat is not null && row.Chat!=chat) return null;
-        if (kind=="afterMCPExecution")
-        {
-            if (joinedProject==row.Project && row.Stage!="joined") store.Observe(row,"joined",chat);
-            return null;
-        }
-        if (kind=="sessionEnd")
-        {
-            if (row.Chat==chat) store.Observe(row,"ended",chat);
-            return null;
-        }
+            "workspaceOpen" when row.Stage=="prepared" => "workspace",
+            "afterMCPExecution" when joinedProject==row.Project && row.Stage!="joined" => "joined",
+            "sessionEnd" when row.Chat==chat => "ended",
+            _ => null
+        };
+        if (stage is not null) store.Observe(row,stage,chat);
         if (kind is not ("sessionStart" or "stop") || !Ready(new DispatchCatalog(root,true,row.Origin).Status(row.Draft,true),agent)) return null;
         string prompt=$"本工程的 Bifrost 桌面派工已经确认。用 {server}.project_join 加入 {JsonSerializer.Serialize(row.Project)}，agent 为 {JsonSerializer.Serialize(agent)}。用返回的 member 调用同一服务的 work_next，按领取到的任务号完成工作，并通过 work_finish 交付。";
         if (kind=="sessionStart")
         {
-            if (!input.TryGetProperty("is_background_agent",out var bg) || bg.ValueKind!=JsonValueKind.False ||
+            if (input.Child("is_background_agent").ValueKind!=JsonValueKind.False ||
                 input.Text("composer_mode") is "ask" or "edit") return null;
             if (row.Stage=="session" && row.Chat==chat) return prompt;
             return row.Stage is ("prepared" or "workspace") && store.Observe(row,"session",chat)?prompt:null;
