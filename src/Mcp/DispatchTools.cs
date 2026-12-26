@@ -46,11 +46,8 @@ public sealed class DispatchTools
 
     [McpServerTool(Name=PlanDispatch.ExecuteTool),Description("在用户确认的原聊天按 draftId、revision 派工。旧 project_plan 可传 project、workspace 恢复原任务与交付。读取 progress.display 和 progress.chat。出现 desktop_turn_required 时，向发起聊天报告 Grok 桌面缺少此票的接单回合，保留原票。已预填或显示 Create Chat 仍属待领取。用协调者 member 通过 work_next 继续已就绪的工作，按原负责人的领取和交付回执验收。重复确认沿用同一票据。")]
     public static Task<ConfirmedPlan> Execute(PlanDispatch dispatch,McpServer server,string? draftId=null,int? revision=null,string? project=null,string? workspace=null,string? reasoningEffort=null,CancellationToken ct=default)
-        => ProjectTools.Run(async () =>
-        {
-            await PiWorkspace.CheckExistingAsync(server,dispatch,draftId,ct);
-            return await dispatch.ExecuteSelectedAsync(draftId,revision,project,workspace,ct,reasoningEffort);
-        });
+        => PiWorkspace.RunChecked(server,dispatch,draftId,ct, () =>
+            dispatch.ExecuteSelectedAsync(draftId,revision,project,workspace,ct,reasoningEffort));
 
     [McpServerTool(Name="plan_status"),Description("查看工程、聊天、队列前序计划、批准分工和实际交付。activity 给出提问、答复、消费状态、原作者声明的文件路径及 SHA-256、待授权任务。originalHandoff 给出按批准负责人收到的正式完成事件。最终文件需独立复验。")]
     public static Task<PlanProgress> Status(PlanDispatch dispatch,string draftId)
@@ -58,11 +55,8 @@ public sealed class DispatchTools
 
     [McpServerTool(Name="plan_resume"),Description("已确认的原对话收到桥内答复或依赖已完成、任务仍待领取时，用此工具续接。仅使用原聊天、原任务、原票据。返回 continuations，received 表示成员实际重新领取。重复请求合并，用 plan_status 查看进度。通信和排障都使用桥接口。")]
     public static Task<PlanProgress> Resume(PlanDispatch dispatch,McpServer server,string draftId,string agent,CancellationToken ct=default)
-        => ProjectTools.Run(async () =>
-        {
-            await PiWorkspace.CheckExistingAsync(server,dispatch,draftId,ct);
-            return dispatch.Resume(draftId,agent);
-        });
+        => PiWorkspace.RunChecked(server,dispatch,draftId,ct, () =>
+            Task.FromResult(dispatch.Resume(draftId,agent)));
 
     [McpServerTool(Name="work_start"),Description("Codex 或 Antigravity 的目标聊天凭派工消息中的 ticket 报到，再用 work_next 领取原任务、work_finish 回传结果。")]
     public static Task<ProjectMember> Start(PlanDispatch dispatch,string ticket,CancellationToken ct=default)
@@ -70,9 +64,6 @@ public sealed class DispatchTools
 
     [McpServerTool(Name="plan_retry"),Description("已核实目标未开始处理，且启动回执不明或长时间未确认时，重发指定成员的同一张启动票。先查看 plan_status；正常等待、已接单或已完成时无需重发。")]
     public static Task<PlanProgress> Retry(PlanDispatch dispatch,McpServer server,string draftId,string agent,CancellationToken ct=default)
-        => ProjectTools.Run(async () =>
-        {
-            await PiWorkspace.CheckExistingAsync(server,dispatch,draftId,ct);
-            return dispatch.Retry(draftId,agent);
-        });
+        => PiWorkspace.RunChecked(server,dispatch,draftId,ct, () =>
+            Task.FromResult(dispatch.Retry(draftId,agent)));
 }

@@ -1,114 +1,79 @@
+using System.Text.Json;
 using HarnessBridge;
 using HarnessBridge.Mcp;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
+static int Report(string message, bool success = true)
+{
+    Console.WriteLine(message);
+    return success ? 0 : 1;
+}
+
 if (args is ["--plan-preview"]) return await PlanFile.PreviewAsync();
-if (args.Length>0 && args[0]=="--plan-file") return await PlanFile.RunAsync(args);
-if (args.Length>0 && args[0]=="--plan-query") return PlanFile.Query(args);
-if (args is ["--prepare-grok-desktop",var pendingGrok,"--origin",var pendingOrigin,"--data",var pendingRoot,"--agent",var pendingAgent])
+try
 {
-    try {GrokDesktopIntake.Prepare(Path.GetFullPath(pendingRoot),pendingOrigin,pendingGrok,pendingAgent);Console.WriteLine("原票已登记，等待本工程的 Grok 桌面聊天回执。");return 0;}
-    catch (Exception error) {Console.Error.WriteLine(error.Message);return 1;}
-}
-if (args is ["--install-grok-listener",var listenerFolder,"--data",var listenerRoot,"--agent",var listenerAgent])
-{
-    try {GrokHookInstall.Install(listenerFolder,listenerRoot,Environment.ProcessPath!,listenerAgent);return 0;}
-    catch (Exception error) {Console.Error.WriteLine(error.Message);return 1;}
-}
-if (args is ["--grok-hook",var grokFolder,var grokRoot,var grokServer,var grokAgent,var duration])
-{
-    try
+    static string Profile() => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    static LaunchOptions Origin() => new("antigravity","default",null,null);
+    switch (args)
     {
-        if (!int.TryParse(duration,out int seconds) || seconds is <0 or >3600) throw new ArgumentException("待机时间需在 0 至 3600 秒内。");
-        using var input=await System.Text.Json.JsonDocument.ParseAsync(Console.OpenStandardInput());
-        var followup=await GrokDesktopHook.HandleAsync(input.RootElement,grokFolder,grokRoot,grokServer,grokAgent,TimeSpan.FromSeconds(seconds),CancellationToken.None);
-        var field=input.RootElement.TryGetProperty("hook_event_name",out var kind) && kind.GetString()=="sessionStart"?"additional_context":"followup_message";
-        Console.WriteLine(followup is null?"{}":System.Text.Json.JsonSerializer.Serialize(new Dictionary<string,string>{{field,followup}}));
-        return 0;
-    }
-    catch (Exception error)
-    {
-        Console.Error.WriteLine("Bifrost Grok hook: "+error.Message);
-        Console.WriteLine("{}");
-        return 1;
+        case ["--plan-file" or "--plan-query", ..]:
+            return await PlanFile.RunAsync(args);
+        case ["--prepare-grok-desktop",var draft,"--origin",var origin,"--data",var data,"--agent",var agent]:
+            GrokDesktopIntake.Prepare(Path.GetFullPath(data),origin,draft,agent);
+            return Report("原票已登记，等待本工程的 Grok 桌面聊天回执。");
+        case ["--install-grok-listener",var folder,"--data",var data,"--agent",var agent]:
+            GrokHookInstall.Install(folder,data,Environment.ProcessPath!,agent);
+            return 0;
+        case ["--grok-hook",var folder,var root,var serverName,var agent,var duration]:
+            if (!int.TryParse(duration,out int seconds) || seconds is <0 or >3600)
+                throw new ArgumentException("待机时间需在 0 至 3600 秒内。");
+            using (var input = await JsonDocument.ParseAsync(Console.OpenStandardInput()))
+            {
+                var hook = input.RootElement;
+                var reply = await GrokDesktopHook.HandleAsync(hook,folder,root,serverName,agent,TimeSpan.FromSeconds(seconds),CancellationToken.None);
+                var key = hook.TryGetProperty("hook_event_name",out var kind) && kind.GetString()=="sessionStart"
+                    ? "additional_context" : "followup_message";
+                return Report(reply is null ? "{}" : JsonSerializer.Serialize(new Dictionary<string,string> { [key] = reply }));
+            }
+        case ["--recover-start-denial",var id,"--data",var data]:
+            var (added, waiting) = AntigravitySidecar.RecoverStartDenials(Path.GetFullPath(data),id,Profile());
+            return Report($"新增 {added} 条宿主权限拒绝回执。当前有 {waiting} 张派工票的最近一次接单请求已被拒绝。");
+        case ["--recover-created-chat",var id,var sidecar,"--data",var data]:
+            var (bound, remaining) = AntigravitySidecar.RecoverCreatedChat(Path.GetFullPath(data),id,sidecar,Profile());
+            return Report($"已回填 {bound} 个聊天编号，仍有 {remaining} 个待确认。", remaining==0);
+        case ["--allow-run-workspace",var id,var folder]:
+            await using (var projects = new ProjectCoordinator(Origin()))
+                new PlanDispatch(Origin(),projects).AllowWorkspace(id,folder);
+            return Report("已登记当前运行的单一工程目录。");
+        case ["--recover-published",var project,var folder,var chat]:
+            var run = await AntigravityWorkspaceHook.RestorePublishedAsync(project,folder,chat,ProjectCoordinator.DataRoot(Origin()),Profile());
+            return Report($"{run.DraftId} {run.RunProject} {run.State}");
+        case ["--recover-coordinator",var chat]:
+            int matched=AntigravityWorkspaceHook.Recover(chat,ProjectCoordinator.DataRoot(Origin()),Profile());
+            return Report($"已核对原聊天中的 {matched} 次协调工具调用。", matched>0);
+        case ["--observe-antigravity",..]:
+            await AntigravityWorkspaceHook.ObserveAsync(Console.OpenStandardInput(),ProjectCoordinator.DataRoot(LaunchOptions.Parse(args[1..])),Profile());
+            return Report("{}");
+        case ["--install-dispatch",..]:
+            if (args is not ([_] or [_,"--user-dir",_])) return 2;
+            DispatchInstall.Run(args.Length==3 ? Path.GetFullPath(args[2]) : Profile());
+            return Report("已安装 Antigravity 本地插件 Bifrost (Harness Bridge)、派工 sidecar 和 Codex 协作技能。");
     }
 }
-if (args is ["--recover-start-denial",var deniedDraft,"--data",var deniedData])
+catch (Exception e) when (args is ["--observe-antigravity",..])
 {
-    try
-    {
-        var result=AntigravitySidecar.RecoverStartDenials(Path.GetFullPath(deniedData),deniedDraft,
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-        Console.WriteLine($"新增 {result.Added} 条宿主权限拒绝回执。当前有 {result.Waiting} 张派工票的最近一次接单请求已被拒绝。");
-        return 0;
-    }
-    catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+    Console.Error.WriteLine("Harness Bridge workspace discovery: "+e.GetType().Name);
+    return Report("{}");
 }
-if (args is ["--recover-created-chat",var creationDraft,var receiptSidecar,"--data",var creationData])
+catch (Exception e) when (args is ["--grok-hook",..])
 {
-    try
-    {
-        var result=AntigravitySidecar.RecoverCreatedChat(Path.GetFullPath(creationData),creationDraft,receiptSidecar,
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-        Console.WriteLine($"已回填 {result.Bound} 个聊天编号，仍有 {result.Remaining} 个待确认。");
-        return result.Remaining==0?0:1;
-    }
-    catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+    Console.Error.WriteLine("Bifrost Grok hook: "+e.Message);
+    return Report("{}",false);
 }
-if (args is ["--allow-run-workspace",var writeRun,var writeFolder])
-{
-    var origin=new LaunchOptions("antigravity","default",null,null);
-    await using var projects=new ProjectCoordinator(origin);
-    try { new PlanDispatch(origin,projects).AllowWorkspace(writeRun,writeFolder); Console.WriteLine("已登记当前运行的单一工程目录。"); return 0; }
-    catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
-}
-if (args is ["--recover-published",var priorProject,var priorWorkspace,var priorChat])
-{
-    try
-    {
-        var run=await AntigravityWorkspaceHook.RestorePublishedAsync(priorProject,priorWorkspace,priorChat,
-            ProjectCoordinator.DataRoot(new LaunchOptions("antigravity","default",null,null)),Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-        Console.WriteLine($"{run.DraftId} {run.RunProject} {run.State}");
-        return 0;
-    }
-    catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
-}
-if (args is ["--recover-coordinator",var originalChat])
-{
-    try
-    {
-        int matched=AntigravityWorkspaceHook.Recover(originalChat,ProjectCoordinator.DataRoot(new LaunchOptions("antigravity","default",null,null)),
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-        Console.WriteLine($"已核对原聊天中的 {matched} 次协调工具调用。");
-        return matched>0?0:1;
-    }
-    catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
-}
-if (args.Length>0 && args[0]=="--observe-antigravity")
-{
-    try
-    {
-        var observer=LaunchOptions.Parse(args[1..]);
-        await AntigravityWorkspaceHook.ObserveAsync(Console.OpenStandardInput(),ProjectCoordinator.DataRoot(observer),
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-    }
-    catch (Exception e) { Console.Error.WriteLine("Harness Bridge workspace discovery: "+e.GetType().Name); }
-    Console.WriteLine("{}");
-    return 0;
-}
-if (args.Length > 0 && args[0]=="--install-dispatch")
-{
-    if (args.Length!=1 && !(args.Length==3 && args[1]=="--user-dir")) return 2;
-    try
-    {
-        DispatchInstall.Run(args.Length==3 ? Path.GetFullPath(args[2]) : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-        Console.WriteLine("已安装 Antigravity 本地插件 Bifrost (Harness Bridge)、派工 sidecar 和 Codex 协作技能。");
-        return 0;
-    }
-    catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
-}
+catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+
 if (args.Length > 0 && args[0] == "--antigravity-sidecar")
 {
     var serviceOptions = LaunchOptions.Parse(args[1..]);

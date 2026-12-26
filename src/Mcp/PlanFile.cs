@@ -29,78 +29,56 @@ internal static class PlanFile
         { Console.Error.WriteLine(e.Message); return 1; }
     }
 
-    internal static int Query(string[] args)
-    {
-        string side="codex";
-        if (args.Length>=3 && args[^2]=="--side") { side=args[^1]; args=args[..^2]; }
-        bool targets=args.Length is 6 or 7 && args[1]=="targets" && args[^2]=="--data";
-        bool runs=args.Length==5 && args[1] is ("runs" or "status") && args[3]=="--data";
-        if ((!targets && !runs) || !Path.IsPathFullyQualified(args[^1])) return 2;
-        try
-        {
-            var result=PlanDispatch.ReadWorkspace(args[^1],args[1],args[2],targets?args[3]:"builder",targets && args.Length==7?args[4]:null,side);
-            Console.WriteLine(JsonSerializer.Serialize(result,Json));
-            return 0;
-        }
-        catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
-    }
-
     internal static async Task<int> RunAsync(string[] args)
     {
-        string side="codex";
-        if (args.Length>=3 && args[^2]=="--side") { side=args[^1]; args=args[..^2]; }
-        if (side is not ("codex" or "antigravity")) return 2;
-        if (args.Length!=5 || args[3]!="--data" || !Path.IsPathFullyQualified(args[4])) return 2;
-        try
+        string side = "codex";
+        if (args is [_, .., "--side", var host]) { side = host; args = args[..^2]; }
+        if (args is not [_,var action,var source,..,"--data",var data] || !Path.IsPathFullyQualified(data)) return 2;
+
+        // A query must never create the project coordinator or a missing catalog.
+        if (args[0]=="--plan-query")
         {
-            string input=args[2]=="-"?await Console.In.ReadToEndAsync():await File.ReadAllTextAsync(args[2]);
-            var options=new LaunchOptions(side,"default",Path.GetFullPath(args[4]),null);
-            await using var projects=new ProjectCoordinator(options);
-            var dispatch=new PlanDispatch(options,projects);
-            T Read<T>() => JsonSerializer.Deserialize<T>(input,Json) ?? throw new ArgumentException("缺少计划输入。");
-            object result;
-            switch (args[1])
-            {
-                case "draft":
-                    var d=Read<DraftArgs>();
-                    result=dispatch.Draft(d.Project,d.Plan,d.Context,WorkDivision.ForDraft(d.Tasks,d.Collaboration,d.Coordinator,out var division),
-                        d.Targets,d.Coordinator,d.DraftId,d.BaseRevision,d.Workspace,division,d.WorkspaceAccess,d.ReasoningEffort,d.Model);
-                    break;
-                case "targets":
-                    var folder=Read<FolderArgs>();
-                    result=dispatch.Targets(folder.Workspace,folder.Agent,folder.Host);
-                    break;
-                case "runs":
-                    result=dispatch.Runs(Read<FolderArgs>().Workspace);
-                    break;
-                case "execute":
-                    var a=Read<ExecuteArgs>();
-                    if (a.Project is null && a.Workspace is null && a.DraftId is not null && a.Revision.HasValue)
-                        result=dispatch.Confirm(a.DraftId,a.Revision.Value,a.ReasoningEffort);
-                    else if (a.Project is not null && a.Workspace is not null && a.DraftId is null && a.Revision is null)
-                        result=await dispatch.ConfirmPublishedAsync(a.Project,a.Workspace,CancellationToken.None,a.ReasoningEffort);
-                    else throw new ArgumentException("提供 draftId、revision 或原 project、workspace。");
-                    break;
-                case "status":
-                    result=dispatch.Status(Read<StatusArgs>().DraftId);
-                    break;
-                case "rework":
-                    var review=Read<ReworkArgs>();
-                    result=await projects.ReworkAsync(review.Member,review.TaskId,review.CompletionEvent,review.Feedback,CancellationToken.None);
-                    break;
-                case "resume":
-                    var resume=Read<ResumeArgs>();
-                    result=dispatch.Resume(resume.DraftId,resume.Agent);
-                    break;
-                case "retry":
-                    var retry=Read<ResumeArgs>();
-                    result=dispatch.Retry(retry.DraftId,retry.Agent);
-                    break;
-                default: return 2;
-            }
-            Console.WriteLine(JsonSerializer.Serialize(result,Json));
-            return 0;
+            if (action=="targets" ? args.Length is not (6 or 7) : args.Length!=5 || action is not ("runs" or "status")) return 2;
+            return Output(PlanDispatch.ReadWorkspace(data, action, source, args.Length>5 ? args[3] : "builder",
+                args.Length==7 ? args[4] : null, side));
         }
-        catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+        if (args.Length!=5 || side is not ("codex" or "antigravity")) return 2;
+        string input=source=="-" ? await Console.In.ReadToEndAsync() : await File.ReadAllTextAsync(source);
+        var options=new LaunchOptions(side,"default",Path.GetFullPath(data),null);
+        await using var projects=new ProjectCoordinator(options);
+        var dispatch=new PlanDispatch(options,projects);
+        T Read<T>() => JsonSerializer.Deserialize<T>(input,Json) ?? throw new ArgumentException("缺少计划输入。");
+        switch (action)
+        {
+            case "draft":
+                var d=Read<DraftArgs>();
+                return Output(dispatch.Draft(d.Project,d.Plan,d.Context,WorkDivision.ForDraft(d.Tasks,d.Collaboration,d.Coordinator,out var division),
+                    d.Targets,d.Coordinator,d.DraftId,d.BaseRevision,d.Workspace,division,d.WorkspaceAccess,d.ReasoningEffort,d.Model));
+            case "targets":
+                var folder=Read<FolderArgs>();
+                return Output(dispatch.Targets(folder.Workspace,folder.Agent,folder.Host));
+            case "runs": return Output(dispatch.Runs(Read<FolderArgs>().Workspace));
+            case "execute":
+                var a=Read<ExecuteArgs>();
+                if (a is { Project:null, Workspace:null, DraftId:{} id, Revision:{} revision })
+                    return Output(dispatch.Confirm(id,revision,a.ReasoningEffort));
+                if (a is { Project:{} project, Workspace:{} workspace, DraftId:null, Revision:null })
+                    return Output(await dispatch.ConfirmPublishedAsync(project,workspace,CancellationToken.None,a.ReasoningEffort));
+                throw new ArgumentException("提供 draftId、revision 或原 project、workspace。");
+            case "status": return Output(dispatch.Status(Read<StatusArgs>().DraftId));
+            case "rework":
+                var r=Read<ReworkArgs>();
+                return Output(await projects.ReworkAsync(r.Member,r.TaskId,r.CompletionEvent,r.Feedback,CancellationToken.None));
+            case "resume" or "retry":
+                var request=Read<ResumeArgs>();
+                return Output(action=="resume" ? dispatch.Resume(request.DraftId,request.Agent) : dispatch.Retry(request.DraftId,request.Agent));
+            default: return 2;
+        }
+    }
+
+    private static int Output(object value)
+    {
+        Console.WriteLine(JsonSerializer.Serialize(value,Json));
+        return 0;
     }
 }

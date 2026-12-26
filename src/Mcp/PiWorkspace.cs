@@ -69,9 +69,11 @@ internal static class PiWorkspace
         }
     }
 
-    internal static async Task CheckExistingAsync(McpServer server, PlanDispatch dispatch, string? draftId, CancellationToken ct)
-    {
-        if (draftId is not null && dispatch.PiWorkspaceFor(draftId) is { } folder)
-            await ResolveAsync(server, folder, ct);
-    }
+    internal static Task<T> RunChecked<T>(McpServer server, PlanDispatch dispatch, string? draftId, CancellationToken ct, Func<Task<T>> call) =>
+        ProjectTools.Run(async () =>
+        {
+            if (draftId is not null && dispatch.PiWorkspaceFor(draftId) is { } folder)
+                await ResolveAsync(server,folder,ct);
+            return await call();
+        });
 }
