@@ -82,15 +82,13 @@ internal sealed partial class DispatchCatalog
     {
         if (Now<nextClosedAudit) return;
         const int batchSize=16;
-        var batch=ReadRows("SELECT rowid,id FROM drafts WHERE state='complete' AND rowid>$p0 ORDER BY rowid LIMIT $p1",
-            r=>(Row:r.GetInt64(0),Id:r.GetString(1)),closedCursor,batchSize);
-        foreach (var entry in batch)
+        var batch=ReadRows("SELECT id,revision,state,spec,rowid FROM drafts WHERE state='complete' AND rowid>$p0 ORDER BY rowid LIMIT $p1",
+            r=>(Row:r.GetInt64(4),Draft:Proposal(r)),closedCursor,batchSize);
+        foreach (var (_,draft) in batch)
         {
-            var draft=ReadDraft(entry.Id);
-            if (draft.State!="complete") continue;
             try { ReopenPending(draft,Board(draft,true)); }
             catch (SqliteException e) when (e.SqliteErrorCode is 5 or 6 or 14)
-            { Console.Error.WriteLine($"暂时无法复查历史工程 {entry.Id}，SQLite {e.SqliteErrorCode}。"); }
+            { Console.Error.WriteLine($"暂时无法复查历史工程 {draft.DraftId}，SQLite {e.SqliteErrorCode}。"); }
         }
         closedCursor=batch.Count==batchSize?batch[^1].Row:0;
         nextClosedAudit=Now+(closedCursor==0?30_000:1000);

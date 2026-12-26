@@ -364,28 +364,34 @@ internal sealed partial class DispatchCatalog : SqliteStore
         SignalQueue();
     }
 
+    private const string Unconfirmed = """
+        draft=$p0 AND (state='awaiting_join' OR (attempts>0 AND state IN ('sending','sent','uncertain')))
+        AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=wakes.ticket AND c.state IN ('queued','sending'))
+        """;
+
     internal void Reconcile(PiConnection? pi=null)
     {
         if (pi is null) AuditClosed();
         var pending = ReadRows($"""
             SELECT id FROM drafts d WHERE state IN ('approved','running') AND {InScope} ORDER BY created
-            """,r => r.GetString(0),pi is null?null:FolderKey(pi.Workspace),pi?.Chat);
-        foreach (var id in pending)
+            """,r=>r.GetString(0),pi is null?null:FolderKey(pi.Workspace),pi?.Chat);
+        // Read plans lazily. An earlier dispatch can finish while this list is being processed.
+        foreach (var draft in pending.Select(ReadDraft))
         {
-            var draft = ReadDraft(id);
-            if (draft.State == "approved") PublishApproved(draft);
-            else if (draft.State == "running")
+            if (draft.State=="approved") PublishApproved(draft);
+            if (draft.State!="running") continue;
+            var board=Board(draft);
+            ReopenPending(draft,board);
+            if (ReadRows($"SELECT agent FROM wakes WHERE {Unconfirmed}",r=>r.GetString(0),draft.DraftId) is {Count:>0} waiting)
             {
-                var board = Board(draft);
-                ReopenPending(draft,board);
-                var unconfirmed=ReadRows("SELECT agent FROM wakes WHERE draft=$p0 AND (state='awaiting_join' OR (attempts>0 AND state IN ('sending','sent','uncertain'))) AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=wakes.ticket AND c.state IN ('queued','sending'))",
-                    r=>r.GetString(0),id);
-                foreach (string agent in unconfirmed)
-                    if (board.HasMember(agent,draft.Content.Target(agent).Host))
-                        Write("UPDATE wakes SET state='started',detail=NULL WHERE draft=$p0 AND agent=$p1 AND state IN ('awaiting_join','sending','sent','uncertain')",id,agent);
-                ReconcileContinuations(draft,board);
-                if (board.Finished() && board.DispatchWork(draft.Content).Item2.AllSubmittedByOwners) Complete(id,board);
+                var members=board.Read(ProjectStore.Members).ToHashSet();
+                var targets=draft.Content.Targets.ToLookup(t=>t.Agent);
+                var joined=waiting.Where(a=>members.Contains(new(a,targets[a].Single().Host))).ToArray();
+                if (joined.Length>0) Write($"UPDATE wakes SET state='started',detail=NULL WHERE {Unconfirmed} AND agent IN (SELECT value FROM json_each($p1))",
+                    draft.DraftId,JsonSerializer.Serialize(joined));
             }
+            ReconcileContinuations(draft,board);
+            if (board.Finished() && board.DispatchWork(draft.Content).Item2.AllSubmittedByOwners) Complete(draft.DraftId,board);
         }
     }
 

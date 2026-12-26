@@ -39,11 +39,14 @@ internal sealed partial class ProjectStore
     private static ObservedWork ReadAction(SqliteDataReader r) =>
         new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt64(3),r.IsDBNull(4)?null:Timestamp(r,4),r.GetString(5));
 
+    internal static List<AgentRole> Members(SqliteTransaction tx) =>
+        Select(tx,"SELECT name,host FROM members ORDER BY name",r=>new AgentRole(r.GetString(0),r.GetString(1)));
+
     private static (List<WorkStatus>,RunActivity) BoardView(SqliteTransaction tx,string lead)
     {
         var open=new Dictionary<string,long>();
         var tasks=WorkResults(tx,open:open);
-        var members=Select(tx,"SELECT name,host FROM members ORDER BY name",r=>new AgentRole(r.GetString(0),r.GetString(1)));
+        var members=Members(tx);
         var questions=Select(tx,"""
             SELECT q.id,q.task,q.asker,q.recipient,q.question,q.answer,asked.seq,reply.seq,
                 COALESCE(m.ack>=reply.seq OR EXISTS(SELECT 1 FROM events c WHERE c.kind='claimed'
