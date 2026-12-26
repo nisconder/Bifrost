@@ -1,47 +1,44 @@
 namespace HarnessBridge;
 
-internal sealed partial class ProjectStore : SqliteStore
+internal sealed partial class ProjectStore(string directory,bool readOnly=false)
+    : SqliteStore(directory,FileName,readOnly,Schema)
 {
     internal const string FileName="project.sqlite";
     internal static ProjectStore OpenPublished(string directory,string missing) =>
         File.Exists(Path.Combine(directory,FileName)) ? new(directory,true) : throw new ArgumentException(missing);
 
-    public ProjectStore(string directory,bool readOnly=false) : base(directory,FileName,readOnly)
-    {
-        if (readOnly) return;
-        Initialize("""
-            CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, host TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
-                ack INTEGER NOT NULL DEFAULT 0, port INTEGER, instance TEXT, wake_token TEXT);
-            CREATE TABLE IF NOT EXISTS planned_hosts(name TEXT PRIMARY KEY,host TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS board_identity(id INTEGER PRIMARY KEY CHECK(id=1),name TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS worker_contact(name TEXT PRIMARY KEY,seen INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS plan(id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, body TEXT NOT NULL,
-                context TEXT NOT NULL, original_tasks TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, assignee TEXT NOT NULL, instruction TEXT NOT NULL,
-                acceptance TEXT NOT NULL, creator TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', result TEXT);
-            CREATE INDEX IF NOT EXISTS task_owner ON tasks(assignee,state);
-            CREATE TABLE IF NOT EXISTS deps(task TEXT NOT NULL REFERENCES tasks(id), needs TEXT NOT NULL REFERENCES tasks(id),
-                initial INTEGER NOT NULL DEFAULT 1,
-                PRIMARY KEY(task,needs));
-            CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id),
-                asker TEXT NOT NULL, recipient TEXT NOT NULL, question TEXT NOT NULL, answer TEXT);
-            CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, actor TEXT NOT NULL,
-                recipient TEXT, task TEXT, reference TEXT, body TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS event_clock(seq INTEGER PRIMARY KEY REFERENCES events(seq),at INTEGER NOT NULL);
-            CREATE TRIGGER IF NOT EXISTS record_event_time AFTER INSERT ON events BEGIN
-                INSERT INTO event_clock(seq,at) VALUES(new.seq,CAST(unixepoch('subsec')*1000 AS INTEGER));
-            END;
-            CREATE INDEX IF NOT EXISTS events_to ON events(recipient,seq);
-            CREATE INDEX IF NOT EXISTS events_by_task ON events(task,seq);
-            CREATE UNIQUE INDEX IF NOT EXISTS message_keys ON events(actor,reference) WHERE kind IN ('message','note');
-            CREATE TABLE IF NOT EXISTS delivery_evidence(seq INTEGER PRIMARY KEY REFERENCES events(seq),data TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS task_reviews(completion INTEGER PRIMARY KEY REFERENCES events(seq),
-                task TEXT NOT NULL REFERENCES tasks(id),request INTEGER NOT NULL UNIQUE REFERENCES events(seq));
-            CREATE INDEX IF NOT EXISTS reviews_by_task ON task_reviews(task,request DESC);
-            CREATE TABLE IF NOT EXISTS wake_baseline(id INTEGER PRIMARY KEY CHECK(id=1),seq INTEGER NOT NULL);
-            INSERT OR IGNORE INTO wake_baseline(id,seq) SELECT 1,COALESCE(MAX(seq),0) FROM events;
-            """);
-    }
+    private const string Schema = """
+        CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, host TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+            ack INTEGER NOT NULL DEFAULT 0, port INTEGER, instance TEXT, wake_token TEXT);
+        CREATE TABLE IF NOT EXISTS planned_hosts(name TEXT PRIMARY KEY,host TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS board_identity(id INTEGER PRIMARY KEY CHECK(id=1),name TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS worker_contact(name TEXT PRIMARY KEY,seen INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS plan(id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, body TEXT NOT NULL,
+            context TEXT NOT NULL, original_tasks TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, assignee TEXT NOT NULL, instruction TEXT NOT NULL,
+            acceptance TEXT NOT NULL, creator TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', result TEXT);
+        CREATE INDEX IF NOT EXISTS task_owner ON tasks(assignee,state);
+        CREATE TABLE IF NOT EXISTS deps(task TEXT NOT NULL REFERENCES tasks(id), needs TEXT NOT NULL REFERENCES tasks(id),
+            initial INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY(task,needs));
+        CREATE TABLE IF NOT EXISTS questions(id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id),
+            asker TEXT NOT NULL, recipient TEXT NOT NULL, question TEXT NOT NULL, answer TEXT);
+        CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, actor TEXT NOT NULL,
+            recipient TEXT, task TEXT, reference TEXT, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS event_clock(seq INTEGER PRIMARY KEY REFERENCES events(seq),at INTEGER NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS record_event_time AFTER INSERT ON events BEGIN
+            INSERT INTO event_clock(seq,at) VALUES(new.seq,CAST(unixepoch('subsec')*1000 AS INTEGER));
+        END;
+        CREATE INDEX IF NOT EXISTS events_to ON events(recipient,seq);
+        CREATE INDEX IF NOT EXISTS events_by_task ON events(task,seq);
+        CREATE UNIQUE INDEX IF NOT EXISTS message_keys ON events(actor,reference) WHERE kind IN ('message','note');
+        CREATE TABLE IF NOT EXISTS delivery_evidence(seq INTEGER PRIMARY KEY REFERENCES events(seq),data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS task_reviews(completion INTEGER PRIMARY KEY REFERENCES events(seq),
+            task TEXT NOT NULL REFERENCES tasks(id),request INTEGER NOT NULL UNIQUE REFERENCES events(seq));
+        CREATE INDEX IF NOT EXISTS reviews_by_task ON task_reviews(task,request DESC);
+        CREATE TABLE IF NOT EXISTS wake_baseline(id INTEGER PRIMARY KEY CHECK(id=1),seq INTEGER NOT NULL);
+        INSERT OR IGNORE INTO wake_baseline(id,seq) SELECT 1,COALESCE(MAX(seq),0) FROM events;
+        """;
 
     internal static string Name(string? value) =>
         value is {Length: >0 and <=120} && value.Trim()==value && !value.Any(char.IsControl)

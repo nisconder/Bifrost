@@ -40,31 +40,28 @@ internal sealed record PiNotice(string Origin,string Draft,string Project,string
 }
 
 // The session lease describes who can accept a turn. Only the project board records claims and results.
-internal sealed class PiSessions : SqliteStore
+internal sealed class PiSessions(string root,bool readOnly=false)
+    : SqliteStore(root,FileName,readOnly,Schema,tx=>AddMissingColumn(tx,"notices","workspace","TEXT"))
 {
     private const string FileName = "pi-sessions.sqlite";
     private const int LiveMs = 15000;
     private const int LaunchMs = 45000;
 
-    internal PiSessions(string root, bool readOnly = false) : base(root, FileName, readOnly)
-    {
-        if (readOnly) return;
-        Initialize("""
-            CREATE TABLE IF NOT EXISTS sessions(
-                folder TEXT NOT NULL, chat TEXT NOT NULL, instance TEXT, state TEXT NOT NULL, seen INTEGER NOT NULL,
-                model TEXT, effort TEXT, issue TEXT, PRIMARY KEY(folder,chat));
-            CREATE TABLE IF NOT EXISTS notices(
-                origin TEXT NOT NULL, draft TEXT NOT NULL, agent TEXT NOT NULL, signal INTEGER NOT NULL,
-                task TEXT NOT NULL, chat TEXT NOT NULL, at INTEGER NOT NULL, model TEXT, effort TEXT, issue TEXT, workspace TEXT,
-                PRIMARY KEY(origin,draft,agent,signal,task));
-            CREATE TABLE IF NOT EXISTS read_returns(project TEXT PRIMARY KEY, seq INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS model_lists(folder TEXT NOT NULL, chat TEXT NOT NULL, at INTEGER NOT NULL,
-                choices TEXT NOT NULL,PRIMARY KEY(folder,chat));
-            CREATE TABLE IF NOT EXISTS preferences(folder TEXT PRIMARY KEY,model TEXT,effort TEXT);
-            CREATE TABLE IF NOT EXISTS refusals(origin TEXT NOT NULL,draft TEXT NOT NULL,agent TEXT NOT NULL,
-                task TEXT NOT NULL,signal INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(origin,draft,agent,task,signal));
-            """,tx=>AddMissingColumn(tx,"notices","workspace","TEXT"));
-    }
+    private const string Schema = """
+        CREATE TABLE IF NOT EXISTS sessions(
+            folder TEXT NOT NULL, chat TEXT NOT NULL, instance TEXT, state TEXT NOT NULL, seen INTEGER NOT NULL,
+            model TEXT, effort TEXT, issue TEXT, PRIMARY KEY(folder,chat));
+        CREATE TABLE IF NOT EXISTS notices(
+            origin TEXT NOT NULL, draft TEXT NOT NULL, agent TEXT NOT NULL, signal INTEGER NOT NULL,
+            task TEXT NOT NULL, chat TEXT NOT NULL, at INTEGER NOT NULL, model TEXT, effort TEXT, issue TEXT, workspace TEXT,
+            PRIMARY KEY(origin,draft,agent,signal,task));
+        CREATE TABLE IF NOT EXISTS read_returns(project TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS model_lists(folder TEXT NOT NULL, chat TEXT NOT NULL, at INTEGER NOT NULL,
+            choices TEXT NOT NULL,PRIMARY KEY(folder,chat));
+        CREATE TABLE IF NOT EXISTS preferences(folder TEXT PRIMARY KEY,model TEXT,effort TEXT);
+        CREATE TABLE IF NOT EXISTS refusals(origin TEXT NOT NULL,draft TEXT NOT NULL,agent TEXT NOT NULL,
+            task TEXT NOT NULL,signal INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(origin,draft,agent,task,signal));
+        """;
 
     internal static bool Exists(string root) => File.Exists(Path.Combine(root,FileName));
     private static PiSessions? Reader(string root) => Exists(root) ? new(root,true) : null;

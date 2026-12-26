@@ -9,15 +9,17 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
     protected static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     // Let SQLite handle brief WAL writer contention before the provider's longer retry.
-    protected SqliteStore(string directory, string filename, bool readOnly = false)
+    protected SqliteStore(string directory,string filename,bool readOnly=false,string? schema=null,Action<SqliteTransaction>? migrate=null)
         : this(Path.Combine(directory, filename), readOnly, 5, "PRAGMA busy_timeout=150; " +
             (readOnly ? "PRAGMA query_only=ON" : "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL"))
     {
-        if (!readOnly) Directory.CreateDirectory(directory);
+        if (readOnly) return;
+        Directory.CreateDirectory(directory);
+        if (schema is not null) Initialize(schema,migrate);
     }
 
     internal void Initialize(string schema, Action<SqliteTransaction>? migrate = null) =>
-        Run<int>(migrate is null ? null : tx => { migrate(tx); return 0; }, false, "; PRAGMA journal_mode=WAL; " + schema);
+        Run<int>(migrate is null ? null : tx => { migrate(tx); return 0; }, false, schema);
 
     internal T Read<T>(Func<SqliteTransaction,T> query) => Run(query, true);
     internal T Write<T>(Func<SqliteTransaction,T> change) => Run(change, false);
@@ -31,13 +33,17 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
     protected int Write(string sql, params object?[] args) => Write(tx => Execute(tx,sql,args));
 
     // Schema creation and WAL selection must finish before the migration's write transaction.
-    private T Run<T>(Func<SqliteTransaction,T>? action, bool deferred, string schema = "")
+    private T Run<T>(Func<SqliteTransaction,T>? action, bool deferred, string? schema = null)
     {
         using var db = new SqliteConnection(connectionString);
         db.Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = pragmas + schema;
-        cmd.ExecuteNonQuery();
+        ReadOnlySpan<string> setup=schema is null ? [pragmas] : [pragmas,"PRAGMA journal_mode=WAL",schema];
+        foreach (string sql in setup)
+        {
+            cmd.CommandText=sql;
+            cmd.ExecuteNonQuery();
+        }
         if (action is null) return default!;
         using var tx = db.BeginTransaction(deferred);
         T result = action(tx);

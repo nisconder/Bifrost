@@ -61,9 +61,10 @@ public sealed record WorkspaceRun(string DraftId,string Project,int Revision,str
 public sealed record ConfirmedPlan(string Member,PlanProgress Progress,string? Desktop);
 internal sealed record WakeJob(string Ticket,string DraftId,string Agent,string Chat,bool Continuation=false,long? Signal=null);
 
-internal sealed partial class DispatchCatalog : SqliteStore
+internal sealed partial class DispatchCatalog(string dataRoot,bool readOnly=false,string origin="codex")
+    : SqliteStore(dataRoot,FileName(origin),readOnly,Schema,Migrate)
 {
-    private readonly string root;
+    private readonly string root=dataRoot;
     internal static string FileName(string origin) => origin switch
     {
         "codex" => "dispatch.sqlite",
@@ -76,72 +77,66 @@ internal sealed partial class DispatchCatalog : SqliteStore
     internal static IEnumerable<DispatchCatalog> Readers(string root,string? only=null) =>
         (only is null ? new[] { "codex", "antigravity" } : [only]).Select(o=>Reader(root,o)).OfType<DispatchCatalog>();
 
-    internal string Origin { get; }
+    internal string Origin { get; }=origin;
     internal static string PeerFor(string origin) => origin=="codex" ? "antigravity" : "codex";
     internal string Peer => PeerFor(Origin);
-    internal DispatchCatalog(string dataRoot,bool readOnly=false,string origin="codex") : base(dataRoot,FileName(origin),readOnly)
-    {
-        root = dataRoot;
-        Origin = origin;
-        if (readOnly) return;
-        Initialize("""
-            CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL,
-                spec TEXT NOT NULL, created INTEGER NOT NULL);
-            CREATE UNIQUE INDEX IF NOT EXISTS adopted_project ON drafts(json_extract(spec,'$.Project'))
-                WHERE json_extract(spec,'$.PublishedBoard')=1;
-            CREATE TABLE IF NOT EXISTS bindings(project TEXT NOT NULL, agent TEXT NOT NULL, chat TEXT NOT NULL,
-                PRIMARY KEY(project,agent));
-            CREATE TABLE IF NOT EXISTS wakes(ticket TEXT PRIMARY KEY, draft TEXT NOT NULL REFERENCES drafts(id), agent TEXT NOT NULL,
-                chat TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, touched INTEGER NOT NULL, detail TEXT,
-                UNIQUE(draft,agent));
-            CREATE INDEX IF NOT EXISTS wakes_work ON wakes(state,chat);
-            CREATE TABLE IF NOT EXISTS idle_chats(chat TEXT PRIMARY KEY,observed INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS sidecar(id INTEGER PRIMARY KEY CHECK(id=1), beat INTEGER NOT NULL, last_launch INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS workspace_bindings(workspace TEXT NOT NULL, agent TEXT NOT NULL, destination TEXT NOT NULL,
-                PRIMARY KEY(workspace,agent));
-            CREATE TABLE IF NOT EXISTS observed_chats(workspace TEXT NOT NULL, chat TEXT NOT NULL, seen INTEGER NOT NULL,
-                PRIMARY KEY(workspace,chat));
-            CREATE TABLE IF NOT EXISTS chat_workspace_reports(chat TEXT PRIMARY KEY,paths TEXT NOT NULL,seen INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS dedicated_chats(destination TEXT PRIMARY KEY, chat TEXT NOT NULL UNIQUE);
-            CREATE TABLE IF NOT EXISTS draft_routes(draft TEXT NOT NULL REFERENCES drafts(id), agent TEXT NOT NULL,
-                destination TEXT NOT NULL, PRIMARY KEY(draft,agent));
-            CREATE INDEX IF NOT EXISTS draft_routes_destination ON draft_routes(destination);
-            CREATE TABLE IF NOT EXISTS continuations(ticket TEXT NOT NULL REFERENCES wakes(ticket), task TEXT NOT NULL,
-                signal INTEGER NOT NULL, due INTEGER NOT NULL, state TEXT NOT NULL, detail TEXT,
-                PRIMARY KEY(ticket,task,signal));
-            CREATE UNIQUE INDEX IF NOT EXISTS continuation_in_flight ON continuations(ticket) WHERE state IN ('queued','sending');
-            CREATE TABLE IF NOT EXISTS codex_queue_notices(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),signal INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS codex_reasoning(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),effort TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS codex_models(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),model TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS workspace_inference(workspace TEXT PRIMARY KEY,model TEXT,effort TEXT);
-            CREATE TABLE IF NOT EXISTS coordinator_returns(draft TEXT PRIMARY KEY REFERENCES drafts(id),chat TEXT NOT NULL,
-                idle INTEGER NOT NULL DEFAULT 0,signal INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'waiting',due INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS final_return_due(draft TEXT PRIMARY KEY REFERENCES drafts(id),due INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS progress_pages(draft TEXT PRIMARY KEY,final INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS progress_events(id INTEGER PRIMARY KEY,draft TEXT NOT NULL,agent TEXT NOT NULL,
-                state TEXT NOT NULL,detail TEXT,at INTEGER NOT NULL);
-            CREATE INDEX IF NOT EXISTS progress_by_draft ON progress_events(draft,id);
-            CREATE TRIGGER IF NOT EXISTS progress_insert AFTER INSERT ON wakes BEGIN
-                INSERT INTO progress_events(draft,agent,state,detail,at) VALUES(new.draft,new.agent,new.state,new.detail,CAST(unixepoch('subsec')*1000 AS INTEGER));
-            END;
-            CREATE TRIGGER IF NOT EXISTS progress_change AFTER UPDATE OF state,detail ON wakes
-            WHEN (new.state!=old.state OR new.detail IS NOT old.detail) AND new.state!='sending' BEGIN
-                INSERT INTO progress_events(draft,agent,state,detail,at)
-                SELECT new.draft,new.agent,new.state,new.detail,CAST(unixepoch('subsec')*1000 AS INTEGER)
-                WHERE NOT EXISTS(SELECT 1 FROM (SELECT state,detail FROM progress_events WHERE draft=new.draft AND agent=new.agent ORDER BY id DESC LIMIT 1)
-                    WHERE state=new.state AND detail IS new.detail);
-            END;
-            CREATE TABLE IF NOT EXISTS coordinator_alerts(draft TEXT PRIMARY KEY,signature TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS run_workspace_access(draft TEXT PRIMARY KEY REFERENCES drafts(id),workspace TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS workspace_notices(draft TEXT PRIMARY KEY REFERENCES drafts(id),sent INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE IF NOT EXISTS sandbox_receipts(draft TEXT PRIMARY KEY REFERENCES drafts(id),chat TEXT NOT NULL,policy TEXT NOT NULL,at INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS turn_interruptions(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),detail TEXT NOT NULL,at INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS start_denials(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),attempt INTEGER NOT NULL,
-                server TEXT NOT NULL,at INTEGER NOT NULL,host_step INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS desktop_links(ticket TEXT NOT NULL REFERENCES wakes(ticket),kind TEXT NOT NULL,
-                requested INTEGER NOT NULL,issue TEXT,PRIMARY KEY(ticket,kind));
-            """, Migrate);
-    }
+    private const string Schema = """
+        CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL,
+            spec TEXT NOT NULL, created INTEGER NOT NULL);
+        CREATE UNIQUE INDEX IF NOT EXISTS adopted_project ON drafts(json_extract(spec,'$.Project'))
+            WHERE json_extract(spec,'$.PublishedBoard')=1;
+        CREATE TABLE IF NOT EXISTS bindings(project TEXT NOT NULL, agent TEXT NOT NULL, chat TEXT NOT NULL,
+            PRIMARY KEY(project,agent));
+        CREATE TABLE IF NOT EXISTS wakes(ticket TEXT PRIMARY KEY, draft TEXT NOT NULL REFERENCES drafts(id), agent TEXT NOT NULL,
+            chat TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, touched INTEGER NOT NULL, detail TEXT,
+            UNIQUE(draft,agent));
+        CREATE INDEX IF NOT EXISTS wakes_work ON wakes(state,chat);
+        CREATE TABLE IF NOT EXISTS idle_chats(chat TEXT PRIMARY KEY,observed INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS sidecar(id INTEGER PRIMARY KEY CHECK(id=1), beat INTEGER NOT NULL, last_launch INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS workspace_bindings(workspace TEXT NOT NULL, agent TEXT NOT NULL, destination TEXT NOT NULL,
+            PRIMARY KEY(workspace,agent));
+        CREATE TABLE IF NOT EXISTS observed_chats(workspace TEXT NOT NULL, chat TEXT NOT NULL, seen INTEGER NOT NULL,
+            PRIMARY KEY(workspace,chat));
+        CREATE TABLE IF NOT EXISTS chat_workspace_reports(chat TEXT PRIMARY KEY,paths TEXT NOT NULL,seen INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS dedicated_chats(destination TEXT PRIMARY KEY, chat TEXT NOT NULL UNIQUE);
+        CREATE TABLE IF NOT EXISTS draft_routes(draft TEXT NOT NULL REFERENCES drafts(id), agent TEXT NOT NULL,
+            destination TEXT NOT NULL, PRIMARY KEY(draft,agent));
+        CREATE INDEX IF NOT EXISTS draft_routes_destination ON draft_routes(destination);
+        CREATE TABLE IF NOT EXISTS continuations(ticket TEXT NOT NULL REFERENCES wakes(ticket), task TEXT NOT NULL,
+            signal INTEGER NOT NULL, due INTEGER NOT NULL, state TEXT NOT NULL, detail TEXT,
+            PRIMARY KEY(ticket,task,signal));
+        CREATE UNIQUE INDEX IF NOT EXISTS continuation_in_flight ON continuations(ticket) WHERE state IN ('queued','sending');
+        CREATE TABLE IF NOT EXISTS codex_queue_notices(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),signal INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS codex_reasoning(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),effort TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS codex_models(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),model TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS workspace_inference(workspace TEXT PRIMARY KEY,model TEXT,effort TEXT);
+        CREATE TABLE IF NOT EXISTS coordinator_returns(draft TEXT PRIMARY KEY REFERENCES drafts(id),chat TEXT NOT NULL,
+            idle INTEGER NOT NULL DEFAULT 0,signal INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'waiting',due INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS final_return_due(draft TEXT PRIMARY KEY REFERENCES drafts(id),due INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS progress_pages(draft TEXT PRIMARY KEY,final INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS progress_events(id INTEGER PRIMARY KEY,draft TEXT NOT NULL,agent TEXT NOT NULL,
+            state TEXT NOT NULL,detail TEXT,at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS progress_by_draft ON progress_events(draft,id);
+        CREATE TRIGGER IF NOT EXISTS progress_insert AFTER INSERT ON wakes BEGIN
+            INSERT INTO progress_events(draft,agent,state,detail,at) VALUES(new.draft,new.agent,new.state,new.detail,CAST(unixepoch('subsec')*1000 AS INTEGER));
+        END;
+        CREATE TRIGGER IF NOT EXISTS progress_change AFTER UPDATE OF state,detail ON wakes
+        WHEN (new.state!=old.state OR new.detail IS NOT old.detail) AND new.state!='sending' BEGIN
+            INSERT INTO progress_events(draft,agent,state,detail,at)
+            SELECT new.draft,new.agent,new.state,new.detail,CAST(unixepoch('subsec')*1000 AS INTEGER)
+            WHERE NOT EXISTS(SELECT 1 FROM (SELECT state,detail FROM progress_events WHERE draft=new.draft AND agent=new.agent ORDER BY id DESC LIMIT 1)
+                WHERE state=new.state AND detail IS new.detail);
+        END;
+        CREATE TABLE IF NOT EXISTS coordinator_alerts(draft TEXT PRIMARY KEY,signature TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS run_workspace_access(draft TEXT PRIMARY KEY REFERENCES drafts(id),workspace TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS workspace_notices(draft TEXT PRIMARY KEY REFERENCES drafts(id),sent INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS sandbox_receipts(draft TEXT PRIMARY KEY REFERENCES drafts(id),chat TEXT NOT NULL,policy TEXT NOT NULL,at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS turn_interruptions(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),detail TEXT NOT NULL,at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS start_denials(ticket TEXT PRIMARY KEY REFERENCES wakes(ticket),attempt INTEGER NOT NULL,
+            server TEXT NOT NULL,at INTEGER NOT NULL,host_step INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS desktop_links(ticket TEXT NOT NULL REFERENCES wakes(ticket),kind TEXT NOT NULL,
+            requested INTEGER NOT NULL,issue TEXT,PRIMARY KEY(ticket,kind));
+        """;
 
     private static void Migrate(SqliteTransaction tx)
     {
