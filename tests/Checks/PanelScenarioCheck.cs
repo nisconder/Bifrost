@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Input;
 using HarnessBridge.Panel;
 
 namespace HarnessBridge.Checks;
@@ -305,6 +306,26 @@ internal static class PanelScenarioCheck
                 other.ReadDraft(draft.DraftId).Revision==draft.Revision,"model save crossed scope or mutated draft");
             models.SelectedIndex=1;
             Check(depths.Items.Count==2 && depths.SelectedIndex==0,"stale effort after model switch");
+            screen.Click("ModelPicker");
+            screen.Wait(()=>menu.IsOpen && models.ItemContainerGenerator.ContainerFromIndex(2) is ListBoxItem);
+            var clicked=(ListBoxItem)models.ItemContainerGenerator.ContainerFromIndex(2);
+            // WPF raises this direct event on the list with the hit element as OriginalSource.
+            var rowClick=new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
+                {RoutedEvent=UIElement.PreviewMouseLeftButtonUpEvent,Source=clicked};
+            models.RaiseEvent(rowClick);
+            Check(rowClick.Handled,"model click was not consumed");
+            screen.Wait(()=>!menu.IsOpen && screen.Text("ChosenModel")=="local/strong" && models.SelectedIndex==2);
+            depths.SelectedIndex=2;
+            screen.Click("ModelPicker");
+            screen.Wait(()=>menu.IsOpen && filter.IsVisible);
+            filter.Text="fast";
+            models.SelectedIndex=0;
+            var esc=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(filter),Environment.TickCount,Key.Escape)
+                {RoutedEvent=Keyboard.PreviewKeyDownEvent};
+            filter.RaiseEvent(esc);
+            screen.Wait(()=>!menu.IsOpen && filter.Text=="" && models.SelectedIndex==2);
+            Check(esc.Handled && depths.SelectedIndex==2 && screen.Text("ChosenModel")=="local/strong",
+                "dismissal committed the highlighted model or changed effort");
             screen.Click("ResetModel");screen.Click("SaveButton");
             Check(settings.PiSettings(docs)==InferenceSettings.Inherit,"reset did not remove custom default");
             CheckModelSwitch(screen,root,docs);
