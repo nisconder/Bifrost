@@ -10,13 +10,14 @@ static int Report(string message, bool success = true)
     return success ? 0 : 1;
 }
 
-if (args is ["--plan-preview"]) return await PlanFile.PreviewAsync();
 try
 {
     static string Profile() => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     static LaunchOptions Origin() => new("antigravity","default",null,null);
     switch (args)
     {
+        case ["--plan-preview"]:
+            return await PlanFile.PreviewAsync();
         case ["--plan-file" or "--plan-query", ..]:
             return await PlanFile.RunAsync(args);
         case ["--prepare-grok-desktop",var draft,"--origin",var origin,"--data",var data,"--agent",var agent]:
@@ -71,7 +72,8 @@ catch (Exception e) when (args is ["--grok-hook",..])
     Console.Error.WriteLine("Bifrost Grok hook: "+e.Message);
     return Report("{}",false);
 }
-catch (Exception e) { Console.Error.WriteLine(e.Message); return 1; }
+catch (Exception e) when (args is not ["--plan-preview"] || e is ArgumentException or JsonException)
+{ Console.Error.WriteLine(e.Message); return 1; }
 
 if (args.Length > 0 && args[0] == "--antigravity-sidecar")
 {

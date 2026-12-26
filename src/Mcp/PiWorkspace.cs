@@ -1,4 +1,3 @@
-using System.IO;
 using ModelContextProtocol;
 
 namespace HarnessBridge.Mcp;
@@ -10,27 +9,21 @@ internal static class PiWorkspace
     private static readonly StringComparer Paths = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
-    private static string LocalFolder(string value)
-    {
-        if (!Path.IsPathFullyQualified(value) || !Directory.Exists(value))
-            throw new ArgumentException("Pi 需要发起聊天已打开且存在的工程绝对目录。");
-        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(value));
-    }
+    private static string? LocalFolder(string path) =>
+        Path.IsPathFullyQualified(path) && Directory.Exists(path) ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) : null;
 
-    // Compatibility with clients that advertise roots (deprecated in MCP 2026-07-28).
-#pragma warning disable MCP9005
-    private static bool ListsRoots(McpServer server) => server.ClientCapabilities?.Roots is not null;
-    private static async Task<IEnumerable<string>> ReadRootsAsync(McpServer server, CancellationToken ct)
-    {
-        var result = await server.RequestRootsAsync(new(), ct);
-        return result.Roots.Select(root => root.Uri);
-    }
-#pragma warning restore MCP9005
+    // Reject remote roots before touching the filesystem, even when a local checkout is also listed.
+    private static string? FromRoot(string root) =>
+        Uri.TryCreate(root,UriKind.Absolute,out var uri) &&
+        uri is { IsFile:true, IsUnc:false, Host:"", Query:"", Fragment:"" } ? LocalFolder(uri.LocalPath) : null;
 
     internal static async Task<string> ResolveAsync(McpServer server, string? requested, CancellationToken ct)
     {
-        var folder = requested is null ? null : LocalFolder(requested);
-        if (!ListsRoots(server))
+        var folder = requested is null ? null : LocalFolder(requested) ??
+            throw new ArgumentException("Pi 需要发起聊天已打开且存在的工程绝对目录。");
+        // Compatibility with clients that advertise roots (deprecated in MCP 2026-07-28).
+#pragma warning disable MCP9005
+        if (server.ClientCapabilities?.Roots is null)
             return folder ?? throw new ArgumentException(
                 "宿主未提供工程根目录。请将发起聊天当前打开的绝对目录传入 workspace，不要另建目录。");
 
@@ -38,18 +31,9 @@ internal static class PiWorkspace
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
         try
         {
-            var roots = await ReadRootsAsync(server, timeout.Token);
-            var candidates = new HashSet<string>(Paths);
-            foreach (var root in roots)
-            {
-                // A host can expose remote roots alongside a local checkout. Never probe a
-                // network share just to discover where this local Pi session should start.
-                if (!Uri.TryCreate(root, UriKind.Absolute, out var uri) || !uri.IsFile ||
-                    uri.IsUnc || uri.Host.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
-                    continue;
-                if (Path.IsPathFullyQualified(uri.LocalPath) && Directory.Exists(uri.LocalPath))
-                    candidates.Add(LocalFolder(uri.LocalPath));
-            }
+            var result = await server.RequestRootsAsync(new(), timeout.Token);
+#pragma warning restore MCP9005
+            var candidates = result.Roots.Select(r=>FromRoot(r.Uri)).OfType<string>().ToHashSet(Paths);
             if (folder is not null && candidates.TryGetValue(folder, out var matched)) return matched;
             if (candidates.Count == 0)
                 throw new ArgumentException("发起聊天没有挂载可用的本地工程目录。请先打开工程再派给 Pi。");

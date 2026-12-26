@@ -15,16 +15,11 @@ internal static class PlanFile
 
     internal static async Task<int> PreviewAsync()
     {
-        try
-        {
-            var input = await JsonSerializer.DeserializeAsync<PreviewArgs>(Console.OpenStandardInput(),Json)
-                ?? throw new ArgumentException("缺少计划输入。");
-            var result = WorkDivision.Preview(input.Tasks,input.Collaboration,input.Coordinator);
-            await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(),result,Json);
-            return 0;
-        }
-        catch (Exception e) when (e is ArgumentException or JsonException)
-        { Console.Error.WriteLine(e.Message); return 1; }
+        var input = await JsonSerializer.DeserializeAsync<PreviewArgs>(Console.OpenStandardInput(),Json)
+            ?? throw new ArgumentException("缺少计划输入。");
+        var result = WorkDivision.Preview(input.Tasks,input.Collaboration,input.Coordinator);
+        await JsonSerializer.SerializeAsync(Console.OpenStandardOutput(),result,Json);
+        return 0;
     }
 
     internal static async Task<int> RunAsync(string[] args)
