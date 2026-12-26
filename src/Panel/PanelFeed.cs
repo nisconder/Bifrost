@@ -7,59 +7,57 @@ internal sealed class PanelFeed
     private sealed record Entry((int,string,long,long,long) Stamp,PanelRun Row,long At,string Keys);
     private readonly Dictionary<(string,string,string),Entry> cache=[];
 
-    internal static bool Matches(PanelRun row,string term,string filter,string keys="")
-    {
-        if (filter=="open" && row.Stage=="complete" || filter=="attention" && !row.Attention) return false;
-        if(term.Length==0)return true;
-        var haystack=string.Join(' ',row.Project,row.Workspace,row.Id,row.Route,row.Label,keys);
-        return term.Split(' ',StringSplitOptions.RemoveEmptyEntries).All(s=>haystack.Contains(s,StringComparison.OrdinalIgnoreCase));
-    }
-
     internal Readout Read(ProjectPanel source,string? workspace,PanelRun? selected,string term,string filter,bool force)
     {
         var all=source.Runs(workspace);
-        int attention=0;
+        var words=term.Split(' ',StringSplitOptions.RemoveEmptyEntries);
         var rows=new List<PanelRun>();
-        var snapshots=new Dictionary<(string,string),RunView>();
+        int attention=0;
+        PanelRun? pick=null;
+        RunView? current=null;
+        bool Focused(PanelRun r)=>r.Id==selected?.Id && r.Origin==selected.Origin;
+        static DateTimeOffset Recent(PanelRun r)=>r.ObservedAt??r.Created;
+
         if (force) cache.Clear();
-        foreach(var run in all)
+        foreach (var run in all)
         {
             var key=(source.DataRoot,run.Origin,run.Id);
-            var focus=run.Id==selected?.Id && run.Origin==selected.Origin;
-            PanelRun row;
-            string keys="";
+            Entry? entry;
+            RunView? view=null;
             try
             {
                 var stamp=source.ChangeStamp(run);
-                // Taking a fresh snapshot is essential for the selected board, open work, and reopened runs.
-                if (!focus && cache.TryGetValue(key,out var previous) && stamp==previous.Stamp &&
-                    previous.Row.Stage is "complete" or "draft" && Environment.TickCount64-previous.At<12_000)
+                // Always refresh the selected board, open work, and reopened runs.
+                if (Focused(run) || !cache.TryGetValue(key,out entry) || entry.Stamp!=stamp ||
+                    entry.Row.Stage is not ("complete" or "draft") || Environment.TickCount64-entry.At>=12_000)
                 {
-                    row=previous.Row;
-                    keys=previous.Keys;
-                }
-                else
-                {
-                    var view=new RunView(source.Status(run));
-                    row=view.Describe(run);
-                    keys=string.Join(' ',view.Work.Values.Select(t=>t.TaskId+" "+t.Owner+" "+t.TargetChat)
+                    view=new(source.Status(run));
+                    var search=string.Join(' ',view.Work.Values.Select(t=>t.TaskId+" "+t.Owner+" "+t.TargetChat)
                         .Concat(view.Status.Proposal?.Tasks.Select(t=>t.Id+" "+t.Assignee)??[]));
-                    cache[key]=new(stamp,row,Environment.TickCount64,keys);
-                    snapshots[(row.Origin,row.Id)]=view;
+                    entry=cache[key]=new(stamp,view.Describe(run),Environment.TickCount64,search);
                 }
             }
             catch(Exception e) when(e is not OutOfMemoryException)
             {
                 cache.Remove(key);
-                row=run with {Stage="error",Tone="red",Label="读取失败",Route=RunView.Host(run.CoordinatorHost),Issue=e.Message,When=RunView.ShortTime(run.Created)};
+                entry=new(default,run with {Stage="error",Tone="red",Label="读取失败",Route=RunView.Host(run.CoordinatorHost),
+                    Issue=e.Message,When=RunView.ShortTime(run.Created)},0,"");
             }
-            if(row.Attention)attention++;
-            if(Matches(row,term,filter,keys))rows.Add(row);
+            var row=entry.Row;
+            if (row.Attention) attention++;
+            if (filter=="open" && row.Stage=="complete" || filter=="attention" && !row.Attention) continue;
+            if (words.Length>0)
+            {
+                var text=string.Join(' ',row.Project,row.Workspace,row.Id,row.Route,row.Label,entry.Keys);
+                if (!words.All(s=>text.Contains(s,StringComparison.OrdinalIgnoreCase))) continue;
+            }
+            rows.Add(row);
+            // Keep one full snapshot. Stable order breaks timestamp ties, and a visible selection always wins.
+            if (pick is null || Focused(row) || !Focused(pick) && Recent(row)>Recent(pick)) (pick,current)=(row,view);
         }
-        rows=rows.OrderByDescending(r=>r.ObservedAt??r.Created).ToList();
-        var pick=rows.FirstOrDefault(r=>r.Id==selected?.Id && r.Origin==selected.Origin)??rows.FirstOrDefault();
-        if(pick is null || pick.Issue is not null) return new(rows,pick,null,[],all.Count,attention);
-        var current=snapshots.GetValueOrDefault((pick.Origin,pick.Id))??new RunView(source.Status(pick));
+        rows=rows.OrderByDescending(Recent).ToList();
+        if (pick is null || pick.Issue is not null) return new(rows,pick,null,[],all.Count,attention);
+        current??=new(source.Status(pick));
         return new(rows,pick,current,source.Timeline(current.Status),all.Count,attention);
     }
 }
