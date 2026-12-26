@@ -90,6 +90,7 @@ internal static class HostCheck
         Check((await Call(author,"work_listen",new {workspace,waitSeconds=0},ct:ct)).GetProperty("state").GetString()=="timeout","completed run offered again");
         BusyRoutes(Path.Combine(root,"routes"),workspace);
         DirectedWake(Path.Combine(root,"receipt"));
+        MixedReceipts(Path.Combine(root,"mixed"));
         LegacyRead(Path.Combine(root,"legacy"),workspace);
         Console.WriteLine("PASS three stdio adapters, ID-free confirmed workspace dispatch, host and owner pinning, versioned files, permission gate, downstream evidence, question and answer consumption, final release.");
         return 0;
@@ -168,6 +169,64 @@ internal static class HostCheck
             catalog.Status(draft.DraftId).Continuations!.Any(c=>c.State=="permission_blocked"),
             "a host-denied task received another automatic work prompt");
         Console.WriteLine("PASS lost native reminder retried once on the same ticket, bounded auto-resend, event cursor required for receipt.");
+    }
+
+    private static void MixedReceipts(string root)
+    {
+        const string worker="执行者 'α'", task="核验 1", peer="工人 β";
+        var catalog=new DispatchCatalog(root);
+        var draft=catalog.SaveDraft("回执","lead","派工","隔离数据",
+            [new(task,worker,"接收","核对"),new("other",peer,"处理","确认")],
+            [new(worker,Guid.NewGuid().ToString("D")),new(peer,Guid.NewGuid().ToString("D"))],null,null);
+        string id=draft.DraftId;
+        catalog.PublishApproved(catalog.Approve(id,1));
+        var board=new ProjectStore(Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(draft.RunProject)));
+        while (catalog.Claim() is {} ticket)
+        {
+            board.Join(ticket.Agent,"antigravity",new(12342,ticket.Agent,"test"));
+            catalog.Started(ticket);
+        }
+        board.Join("lead","codex",new(12341,"lead","test"));
+        var work=board.Next(worker,null).Assignment!.Work;
+        board.Next(peer,null);
+        long first=board.Send("lead","one","收到了",worker,task);
+        long next=board.Send("lead","two","尚未确认",worker,null);
+        board.Next(worker,first);
+        board.Block(peer,"other","question",worker,"可以继续吗");
+        long question=board.Snapshot(worker).Activity!.Questions.Single().QuestionEvent;
+        board.Answer(worker,"question","继续");
+        long waiting=board.Send("lead","waiting","没有新的领取记录",peer,"other");
+        using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=Path.Combine(root,"dispatch.sqlite")}.ToString());
+        db.Open();
+        void Record(string agent,string name,long seq,string state)
+        {
+            using var cmd=db.CreateCommand();
+            cmd.CommandText="""
+                INSERT INTO continuations(ticket,task,signal,due,state,detail,attempts)
+                SELECT ticket,$task,$seq,0,$state,'保留',1 FROM wakes WHERE agent=$agent
+                """;
+            cmd.Parameters.AddWithValue("$task",name);
+            cmd.Parameters.AddWithValue("$seq",seq);
+            cmd.Parameters.AddWithValue("$state",state);
+            cmd.Parameters.AddWithValue("$agent",agent);
+            Check(cmd.ExecuteNonQuery()==1,"missing wake");
+        }
+        Record(worker,task,work.Timing!.Ready!.Event,"closed");
+        Record(worker,task,first,"sent");
+        Record(peer,"other",first,"sent");
+        Record(worker,"",next,"uncertain");
+        Record(worker,"other",question,"sent");
+        Record(peer,"other",waiting,"received");
+        List<ContinuationReceipt> Read() => new DispatchCatalog(root,true).Status(id,true).Continuations!;
+        var before=Read();
+        Check(before is [{State:"received",Detail:null},{State:"sent",Detail:"保留"},{State:"received",Detail:null},
+            {State:"uncertain",Detail:"保留"},{State:"received",Detail:null},{State:"received",Detail:"保留"}] &&
+            before.All(r=>r.Attempts==1),"mixed continuation order, acknowledgement or detail changed");
+        board.Next(worker,next);
+        Check(Read()[3] is {State:"received",Detail:null},"new cursor did not consume pending notification");
+        using var count=db.CreateCommand();
+        count.CommandText="SELECT COUNT(*) FROM continuations WHERE state='received'";
+        Check((long)count.ExecuteScalar()! == 1,"read-only inquiry persisted inferred receipts");
     }
 
     private static void LegacyRead(string data,string folder)
