@@ -130,6 +130,18 @@ internal static class PiCheck
         Check(!sessions.Connect(new(folder,piChat,Guid.NewGuid()),"other","off",false),"duplicate session lease");
         var wrong=new PiConnection(folder,"different-chat",Guid.NewGuid());
         Check(sessions.Connect(wrong,"other","off",false),"second distinct chat unavailable");
+        var lease=new PiConnection(other,"lease-test",Guid.NewGuid());
+        var replacement=lease with { Pipe=Guid.NewGuid() };
+        Check(sessions.Connect(lease,"model/one","high",true) && sessions.Pulse(lease,false,"model/one","high"),
+            "the owner could not renew its own lease");
+        sessions.Disconnect(lease);
+        Check(!sessions.Pulse(lease,true,"model/stale","high") && !PiSessions.Owns(root,lease),
+            "a stale heartbeat reacquired a disconnected chat");
+        Check(sessions.Connect(replacement,"model/two","off",false) && !sessions.Pulse(lease,true,"model/stale","high"),
+            "an old Pi connection overwrote the current lease");
+        sessions.Disconnect(lease);
+        Check(PiSessions.Owns(root,replacement),"stale disconnect evicted another session");
+        sessions.Disconnect(replacement);
         var foreign=new PiConnection(other,piChat,Guid.NewGuid());
         Check(sessions.Connect(foreign,"other","off",false),"another folder was incorrectly reserved");
         var jobs=new[]{new WorkItem("T1","pi","read fixture","marker")};
