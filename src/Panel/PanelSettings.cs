@@ -187,18 +187,15 @@ public partial class PanelWindow
 
     private void UpdateModelList()
     {
-        var words=Words(ModelSearch.Text);
-        List<CodexModelChoice> items=[Inherit,..choices];
-        if(stagedModel is not null && !items.Contains(stagedModel))items.Add(stagedModel);
-        if(words.Length>0)
-            items=items.Where(m=>words.All(w=>Contains(m.Name,w)||Contains(m.Model,w)||Contains(m.Id,w))).ToList();
+        List<CodexModelChoice> available=[Inherit,..choices];
+        if(stagedModel is not null && !available.Contains(stagedModel))available.Add(stagedModel);
+        var (items,searching)=Search(available,ModelSearch,ClearModels,NoModels,
+            (m,w)=>Contains(m.Name,w)||Contains(m.Model,w)||Contains(m.Id,w));
         SetItems(Models,items);
         Models.SelectedIndex=stagedModel is null ? -1 : items.IndexOf(stagedModel);
         if (items.Count>0) Models.ScrollIntoView(Models.SelectedItem??items[0]);
-        ModelLabel.Text=words.Length>0?"搜索结果   "+items.Count:"可用模型   "+choices.Count;
+        ModelLabel.Text=searching?"搜索结果   "+items.Count:"可用模型   "+choices.Count;
         ModelPicker.IsEnabled=choices.Count>0 || saved.Model is not null;
-        ClearModels.Visibility=Visible(words.Length>0);
-        NoModels.Visibility=Visible(items.Count==0);
     }
     private void InheritClicked(object sender,RoutedEventArgs e)
     {

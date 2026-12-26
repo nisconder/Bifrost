@@ -273,6 +273,8 @@ internal static class PanelScenarioCheck
             Check(work.Items.Count==3 && screen.Control<Button>("ClearWork").Visibility==Visibility.Visible,
                 "blank work search changed visible rows or hid its clear button");
             workSearch.Text="  重复   Codex  ";
+            Check(work.Items.Count==1 && Task("T9") is not null,"extra spaces changed work search");
+            workSearch.Text="重复 Codex";
             Check(work.Items.Count==1 && Task("T9") is not null,"task search did not filter by owner and title");
             workSearch.Text="__missing__";
             Check(work.Items.Count==0 && !screen.Control<Border>("Inspector").IsVisible,"task search left stale inspector");

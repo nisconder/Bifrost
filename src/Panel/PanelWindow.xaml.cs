@@ -48,7 +48,19 @@ public partial class PanelWindow : Window
     private PanelRun? Selected=>RunList.SelectedItem as PanelRun;
     private static Visibility Visible(bool yes)=>yes?Visibility.Visible:Visibility.Collapsed;
     private static string[] Words(string text)=>text.Split(' ',StringSplitOptions.RemoveEmptyEntries);
-    private static bool Contains(string value,string term)=>value.Contains(term,StringComparison.OrdinalIgnoreCase);
+    private static bool Contains(string? value,string term)=>value?.Contains(term,StringComparison.OrdinalIgnoreCase)==true;
+
+    private (List<T> Rows,bool Searching) Search<T>(List<T> rows,TextBox field,Button clear,FrameworkElement empty,Func<T,string,bool> matches)
+    {
+        var terms=Words(field.Text);
+        bool searching=terms.Length>0;
+        if (searching && (field!=WorkSearch || !compact))
+            rows=rows.FindAll(row=>terms.All(word=>matches(row,word)));
+        clear.Visibility=Visible(field==ModelSearch?searching:field.Text.Length>0);
+        empty.Visibility=Visible(rows.Count==0);
+        return (rows,searching);
+    }
+
     private static string CountLabel(int count,int total)=>count==total?total.ToString():count+" / "+total;
     private static bool SetItems<T>(ItemsControl control,IReadOnlyList<T> items)
     {
@@ -332,19 +344,15 @@ public partial class PanelWindow : Window
     private void PopulateTasks(string? desired=null)
     {
         var run=currentRun;
-        var pending=tasks.Where(t=>t.State!="已交付").ToList();
+        var pending=tasks.FindAll(t=>t.State!="已交付");
         Unfinished.IsEnabled=pending.Count>0 && pending.Count!=tasks.Count;
         if(!Unfinished.IsEnabled)Unfinished.IsChecked=false;
-        var visible=Unfinished.IsChecked==true?pending:tasks;
-        string[] terms=Words(WorkSearch.Text);
-        if(terms.Length>0 && !compact)
-            visible=visible.Where(t=>terms.All(word=>Contains(t.Name+" "+t.State+" "+t.Role,word))).ToList();
-        ClearWork.Visibility=Visible(WorkSearch.Text.Length>0);
+        var (visible,searching)=Search(Unfinished.IsChecked==true?pending:tasks,WorkSearch,ClearWork,NoWork,
+            (t,w)=>Contains(t.Name,w) || Contains(t.State,w) || Contains(t.Role,w));
         TaskCount.Text="工作项   "+CountLabel(visible.Count,tasks.Count);
         CompactCount.Text=$"{tasks.Count-pending.Count} / {tasks.Count} 已交付";
-        NoWork.Visibility=Visible(visible.Count==0);
         LayoutTaskTable();
-        EmptyTaskText.Text=run?.Issue??(terms.Length>0?"没有匹配的工作项。试试其他任务号或负责人。":
+        EmptyTaskText.Text=run?.Issue??(searching?"没有匹配的工作项。试试其他任务号或负责人。":
             RunSearch.Text.Length>0||Filter!="all"?"试试其他关键词，或清除左侧筛选。":"在发起聊天确认分工后，任务会显示在这里。");
         var current=desired??(run is null?null:inspected.GetValueOrDefault((run.Origin,run.Id)));
         var picked=visible.FirstOrDefault(w=>w.Id==current)??RunView.Focus(visible);
@@ -361,16 +369,13 @@ public partial class PanelWindow : Window
 
     private void ApplyOutputs()
     {
-        var visible=FilesOnly.IsChecked==true?outputs.Where(o=>o.Files.Length>0).ToList():outputs;
-        var terms=Words(OutputSearch.Text);
-        if(terms.Length>0)
-            visible=visible.Where(o=>terms.All(word=>Contains(o.Heading+" "+o.Owner+" "+o.Reference+" "+o.Result+" "+o.Review,word)
-                || o.Files.Any(f=>Contains(f.Name,word)))).ToList();
-        ClearOutput.Visibility=Visible(OutputSearch.Text.Length>0);
+        var files=FilesOnly.IsChecked==true?outputs.FindAll(o=>o.Files.Length>0):outputs;
+        var (visible,searching)=Search(files,OutputSearch,ClearOutput,NoOutputs,
+            (o,w)=>Contains(o.Heading,w) || Contains(o.Owner,w) || Contains(o.Reference,w) || Contains(o.Result,w)
+                || Contains(o.Review,w) || o.Files.Any(f=>Contains(f.Name,w)));
         OutputList.ItemsSource=visible;
         OutputMessage.Text=outputs.Count==0?"尚无交付回执":$"{visible.Count} 条交付回执   ·   {visible.SelectMany(o=>o.Files).Distinct().Count()} 份登记文件";
-        NoOutputs.Visibility=Visible(visible.Count==0);
-        OutputPrompt.Text=outputs.Count==0?"原负责人提交后，这里会显示结果和文件。":terms.Length>0?
+        OutputPrompt.Text=outputs.Count==0?"原负责人提交后，这里会显示结果和文件。":searching?
             "没有匹配的交付。试试其他任务号、文件名或关键词。":"这次运行还没有登记文件。取消筛选可查看文本交付。";
         OutputScroll.ScrollToTop();
     }
@@ -622,33 +627,23 @@ public partial class PanelWindow : Window
     {
         try
         {
-            var start=new ProcessStartInfo {UseShellExecute=true};
-            if (sender is Button {Tag:string selected})
+            static ProcessStartInfo Shell(string path)=>new(path){UseShellExecute=true};
+            ProcessStartInfo? Missing(string message) { ShowNotice(message);return null; }
+            var source=panel;
+            var start=((sender as Button)?.Tag??sender) switch
             {
-                if (!Path.IsPathFullyQualified(selected) || !File.Exists(selected)) {ShowNotice("文件已移动或当前无法访问。"+selected);return;}
-                start=new ProcessStartInfo("explorer.exe") {UseShellExecute=false,Arguments=$"/select,\"{Path.GetFullPath(selected)}\""};
-            }
-            else if (sender==FolderButton)
-            {
-                if (workspacePath is not {} folder || !Path.IsPathFullyQualified(folder) || new Uri(folder).IsUnc || !Directory.Exists(folder))
-                {ShowNotice("本地工程目录已移动或无法访问。");return;}
-                start.FileName=folder;
-            }
-            else if (sender==DetailsButton && currentRun is {} run)
-            {
-                var source=panel;
-                start.FileName=await Task.Run(()=>source.Details(run));
-            }
-            else if (sender==ChatButton && Uri.TryCreate(chatUrl,UriKind.Absolute,out var uri) && uri.Scheme=="codex")
-                start.FileName=uri.AbsoluteUri;
-            else if ((sender as OutputFile ?? (sender as Button)?.Tag as OutputFile) is { CanOpen:true } file)
-            {
-                start.FileName=file.Path;
-                if(!File.Exists(file.Path)){ShowNotice("此交付文件已移动。"+file.Path);return;}
-                if(!await file.MatchesReceiptAsync()){ShowNotice("当前磁盘文件与这次回执的 SHA-256 不一致。可用“定位文件”核对版本。");return;}
-            }
-            else return;
-            Process.Start(start)?.Dispose();
+                string path => Path.IsPathFullyQualified(path) && File.Exists(path)
+                    ? new ProcessStartInfo("explorer.exe"){UseShellExecute=false,Arguments=$"/select,\"{Path.GetFullPath(path)}\""}
+                    : Missing("文件已移动或当前无法访问。"+path),
+                _ when sender==FolderButton => workspacePath is {} folder && Path.IsPathFullyQualified(folder) &&
+                    !new Uri(folder).IsUnc && Directory.Exists(folder) ? Shell(folder) : Missing("本地工程目录已移动或无法访问。"),
+                _ when sender==DetailsButton && currentRun is {} run => Shell(await Task.Run(()=>source.Details(run))),
+                _ when sender==ChatButton && Uri.TryCreate(chatUrl,UriKind.Absolute,out var uri) && uri.Scheme=="codex" => Shell(uri.AbsoluteUri),
+                OutputFile {CanOpen:true} file => !File.Exists(file.Path) ? Missing("此交付文件已移动。"+file.Path) :
+                    await file.MatchesReceiptAsync() ? Shell(file.Path) : Missing("当前磁盘文件与这次回执的 SHA-256 不一致。可用“定位文件”核对版本。"),
+                _ => null
+            };
+            if (start is not null) Process.Start(start)?.Dispose();
         }
         catch (Exception ex) {ShowNotice((sender==DetailsButton?"打开进度页失败。":"")+ex.Message);}
     }
