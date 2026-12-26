@@ -16,7 +16,8 @@ public sealed class AgentMark : FrameworkElement
     private static readonly ImageSource Antigravity = Load("antigravity.png");
     private static readonly ImageSource Pi = Load("pi.svg");
     private static readonly ImageSource Grok = Load("grok.svg");
-    private static readonly Pen Rim=Ink.Frozen(new Pen(Ink.Brush("#DFE4ED"),1));
+    private static readonly Pen Rim;
+    static AgentMark() => Rim=Ink.Frozen(new Pen(Ink.Brush("#DFE4ED"),1));
 
     public AgentMark()
     {
