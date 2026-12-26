@@ -113,6 +113,25 @@ internal static class PanelCheck
         await Hook(JsonSerializer.SerializeToElement(new{hook_event_name="sessionEnd",session_id="desktop-B",workspace_roots=new[]{folder}}));
         GrokDesktopIntake.Prepare(root,"codex",next.DraftId,"grok");
         Check((await Hook(Start("desktop-C")))?.Contains(next.RunProject)==true,"closed desktop chat could not be replaced for its pending ticket");
+        GrokDesktopObservation? Desktop()=>panel.Status(pendingRun).Deliveries.Single().GrokDesktop;
+        JsonElement Join(string id,string project,bool isError=false)=>JsonSerializer.SerializeToElement(new {
+            hook_event_name="afterMCPExecution",conversation_id=id,workspace_roots=new[]{folder},
+            mcp_server_name="test_bridge",tool_name="project_join",result_json=new {
+                isError,structuredContent=new {agent="grok",project}
+            }
+        });
+        await Hook(JsonSerializer.SerializeToElement(new {hook_event_name="sessionEnd",session_id="other",workspace_roots=new[]{folder}}));
+        await Hook(JsonSerializer.SerializeToElement(new {hook_event_name="workspaceOpen",workspace_roots=new[]{folder}}));
+        await Hook(Join("desktop-C",first.RunProject));
+        await Hook(Join("desktop-C",next.RunProject,true));
+        Check(Desktop() is {Stage:"session",Chat:"desktop-C"},"unrelated or failed hook consumed the current session");
+        Check((await Hook(Start("desktop-C")))?.Contains(next.RunProject)==true,"retry lost the original prompt");
+        await Hook(Join("desktop-C",next.RunProject));
+        var joined=Desktop();
+        await Hook(Join("desktop-C",next.RunProject));
+        Check(joined is {Stage:"joined",Chat:"desktop-C"} && Desktop()==joined && await Hook(Start("desktop-C")) is null,
+            "project_join receipt was not idempotent or replayed an invitation");
+        Check(panel.Status(pendingRun).Tasks!.Single().State=="queued","observing a join claimed a task");
         Console.WriteLine("PASS panel: workspace settings, revision conflict, approval, board stages, real work receipts, scoped desktop lifecycle and idempotent hook dispatch.");
         return 0;
     }
