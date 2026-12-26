@@ -217,8 +217,7 @@ public static class AntigravitySidecar
                     foreach (string id in pages)
                     {
                         var p=catalog.Status(id);
-                        try { catalog.SavePage(p); }
-                        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("进度页更新失败 "+e.GetType().Name); }
+                        catalog.SavePage(p,"进度页更新失败 ");
                         if (sending is null && !retryAfter.ContainsKey(id) && catalog.Alert(p) is {} alert)
                             sending=SendAlert(catalog,id,alert);
                     }

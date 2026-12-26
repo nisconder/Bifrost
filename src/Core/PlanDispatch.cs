@@ -178,8 +178,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         var approved = queue.Approve(draftId,revision);
         queue.PublishApproved(approved);
         var progress = queue.Status(approved.DraftId);
-        try { queue.SavePage(progress); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Console.Error.WriteLine("本次进度页暂时无法写入 "+e.GetType().Name); }
+        queue.SavePage(progress,"本次进度页暂时无法写入 ");
         return new(approved.Content.Coordinator,progress,EnsureQueuedDesktop(queue,progress));
     }
 

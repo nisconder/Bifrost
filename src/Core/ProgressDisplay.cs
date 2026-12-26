@@ -40,11 +40,11 @@ internal sealed partial class DispatchCatalog
     });
     internal void RearmWorkspaceNotice(string id)=>Write(tx=>Execute(tx,"UPDATE workspace_notices SET sent=0 WHERE draft=$p0",id));
 
-    private string? AntigravityWorkspace(PlanProgress p)
+    private string? AntigravityWorkspace(SqliteTransaction tx,PlanProgress p)
     {
         if (p.Workspace is not {} folder || Origin!="antigravity" || p.CoordinatorHost=="pi") return null;
-        string? chat=Read(tx=>!HasSchema(tx,"coordinator_returns")?null:
-            (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",p.DraftId));
+        string? chat=HasSchema(tx,"coordinator_returns") ?
+            (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",p.DraftId) : null;
         var paths=chat is not null && File.Exists(Path.Combine(root,FileName("codex")))
             ? new DispatchCatalog(root,true).ReportedFolders(chat) : null;
         if (paths is null) return "AGY 原对话尚无宿主工作区回执。工程路径来自计划。";
@@ -64,18 +64,15 @@ internal sealed partial class DispatchCatalog
     private static long SnapshotEventRevision(PlanProgress p)
     {
         long latest = 0;
-        void Track(long? sequence) { if (sequence > latest) latest = sequence.Value; }
-        foreach (var task in p.Tasks ?? [])
-        {
-            Track(task.Timing?.Ready?.Event);
-            Track(task.Timing?.Claimed?.Event);
-            Track(task.Timing?.Completed?.Event);
+        void Track(params ReadOnlySpan<long?> values) {
+            foreach (var n in values) if (n>latest) latest=n.Value;
         }
+        foreach (var task in p.Tasks??[]) Track(task.Timing?.Ready?.Event,task.Timing?.Claimed?.Event,task.Timing?.Completed?.Event);
         foreach (var item in p.OriginalHandoff?.Tasks ?? []) Track(item.CompletionEvent);
         foreach (var item in p.Continuations ?? []) Track(item.EventSequence);
         if (p.Activity is not {} a) return latest;
         foreach (var action in a.LastActions) Track(action.Event);
-        foreach (var question in a.Questions) Track(question.AnswerEvent is {} n ? Math.Max(n,question.QuestionEvent) : question.QuestionEvent);
+        foreach (var question in a.Questions) Track(question.QuestionEvent,question.AnswerEvent);
         foreach (var message in a.RecentMessages) Track(message.Seq);
         foreach (var handoff in a.Handoffs) Track(handoff.Sequence);
         return latest;
@@ -100,25 +97,23 @@ internal sealed partial class DispatchCatalog
             WHERE kind='assigned' AND task IN (SELECT value FROM json_each($p0))
             """, JsonSerializer.Serialize(tasks.Select(t => t.Task.Id)))!);
 
-    internal ProgressDisplay DescribeProgress(PlanProgress p)
+    internal ProgressDisplay DescribeProgress(PlanProgress p) => Read(tx=>
     {
         string path=Path.Combine(root,"status",Origin+"-"+p.DraftId+".html");
-        var (history, catalogRev)=Read(tx=>
+        // The first history row is also the current catalog revision.
+        long? catalogRev=null;
+        var history=HasRow(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress_events'") ?
+            Select(tx,"SELECT at,agent,state,detail,id FROM progress_events WHERE draft=$p0 ORDER BY id DESC LIMIT 12",r=>{
+                catalogRev??=r.GetInt64(4);
+                return new ProgressEvent(Timestamp(r,0),r.GetString(1),r.GetString(2),Optional(r,3));
+            },p.DraftId) : [];
+        long eventRev=Math.Max(SnapshotEventRevision(p),AssignedEventRevisionForTasks(p));
+        string? access=null;
+        if (Origin=="antigravity" && HasSchema(tx,"sandbox_receipts"))
         {
-            if (!HasRow(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress_events'"))
-                return (new List<ProgressEvent>(), 0L);
-            var list=Select(tx,"SELECT at,agent,state,detail FROM progress_events WHERE draft=$p0 ORDER BY id DESC LIMIT 12",
-                r=>new ProgressEvent(Timestamp(r,0),r.GetString(1),r.GetString(2),Optional(r,3)),p.DraftId);
-            long maxId=Convert.ToInt64(Scalar(tx,"SELECT COALESCE(MAX(id),0) FROM progress_events WHERE draft=$p0",p.DraftId) ?? 0L);
-            return (list, maxId);
-        });
-        long eventRev = Math.Max(SnapshotEventRevision(p), AssignedEventRevisionForTasks(p));
-        string? access=Read(tx=>
-        {
-            if (Origin!="antigravity" || !HasSchema(tx,"sandbox_receipts")) return null;
             string? actual=(string?)Scalar(tx,"SELECT policy FROM sandbox_receipts WHERE draft=$p0",p.DraftId);
             bool granted=HasRow(tx,"SELECT 1 FROM run_workspace_access WHERE draft=$p0",p.DraftId);
-            return (actual,granted) switch
+            access=(actual,granted) switch
             {
                 ("workspaceWrite",_)=>"Codex 宿主已确认工程可写",
                 ("readOnly",true)=>"工程写入已授权，上一次宿主回执仍为只读",
@@ -126,9 +121,9 @@ internal sealed partial class DispatchCatalog
                 (_,true)=>"本次工程写入已授权，等待 Codex 宿主回执",
                 _=>null
             };
-        });
+        }
         ProgressDisplay View(string stage,string headline,string next,string? problem=null) =>
-            new(stage,headline,next,problem,path,history,access,AntigravityWorkspace(p),eventRev,catalogRev);
+            new(stage,headline,next,problem,path,history,access,AntigravityWorkspace(tx,p),eventRev,catalogRev??0);
         if (IsEffectivelyComplete(p)) return View("complete","原作者已交付全部任务","可在发起聊天查收结果，并在下方核对各项提交事件。");
         if (p.State=="draft") return View("draft","计划待确认","在发起聊天确认这版分工后开始派工。");
         var refused=p.Deliveries.FirstOrDefault(d=>d.StartDenied is not null);
@@ -204,8 +199,7 @@ internal sealed partial class DispatchCatalog
         var waitingTask=p.Tasks?.FirstOrDefault(t=>t.State=="queued");
         if (waitingTask is not null) return View("working","等待 "+waitingTask.Task.Id+" 的前置依赖完成","依赖提交后自动解锁并通知对应负责人。");
         return View("working","已接单，等待下一项任务","任务按原计划的依赖顺序领取。");
-    }
-
+    });
 
     private static void EnsurePageMetaColumns(SqliteTransaction tx)
     {
@@ -218,7 +212,13 @@ internal sealed partial class DispatchCatalog
         }
     }
 
-    internal void SavePage(PlanProgress progress) => TrySavePage(progress);
+    // Explicit recovery and panel requests surface failures. Background writers only log transient errors.
+    internal void SavePage(PlanProgress progress,string? warning=null,bool tolerateSqlite=false)
+    {
+        try { TrySavePage(progress); }
+        catch (Exception e) when (warning is not null && (e is IOException or UnauthorizedAccessException || tolerateSqlite && e is SqliteException))
+        { Console.Error.WriteLine(warning+e.GetType().Name); }
+    }
 
     internal bool TrySavePage(PlanProgress progress)
     {
@@ -259,12 +259,7 @@ internal sealed partial class DispatchCatalog
                 INSERT INTO progress_pages(draft,final,board_rev,catalog_rev,generation,fingerprint,written_at)
                 VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6)
                 ON CONFLICT(draft) DO UPDATE SET
-                    final=excluded.final,
-                    board_rev=excluded.board_rev,
-                    catalog_rev=excluded.catalog_rev,
-                    generation=excluded.generation,
-                    fingerprint=excluded.fingerprint,
-                    written_at=excluded.written_at
+                    (final,board_rev,catalog_rev,generation,fingerprint,written_at)=($p1,$p2,$p3,$p4,$p5,$p6)
                 """, normalized.DraftId, effectiveComplete ? 1 : 0, boardRev, catalogRev, nextGeneration, page.Fingerprint, writtenAt);
             return true;
         });
@@ -276,10 +271,9 @@ internal sealed partial class DispatchCatalog
             SELECT id FROM drafts WHERE state='running'
             UNION SELECT draft FROM progress_pages WHERE final=0
             """,r=>r.GetString(0));
-        var set=new HashSet<string>(active,StringComparer.Ordinal);
         // Normal work_assign reopens via ReopenPending (final=0) and signals Progress immediately.
         // Only sweep a bounded, rate-limited slice of closed pages for legacy no-notification writers.
-        if (Now < nextClosedPageAudit) return set.ToList();
+        if (Now < nextClosedPageAudit) return active;
         const int batchSize = 8;
         bool extended=HasColumn(tx,"progress_pages","board_rev");
         string closedQuery=$"""
@@ -289,17 +283,14 @@ internal sealed partial class DispatchCatalog
         var batch=Select(tx,closedQuery,r=>(Row:r.GetInt64(0),Draft:r.GetString(1),BoardRev:r.GetInt64(2),Spec:r.GetString(3)),closedPageCursor,batchSize);
         foreach (var item in batch)
         {
-            if (set.Contains(item.Draft)) continue;
-            var content=JsonSerializer.Deserialize<DraftContent>(item.Spec);
-            if (content is null) continue;
+            if (active.Contains(item.Draft) || JsonSerializer.Deserialize<DraftContent>(item.Spec) is not {} content) continue;
             string runProject=content.PublishedBoard ? content.Project : "HB-"+item.Draft;
             var live=ReadBoardState(runProject);
-            if (live.HasUnfinished || (extended && live.MaxSeq > item.BoardRev))
-                set.Add(item.Draft);
+            if (live.HasUnfinished || (extended && live.MaxSeq > item.BoardRev)) active.Add(item.Draft);
         }
         closedPageCursor = batch.Count == batchSize ? batch[^1].Row : 0;
         nextClosedPageAudit = Now + (closedPageCursor == 0 ? 30_000 : 1000);
-        return set.ToList();
+        return active;
     });
 
     internal (string Chat,string Key)? Alert(PlanProgress p)

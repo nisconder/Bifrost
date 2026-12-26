@@ -87,10 +87,8 @@ internal sealed partial class DispatchCatalog
 
     internal void SavePiPage(PlanProgress progress)
     {
-        if (progress.CoordinatorHost!="pi" && progress.Deliveries.All(d=>d.Pi is null)) return;
-        try { SavePage(progress); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SqliteException)
-        { Console.Error.WriteLine("未能更新 Pi 工程进度页："+e.GetType().Name); }
+        if (progress.CoordinatorHost=="pi" || progress.Deliveries.Any(d=>d.Pi is not null))
+            SavePage(progress,"未能更新 Pi 工程进度页：",tolerateSqlite:true);
     }
 
     internal void PiChanged(string id,bool wake=true)
