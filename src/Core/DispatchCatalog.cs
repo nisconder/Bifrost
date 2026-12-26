@@ -271,7 +271,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
             RejectInputIf(pinned.Where(t=>t.Host=="pi").GroupBy(t=>t.ConversationId).Any(g=>g.Count()>1), "同一 Pi 会话不能兼任同一计划中的多个角色。");
             RejectInputIf(codexChats is not null && pinned.Any(t=>t.Host=="codex" && t.ConversationId is { } id && !codexChats.Any(c=>c.ConversationId==id)),
                 "草案中的 Codex 聊天已归档或移出此工程，请重新预览目标。");
-            RejectInputIf(pinned.Select(t => KnownDestination(tx,Destination(t,folder))).Distinct().Count() != pinned.Length,
+            var routes=pinned.Select(t=>(Target:t,Key:Destination(t,folder))).ToArray();
+            RejectInputIf(routes.Select(r=>KnownDestination(tx,r.Key)).Distinct().Count()!=routes.Length,
                 "同一轮计划里的不同成员应使用不同对话。");
             string sharedContext=!publishedBoard && folder is not null && !context.Contains(folder,StringComparison.OrdinalIgnoreCase)
                 ? ProjectStore.Body($"工程工作目录 {folder}\n\n{context}") : context;
@@ -311,8 +312,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,spec=excluded.spec,workspace=excluded.workspace
                 """,id,revision,serialized,Now,folder is null?null:FolderKey(folder));
             Execute(tx,"DELETE FROM draft_routes WHERE draft=$p0",id);
-            foreach (var target in pinned.Where(t => HarnessHost.Describe(t.Host).NativeChatWake))
-                Execute(tx,"INSERT INTO draft_routes(draft,agent,destination) VALUES($p0,$p1,$p2)",id,target.Agent,Destination(target,folder));
+            ExecuteRows(tx,"INSERT INTO draft_routes(draft,agent,destination) VALUES($p0,$p1,$p2)",
+                routes.Where(r=>HarnessHost.Describe(r.Target.Host).NativeChatWake).Select(r=>new object[]{id,r.Target.Agent,r.Key}));
             return new PlanProposal(id,revision,"draft",content);
         });
     }
@@ -323,20 +324,15 @@ internal sealed partial class DispatchCatalog : SqliteStore
         RejectStateIf(draft.Revision != revision, "确认版本已过期，请重新展示当前版本再执行。");
         if (draft.State != "draft") return draft;
         Execute(tx,"UPDATE drafts SET state='approved' WHERE id=$p0",draft.DraftId);
-        foreach (var target in draft.Content.Targets)
-        {
-            if (!HarnessHost.Describe(target.Host).NativeChatWake || target.Slot>0) continue;
-            if (draft.Content.Workspace is { } folder)
-                Execute(tx,"""
-                    INSERT INTO workspace_bindings(workspace,agent,destination) VALUES($p0,$p1,$p2)
-                    ON CONFLICT(workspace,agent) DO UPDATE SET destination=excluded.destination
-                    """,FolderKey(folder),target.Agent,Destination(target,folder));
-            else
-                Execute(tx,"""
-                    INSERT INTO bindings(project,agent,chat) VALUES($p0,$p1,$p2)
-                    ON CONFLICT(project,agent) DO UPDATE SET chat=excluded.chat
-                    """,draft.Content.Project,target.Agent,target.ConversationId);
-        }
+        var folder=draft.Content.Workspace;
+        string key=folder is null ? draft.Content.Project : FolderKey(folder);
+        var owners=draft.Content.Targets.Where(t=>HarnessHost.Describe(t.Host).NativeChatWake && t.Slot<=0);
+        ExecuteRows(tx,folder is null
+            ? "INSERT INTO bindings(project,agent,chat) VALUES($p0,$p1,$p2) " +
+              "ON CONFLICT(project,agent) DO UPDATE SET chat=excluded.chat"
+            : "INSERT INTO workspace_bindings(workspace,agent,destination) VALUES($p0,$p1,$p2) " +
+              "ON CONFLICT(workspace,agent) DO UPDATE SET destination=excluded.destination",
+            owners.Select(t=>new object?[]{key,t.Agent,folder is null ? t.ConversationId : Destination(t,folder)}));
         return draft with { State="approved" };
     });
 
@@ -356,18 +352,15 @@ internal sealed partial class DispatchCatalog : SqliteStore
             if (Execute(tx,"UPDATE drafts SET state='running' WHERE id=$p0 AND state='approved'",draft.DraftId) == 0) return false;
             if (spec.WorkspaceAccess=="workspace-write")
                 Execute(tx,"INSERT OR IGNORE INTO run_workspace_access(draft,workspace) VALUES($p0,$p1)",draft.DraftId,spec.Workspace);
-            foreach (var target in spec.Targets)
-                Execute(tx,"INSERT INTO wakes(ticket,draft,agent,chat,state,touched) VALUES($p0,$p1,$p2,$p3,$p4,$p5)",
-                    Guid.NewGuid().ToString("N"),draft.DraftId,target.Agent,KnownDestination(tx,Destination(target,spec.Workspace)),
-                    HarnessHost.Describe(target.Host).NativeChatWake?"queued":"awaiting_join",Now);
+            ExecuteRows(tx,"INSERT INTO wakes(ticket,draft,agent,chat,state,touched) VALUES($p0,$p1,$p2,$p3,$p4,$p5)",
+                spec.Targets.Select(t=>new object[]{Guid.NewGuid().ToString("N"),draft.DraftId,t.Agent,
+                    KnownDestination(tx,Destination(t,spec.Workspace)),HarnessHost.Describe(t.Host).NativeChatWake?"queued":"awaiting_join",Now}));
             return true;
         });
-        if (published)
-        {
-            if (spec.Targets.Any(t=>t.Host=="pi")) WakePi(draft with {State="running"});
-            if (spec.PiCoordinatorSession is not null) DispatchSignal.Notify(root,DispatchChannel.Pi);
-            SignalQueue();
-        }
+        if (!published) return;
+        if (spec.Targets.Any(t=>t.Host=="pi")) WakePi(draft with {State="running"});
+        if (spec.PiCoordinatorSession is not null) DispatchSignal.Notify(root,DispatchChannel.Pi);
+        SignalQueue();
     }
 
     internal void Reconcile(PiConnection? pi=null)

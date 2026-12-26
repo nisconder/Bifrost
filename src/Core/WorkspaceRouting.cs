@@ -162,8 +162,8 @@ internal sealed partial class DispatchCatalog
                 Execute(tx,"INSERT INTO chat_workspace_reports(chat,paths,seen) VALUES($p0,$p1,$p2) ON CONFLICT(chat) DO UPDATE SET paths=excluded.paths,seen=excluded.seen",
                     chat,JsonSerializer.Serialize(folders),Now);
                 Execute(tx,"DELETE FROM observed_chats WHERE chat=$p0",chat);
-                foreach (string folder in folders)
-                    Execute(tx,"INSERT INTO observed_chats(workspace,chat,seen) VALUES($p0,$p1,$p2)",FolderKey(folder),chat,Now);
+                ExecuteRows(tx,"INSERT INTO observed_chats(workspace,chat,seen) VALUES($p0,$p1,$p2)",
+                    folders.Select(folder=>new object[]{FolderKey(folder),chat,Now}));
             }
             // Antigravity's hook can beat agentapi's stdout, or recover a lost creation receipt.
             const string prefix="Harness Bridge dispatch ";

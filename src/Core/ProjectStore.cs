@@ -80,7 +80,7 @@ internal sealed partial class ProjectStore : SqliteStore
             r=>(r.GetString(0),Optional(r,1)),token,host).SingleOrDefault() is (not null,_) member ? member :
             throw new ArgumentException("此成员句柄与当前项目或宿主不匹配。");
 
-    internal bool HasMember(string agent,string host) => MemberHost(agent)==host;
+    internal bool HasMember(string agent,string host) => MemberHost(agent) is {} registered && registered==host;
     internal string? MemberHost(string name)=>ReadText("SELECT host FROM members WHERE name=$p0",name);
     private static void Contact(SqliteTransaction tx,string name)=>Execute(tx,"INSERT INTO worker_contact(name,seen) VALUES($p0,$p1) ON CONFLICT(name) DO UPDATE SET seen=excluded.seen",name,Now);
     internal bool HasLiveReader(string name,long idleSince=0)=>Read(tx=>HasRow(tx,
@@ -121,11 +121,11 @@ internal sealed partial class ProjectStore : SqliteStore
     // Insert all vertices before their edges so a plan may refer to later tasks. The array order is the claim order.
     private static void InsertTasks(SqliteTransaction tx,string actor,params WorkItem[] tasks)
     {
-        InsertRows(tx,"INSERT INTO tasks(id,assignee,instruction,acceptance,creator) VALUES($p0,$p1,$p2,$p3,$p4)",
+        ExecuteRows(tx,"INSERT INTO tasks(id,assignee,instruction,acceptance,creator) VALUES($p0,$p1,$p2,$p3,$p4)",
             tasks.Select(t=>new object[]{t.Id,t.Assignee,t.Instruction,t.Acceptance,actor}));
-        InsertRows(tx,"INSERT INTO deps(task,needs) VALUES($p0,$p1)",
+        ExecuteRows(tx,"INSERT INTO deps(task,needs) VALUES($p0,$p1)",
             tasks.SelectMany(t=>t.DependsOn!.Select(need=>new object[]{t.Id,need})));
-        InsertRows(tx,"INSERT INTO events(kind,actor,recipient,task,body) VALUES('assigned',$p0,$p1,$p2,$p3)",
+        ExecuteRows(tx,"INSERT INTO events(kind,actor,recipient,task,body) VALUES('assigned',$p0,$p1,$p2,$p3)",
             tasks.Select(t=>new object[]{actor,t.Assignee,t.Id,t.Instruction}));
     }
 

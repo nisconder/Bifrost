@@ -55,7 +55,7 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
 
     internal static string? Optional(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 
-    // One command per statement. Batch inserts rebind the values in the caller's transaction.
+    // Batch writes rebind one command in caller order, including the order observed by triggers.
     private static T Query<T>(SqliteTransaction tx,string sql,Func<SqliteCommand,T> run,params IEnumerable<object?[]> rows)
     {
         using var cmd=tx.Connection!.CreateCommand();
@@ -71,7 +71,7 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
         return result;
     }
 
-    protected static void InsertRows(SqliteTransaction tx,string sql,IEnumerable<object?[]> rows) =>
+    protected static void ExecuteRows(SqliteTransaction tx,string sql,IEnumerable<object?[]> rows) =>
         Query(tx,sql,cmd=>cmd.ExecuteNonQuery(),rows);
 
     internal static int Execute(SqliteTransaction tx, string sql, params object?[] args) =>

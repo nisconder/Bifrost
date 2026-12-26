@@ -66,17 +66,14 @@ internal sealed partial class DispatchCatalog
                 // Older builds kept unsatisfied notification rows after completing the previous round.
                 CloseContinuations(tx,draft.DraftId);
             }
-            foreach (var owner in owners)
-            {
-                // Reuse the original ticket, chat, permissions and continuation history. A live reader can claim normally.
-                Execute(tx,"""
-                    UPDATE wakes SET state=CASE WHEN chat LIKE 'mcp:%' THEN 'awaiting_join' WHEN attempts>0 THEN 'started' ELSE 'queued' END,
-                        touched=$p2,detail=NULL WHERE draft=$p0 AND agent=$p1 AND state='complete'
-                    AND (chat LIKE 'mcp:pi:%' OR NOT EXISTS(SELECT 1 FROM wakes other JOIN drafts d ON d.id=other.draft
-                        WHERE other.draft!=wakes.draft AND other.chat=wakes.chat AND d.state='running'
-                        AND other.state IN ('sending','sent','started','uncertain')))
-                    """,draft.DraftId,owner,Now);
-            }
+            // Reuse the original ticket, chat, permissions and continuation history. A live reader can claim normally.
+            ExecuteRows(tx,"""
+                UPDATE wakes SET state=CASE WHEN chat LIKE 'mcp:%' THEN 'awaiting_join' WHEN attempts>0 THEN 'started' ELSE 'queued' END,
+                    touched=$p2,detail=NULL WHERE draft=$p0 AND agent=$p1 AND state='complete'
+                AND (chat LIKE 'mcp:pi:%' OR NOT EXISTS(SELECT 1 FROM wakes other JOIN drafts d ON d.id=other.draft
+                    WHERE other.draft!=wakes.draft AND other.chat=wakes.chat AND d.state='running'
+                    AND other.state IN ('sending','sent','started','uncertain')))
+                """,owners.Select(owner=>new object[]{draft.DraftId,owner,Now}));
             return true;
         });
     }
