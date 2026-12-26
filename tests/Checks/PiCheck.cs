@@ -82,6 +82,9 @@ internal static class PiCheck
         var launch=PiLauncher.TerminalCommand(Path.Combine(folder,"."),piChat,"wt.exe","node.exe","pi-launcher.js");
         Check(launch.WorkingDirectory==folder && launch.ArgumentList.Take(7).SequenceEqual(
             new[]{"-w","new","new-tab","-d",folder,"node.exe","pi-launcher.js"}),"Pi tab did not start in the issuing workspace");
+        Check(launch.ArgumentList.Skip(7).SequenceEqual(["--no-approve","--session-id",piChat,"--name","Bifrost · Pi · "+Path.GetFileName(folder)])
+            && PiLauncher.TerminalCommand(folder,"manual","wt.exe","node.exe","pi-launcher.js").ArgumentList.Skip(7)
+                .SequenceEqual(["--no-approve","--session-id","manual"]),"Pi session selection, approvals or tab name changed");
         string[] args=["--pi-pipe",nonce,"--pi-workspace",folder,"--pi-chat",piChat];
         using var pipe=new NamedPipeServerStream("Bifrost-Pi-"+nonce,PipeDirection.InOut,1,
             PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly);
