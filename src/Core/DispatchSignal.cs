@@ -7,42 +7,30 @@ internal sealed class DispatchSignal : IDisposable
 {
     private readonly EventWaitHandle pulse;
 
-    private static string Name(string root, DispatchChannel channel)
-    {
-        string folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)).ToUpperInvariant();
-        string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(folder)));
-        return @"Local\HarnessBridge-" + key + "-" + channel;
-    }
-
     internal static DispatchChannel ForOrigin(string origin) =>
         origin == "codex" ? DispatchChannel.ToAntigravity : DispatchChannel.ToCodex;
 
-    internal DispatchSignal(string root, DispatchChannel channel)
+    // A different account can own the named handle. Both sides then rely on the normal polling fallback.
+    private static EventWaitHandle? ListenOrNotify(string root,DispatchChannel channel,bool listen)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            try
-            {
-                pulse = new EventWaitHandle(false, EventResetMode.AutoReset, Name(root, channel));
-                return;
-            }
-            catch (UnauthorizedAccessException) { }
-            catch (IOException) { }
-        }
-        pulse = new EventWaitHandle(false, EventResetMode.AutoReset);
-    }
-
-    internal static void Notify(string root, DispatchChannel channel)
-    {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows()) return null;
         try
         {
-            if (!EventWaitHandle.TryOpenExisting(Name(root, channel), out var signal)) return;
-            using (signal) signal.Set();
+            string folder=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)).ToUpperInvariant();
+            string key=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(folder)));
+            string name=@"Local\HarnessBridge-"+key+"-"+channel;
+            if (listen) return new EventWaitHandle(false,EventResetMode.AutoReset,name);
+            if (EventWaitHandle.TryOpenExisting(name,out var signal))
+                using (signal) signal.Set();
         }
-        catch (UnauthorizedAccessException) { }
-        catch (IOException) { }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException) { }
+        return null;
     }
+
+    internal DispatchSignal(string root,DispatchChannel channel) =>
+        pulse=ListenOrNotify(root,channel,listen:true) ?? new EventWaitHandle(false,EventResetMode.AutoReset);
+
+    internal static void Notify(string root,DispatchChannel channel) => ListenOrNotify(root,channel,listen:false);
 
     internal static void BoardChanged(string root)
     {

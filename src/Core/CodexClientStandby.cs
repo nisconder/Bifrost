@@ -12,20 +12,20 @@ internal sealed class CodexClientStandby : IDisposable
 
     internal void Prime(string folder) => Offer(folder,null);
 
-    internal void ReturnDiscovery(CodexAppServer client)
-    {
-        if (!Offer(null,client)) client.Dispose();
-    }
+    internal void ReturnDiscovery(CodexAppServer client) => Offer(null,client);
 
-    private bool Offer(string? folder,CodexAppServer? client)
+    private void Offer(string? folder,CodexAppServer? client)
     {
         lock (gate)
         {
-            if (closed || idle is not null) return false;
-            var entry = idle = new Entry(folder, client is null ? OpenSpareAsync(folder!) : Task.FromResult(client));
-            expiry = new Timer(_ => Expire(entry),null,30_000,Timeout.Infinite);
-            return true;
+            if (!closed && idle is null)
+            {
+                var entry = idle = new Entry(folder, client is null ? OpenSpareAsync(folder!) : Task.FromResult(client));
+                expiry = new Timer(_ => Expire(entry),null,30_000,Timeout.Infinite);
+                return;
+            }
         }
+        client?.Dispose();
     }
 
     private void Expire(Entry entry)

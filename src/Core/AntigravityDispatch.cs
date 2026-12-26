@@ -11,14 +11,10 @@ public static class AntigravitySidecar
 
     internal static string? CreatedConversation(string receipt)
     {
-        try
-        {
-            var root = JsonElement.Parse(receipt);
-            if (root.ValueKind == JsonValueKind.String) return HostJson.ChatId(root.GetString());
-            foreach (string name in new[] { "conversationId", "conversation_id", "id" })
-                if (HostJson.ChatId(root.Text(name)) is {} chat) return chat;
-        }
-        catch (JsonException) { }
+        var root=HostJson.ParseOptional(receipt);
+        if (root.ValueKind==JsonValueKind.String) return HostJson.ChatId(root.GetString());
+        foreach (string name in new[] { "conversationId", "conversation_id", "id" })
+            if (HostJson.ChatId(root.Text(name)) is {} chat) return chat;
         // Text-mode shims emit either the UUID or a one-line creation acknowledgement.
         var match=Regex.Match(receipt.Trim(),@"^(?:(?:created\s+(?:new\s+)?conversation|new\s+conversation|conversation(?:\s+id)?)[\s:=]+)?([0-9a-f-]{36})[.!]?$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
         return match.Success?HostJson.ChatId(match.Groups[1].Value):null;
@@ -170,10 +166,8 @@ public static class AntigravitySidecar
         return (added,progress.Deliveries.Count(d=>d.StartDenied is not null));
     }
 
-    private static void OpenCodexDesktop(Uri url)
-    {
-        using var launch=Process.Start(new ProcessStartInfo(url.AbsoluteUri){UseShellExecute=true});
-    }
+    private static void OpenCodexDesktop(Uri url) =>
+        Process.Start(new ProcessStartInfo(url.AbsoluteUri){UseShellExecute=true})?.Dispose();
 
     internal static async Task MonitorProgressAsync(string root,CancellationToken stop,string profile)
     {

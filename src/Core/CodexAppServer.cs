@@ -93,11 +93,9 @@ internal sealed class CodexAppServer : IDisposable
         await process.StandardInput.FlushAsync(ct);
     }
 
-    private async Task<JsonElement> ReadAsync(CancellationToken ct)
-    {
-        string line = await process.StandardOutput.ReadLineAsync(ct) ?? throw new EndOfStreamException("Codex App Server 已关闭连接。");
-        return JsonElement.Parse(line);
-    }
+    private async Task<JsonElement> ReadAsync(CancellationToken ct) =>
+        JsonElement.Parse(await process.StandardOutput.ReadLineAsync(ct)
+            ?? throw new EndOfStreamException("Codex App Server 已关闭连接。"));
 
     internal async Task<JsonElement> RequestAsync(string method,object parameters,CancellationToken ct)
     {

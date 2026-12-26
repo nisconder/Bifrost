@@ -15,16 +15,15 @@ internal sealed partial class DispatchCatalog
         if (Field(call,"name")!="call_mcp_tool" || !call.TryGetProperty("args",out var tool) || Field(tool,"ServerName")!=server) return false;
         name=Field(tool,"ToolName");
         if (name is null || !tool.TryGetProperty("Arguments",out args)) return false;
-        try { if (args.ValueKind==JsonValueKind.String) args=JsonSerializer.Deserialize<JsonElement>(args.GetString()!); }
-        catch (JsonException) { return false; } // The host's compact transcript can truncate long call arguments.
+        if (args.ValueKind==JsonValueKind.String) args=HostJson.ParseOptional(args.GetString()!);
         return args.ValueKind==JsonValueKind.Object;
     }
 
     private static string? Field(JsonElement obj,string key)
     {
-        string? raw=obj.Text(key);
-        if (raw?.StartsWith('"')!=true || !raw.EndsWith('"')) return raw;
-        try { return JsonSerializer.Deserialize<string>(raw); } catch (JsonException) { return raw; }
+        var raw=obj.Text(key);
+        return raw is ['"',..,'"'] && HostJson.ParseOptional(raw) is {ValueKind:JsonValueKind.String} quoted
+            ? quoted.GetString() : raw;
     }
 
     internal bool ObserveExecution(JsonElement call,string chat)

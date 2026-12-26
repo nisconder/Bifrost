@@ -8,6 +8,13 @@ internal static class HostJson
     internal static FileStream OpenShared(string path) =>
         File.Open(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
 
+    // Native logs and compact tool arguments can be truncated while being written.
+    internal static JsonElement ParseOptional(string text)
+    {
+        try { return JsonElement.Parse(text); }
+        catch (JsonException) { return default; }
+    }
+
     internal static JsonElement Child(this JsonElement value, string name) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) ? field : default;
 

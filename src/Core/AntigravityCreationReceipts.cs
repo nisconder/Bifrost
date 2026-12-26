@@ -45,22 +45,17 @@ internal sealed class AntigravityCreationReceipts(string events)
             issued[AntigravitySidecar.Prompt(job, serverName:server)] = job;
             issued[AntigravitySidecar.Prompt(job, legacy:true, serverName:server)] = job;
         }
-        var matches = new HashSet<(WakeJob Job, string Chat)>();
-        var otherChats = new HashSet<string>(StringComparer.Ordinal);
+        // Unrelated prompts still reserve their chat. Require a unique mapping in both directions.
         var options = new EnumerationOptions { AttributesToSkip=FileAttributes.ReparsePoint, IgnoreInaccessible=false };
-        foreach (var file in new DirectoryInfo(events).EnumerateFiles("*.json", options))
+        var links = (from file in new DirectoryInfo(events).EnumerateFiles("*.json", options)
+                     let receipt=Read(file) where receipt.HasValue
+                     select (Job:issued.GetValueOrDefault(receipt.Value.Prompt),receipt.Value.Chat)).Distinct().ToList();
+        var byChat=links.ToLookup(link=>link.Chat,link=>link.Job?.Chat);
+        int bound=0;
+        foreach (var route in links.Where(link=>link.Job!=null).GroupBy(link=>link.Job!.Chat))
         {
-            if (Read(file) is not {} found) continue;
-            if (issued.TryGetValue(found.Prompt, out var job)) matches.Add((job, found.Chat));
-            else otherChats.Add(found.Chat);
-        }
-        var routesByChat = matches.ToLookup(m => m.Chat, m => m.Job.Chat);
-        int bound = 0;
-        foreach (var route in matches.GroupBy(m => m.Job.Chat))
-        {
-            var (job, chat) = route.First();
-            if (otherChats.Contains(chat) || route.Any(m => m.Chat != chat) || routesByChat[chat].Any(r => r != route.Key)) continue;
-            if (catalog.BindCreationReceipt(job, chat)) bound++;
+            var (job,chat)=route.First();
+            if (route.All(m=>m.Chat==chat) && byChat[chat].All(r=>r==route.Key) && catalog.BindCreationReceipt(job!,chat)) bound++;
         }
         return bound;
     }
@@ -77,7 +72,6 @@ internal sealed class AntigravityCreationReceipts(string events)
             return root.Text("error") == "" && created.Text("prompt") is {} prompt &&
                 HostJson.ChatId(created.Text("conversationId")) is {} chat ? (prompt, chat) : null;
         }
-        catch (JsonException) { return null; }
-        catch (FileNotFoundException) { return null; }
+        catch (Exception e) when (e is JsonException or FileNotFoundException) { return null; }
     }
 }

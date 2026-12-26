@@ -85,60 +85,44 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
         // Host timestamps have second precision. The first ticket is unique. On retry, a same-second
         // ambiguous old result must not be attributed to the newer attempt.
         long since=start.Attempt==1 ? start.QueuedAt-start.QueuedAt%1000 : start.QueuedAt;
-        int? lastStep=null;
-        int remainingResults=0;
-        DateTimeOffset callTime=default;
+        (int Next,int Remaining,DateTimeOffset At)? batch=null;
         while (reader.ReadLine() is {} line)
         {
-            if (lastStep is null && !line.Contains("work_start",StringComparison.Ordinal)) continue;
-            try
+            if (batch is null && !line.Contains("work_start",StringComparison.Ordinal)) continue;
+            var previous=batch;
+            batch=null; // Only a contiguous MODEL result may extend the current batch.
+            var row=HostJson.ParseOptional(line);
+            if (row.Child("step_index") is not { ValueKind:JsonValueKind.Number } index ||
+                !index.TryGetInt32(out int step) || step<0 || row.Text("source")!="MODEL" ||
+                row.Child("created_at") is not { ValueKind:JsonValueKind.String } time || !time.TryGetDateTimeOffset(out var at)) continue;
+            string? type=row.Text("type");
+            if (type=="PLANNER_RESPONSE" && row.Text("status")=="DONE" && step>lastDenialStep &&
+                at.ToUnixTimeMilliseconds()>=since && BatchSize(row,start.Ticket) is {} count)
+                batch=(step+1,count,at);
+            if (type!="GENERIC" || previous is not {Remaining:>0} pending || step!=pending.Next || at<pending.At) continue;
+            if (row.Text("status")=="ERROR" && row.Text("error") is {} error &&
+                error.StartsWith(expected,StringComparison.Ordinal) &&
+                error.AsSpan(expected.Length) is [] or ['\n',..] or ['\r','\n',..])
             {
-                var row=JsonElement.Parse(line);
-                if (row.Child("step_index") is not { ValueKind:JsonValueKind.Number } index ||
-                    !index.TryGetInt32(out int step) || step<0 || row.Text("source")!="MODEL" ||
-                    row.Child("created_at") is not { ValueKind:JsonValueKind.String } time || !time.TryGetDateTimeOffset(out var at))
-                { lastStep=null; continue; }
-                string? type=row.Text("type");
-                if (type=="PLANNER_RESPONSE")
-                {
-                    lastStep=null;
-                    if (row.Text("status")=="DONE" && step>lastDenialStep &&
-                        at.ToUnixTimeMilliseconds()>=since && MatchesBatch(row,start.Ticket,out remainingResults))
-                    { lastStep=step; callTime=at; }
-                    continue;
-                }
-                if (lastStep is null || step!=lastStep+1 || type!="GENERIC" || at<callTime || remainingResults<=0)
-                { lastStep=null; continue; }
-                lastStep=step;
-                remainingResults--;
-                if (row.Text("status")=="ERROR" && row.Text("error") is {} error &&
-                    error.StartsWith(expected,StringComparison.Ordinal) &&
-                    error.AsSpan(expected.Length) is [] or ['\n',..] or ['\r','\n',..])
-                {
-                    denials.Add(new(server,at,step));
-                    lastDenialStep=step;
-                    lastStep=null;
-                }
+                denials.Add(new(server,at,step));
+                lastDenialStep=step;
             }
-            catch (JsonException) { lastStep=null; }
+            else batch=(step+1,pending.Remaining-1,pending.At);
         }
         return denials;
     }
 
-    private bool MatchesBatch(JsonElement row,string ticket,out int resultCount)
+    private int? BatchSize(JsonElement row,string ticket)
     {
-        resultCount=0;
-        if (row.Child("tool_calls") is not {ValueKind:JsonValueKind.Array} calls) return false;
-        resultCount=calls.GetArrayLength();
-        int starts=0;
-        bool matches=false;
+        if (row.Child("tool_calls") is not {ValueKind:JsonValueKind.Array} calls) return null;
+        bool found=false;
         foreach (var call in calls.EnumerateArray())
         {
             bool parsed=DispatchCatalog.ReadMcpCall(call,server,out var name,out var args);
             if (name!="work_start") continue;
-            starts++;
-            matches=parsed && args.Text("ticket")==ticket;
+            if (found || !parsed || args.Text("ticket")!=ticket) return null;
+            found=true;
         }
-        return starts==1 && matches;
+        return found ? calls.GetArrayLength() : null;
     }
 }
