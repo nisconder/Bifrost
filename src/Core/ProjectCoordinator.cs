@@ -6,34 +6,29 @@ public sealed record ProjectChange(string State, int RemoteAcks, long? Sequence 
 
 public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
 {
-    private sealed class Board(string directory)
-    {
-        internal readonly ProjectStore Store = new(directory);
-        private TaskCompletionSource pulse = NewSignal();
-        private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal Task Listen() => Volatile.Read(ref pulse).Task;
-        internal void Wake() => Interlocked.Exchange(ref pulse,NewSignal()).TrySetResult();
-    }
-
-    private sealed record Participant(string Project, string Name, Board Board);
+    private sealed record Participant(string Project, string Name, ProjectStore Store);
     internal static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"HarnessBridge");
     public static string DataRoot(LaunchOptions options) => options.Data ?? DefaultRoot;
     internal static string ProjectScope(string project) => BridgeId.Key(ProjectStore.Name(project))[..32];
     internal static string BoardPath(string root, string project) => Path.Combine(root,"projects",ProjectScope(project));
     private readonly string dataRoot = DataRoot(options);
-    private readonly ConcurrentDictionary<string,Lazy<Board>> boards = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string,Lazy<ProjectStore>> boards = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string,TaskCompletionSource> listeners = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string,Participant> members = new(StringComparer.Ordinal);
     private readonly Connection<ProjectTransport> transport = new();
     internal CodexClientStandby CodexDiscovery { get; }=new();
 
-    private Board OpenBoard(string project) => boards.GetOrAdd(project,id =>
-        new Lazy<Board>(() => new Board(Path.Combine(dataRoot,"projects",id)))).Value;
+    private ProjectStore OpenBoard(string project) => boards.GetOrAdd(project,id =>
+        new Lazy<ProjectStore>(() => new ProjectStore(Path.Combine(dataRoot,"projects",id)))).Value;
 
-    private ValueTask<ProjectTransport> TransportAsync(CancellationToken ct) =>
-        transport.Current is {} cached ? ValueTask.FromResult(cached) : transport.GetAsync(token=>ProjectTransport.OpenAsync(id=>
-        {
-            if (boards.TryGetValue(id,out var board) && board.IsValueCreated) board.Value.Wake();
-        },token),ct);
+    // Only waiting projects need a signal. A single commit releases every reader of that generation.
+    private void Wake(string project)
+    {
+        if (listeners.TryRemove(project,out var pulse)) pulse.TrySetResult();
+    }
+
+    private ValueTask<ProjectTransport> TransportAsync(CancellationToken ct) => transport.Current is {} cached
+        ? ValueTask.FromResult(cached) : transport.GetAsync(token=>ProjectTransport.OpenAsync(Wake,token),ct);
 
     internal static Guid? ManagedProject(string name) =>
         name.StartsWith("HB-",StringComparison.Ordinal) && Guid.TryParseExact(name[3..],"N",out var id) ? id : null;
@@ -58,7 +53,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         string scope = ProjectScope(project);
         var board = OpenBoard(scope);
         var route=(await TransportAsync(ct)).Route;
-        string key=scope+"."+board.Store.Join(agent,options.Side!,route,project);
+        string key=scope+"."+board.Join(agent,options.Side!,route,project);
         members[key] = new Participant(scope,agent,board);
         return new(project,agent,key);
     }
@@ -75,19 +70,19 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         string scope = key[..32];
         RejectInputIf(!File.Exists(Path.Combine(dataRoot,"projects",scope,ProjectStore.FileName)), "未找到该项目。");
         var board = OpenBoard(scope);
-        var (name,registered) = board.Store.Identify(key[33..],options.Side!);
+        var (name,registered) = board.Identify(key[33..],options.Side!);
         RejectStateIf(registered is not null && ProjectScope(CheckProject(registered,name))!=scope,
             "旧成员句柄的工程编号不匹配。请在原桥实例重新领取已派工的任务。");
         var participant = new Participant(scope,name,board);
         if (!attach) return participant;
-        board.Store.Attach(name,(await TransportAsync(ct)).Route);
+        board.Attach(name,(await TransportAsync(ct)).Route);
         return members.GetOrAdd(key,participant);
     }
 
     public async Task<ProjectView> ContextAsync(string member, CancellationToken ct)
     {
         var p = await ResolveAsync(member,ct);
-        return p.Board.Store.Snapshot(p.Name);
+        return p.Store.Snapshot(p.Name);
     }
 
     private async Task<ProjectChange> ChangeAsync(string member, Func<ProjectStore,string,(string State,long? Seq)> write,CancellationToken ct,
@@ -95,12 +90,12 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     {
         var p = await ResolveAsync(member,ct,attach);
         ct.ThrowIfCancellationRequested();
-        var result = write(p.Board.Store,p.Name);
-        if (assignment) DispatchCatalog.AssignmentCommitted(dataRoot,p.Board.Store.RegisteredName());
-        p.Board.Wake();
+        var result = write(p.Store,p.Name);
+        if (assignment) DispatchCatalog.AssignmentCommitted(dataRoot,p.Store.RegisteredName());
+        Wake(p.Project);
         DispatchSignal.BoardChanged(dataRoot);
         var server = await TransportAsync(ct);
-        var routes = p.Board.Store.Routes().Where(r => r.Instance != server.Route.Instance);
+        var routes = p.Store.Routes().Where(r => r.Instance != server.Route.Instance);
         bool[] receipts = await Task.WhenAll(routes.Select(r => server.NotifyAsync(p.Project,r)));
         return new(result.State,receipts.Count(ok => ok),result.Seq);
     }
@@ -111,12 +106,12 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         var normalized=ProjectStore.ValidateTasks(tasks);
         var remote=RemoteOwners(normalized,p.Name);
         bool dispatch=options.Side=="antigravity" && remote.Length==1 &&
-            (workspace is not null || (remote[0]=="codex" && !p.Board.Store.HasMember("codex","codex")));
+            (workspace is not null || (remote[0]=="codex" && !p.Store.HasMember("codex","codex")));
         RejectInputIf(reasoningEffort is not null && DispatchCatalog.NormalizeEffort(reasoningEffort) is not null && !dispatch,
             "向 Codex 工程聊天派工时可指定思考深度。");
         RejectInputIf(dispatch && (workspace is null || !Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace)),
             "Codex 尚未接单。请在本聊天用本工程的绝对目录 workspace 重试 project_plan，原确认即生效。");
-        var project=dispatch?p.Board.Store.BoardName():null;
+        var project=dispatch?p.Store.BoardName():null;
         var published=await ChangeAsync(member,(s,a)=>
             (s.PublishValidated(new(a,ProjectStore.Body(plan),ProjectStore.Body(context)),normalized),null),ct);
         if (project is null) return published;
@@ -149,7 +144,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
 
     private WorkTurn ForChat(Participant p, WorkTurn reply)
     {
-        if (options.Side is not ("codex" or "antigravity" or "pi") || p.Board.Store.CoordinatedProject(p.Name) is not {} project)
+        if (options.Side is not ("codex" or "antigravity" or "pi") || p.Store.CoordinatedProject(p.Name) is not {} project)
             return reply;
         var progress = DispatchCatalog.Readers(dataRoot, options.Pi is null ? options.Side : null)
             .Select(db => db.ProgressForProject(project,p.Name))
@@ -165,13 +160,13 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         var p = await ResolveAsync(member,ct);
         var turn=await DispatchSignal.PollAsync(TimeSpan.FromSeconds(waitSeconds),3000,ct,()=>
         {
-            var next=p.Board.Store.Next(p.Name,after);
+            var next=p.Store.Next(p.Name,after);
             return (next,next.Status=="idle");
-        },p.Board.Listen);
+        },waitSeconds==0 ? null : ()=>listeners.GetOrAdd(p.Project,static _=>new(TaskCreationOptions.RunContinuationsAsynchronously)).Task);
         if (turn.Status=="work")
         {
             DispatchSignal.Notify(dataRoot,DispatchChannel.Progress);
-            if (options.Pi is not null) WithPiWake(p.Board.Store,turn.Status,wake:false);
+            if (options.Pi is not null) WithPiWake(p.Store,turn.Status,wake:false);
         }
         return ForChat(p,turn.Status=="idle"?turn with {Status="timeout"}:turn);
     }
@@ -182,7 +177,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         if (transport.Current is { } server)
         {
             foreach (var board in boards.Values.Where(b => b.IsValueCreated))
-                board.Value.Store.Detach(server.Route.Instance);
+                board.Value.Detach(server.Route.Instance);
             await server.DisposeAsync();
         }
         transport.Dispose();
