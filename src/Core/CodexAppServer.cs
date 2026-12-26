@@ -168,25 +168,27 @@ internal sealed class CodexAppServer(Process process) : IDisposable
     internal static bool SameFolder(string? actual,string expected) => actual is not null && Path.IsPathFullyQualified(actual) &&
         DispatchCatalog.Paths.Equals(DispatchCatalog.Folder(actual),DispatchCatalog.Folder(expected));
 
-    private async Task ReadPagesAsync(string method, Func<string?,object> args, Action<JsonElement> add, CancellationToken ct)
+    private async Task<IEnumerable<T>> ReadPagesAsync<T>(string method,Func<string?,object> args,
+        Action<Dictionary<string,T>,JsonElement> add,CancellationToken ct)
     {
+        bool models=method=="model/list";
+        var items=new Dictionary<string,T>(StringComparer.Ordinal);
         var seen=new HashSet<string>(StringComparer.Ordinal);
         string? cursor=null;
         do
         {
             var page=await RequestAsync(method,args(cursor),ct);
-            foreach (var row in page.GetProperty("data").EnumerateArray()) add(row);
+            foreach (var row in page.GetProperty("data").EnumerateArray()) add(items,row);
             // Model catalogs tolerate unknown cursor shapes. Thread discovery requires a string.
-            cursor = method=="model/list" ? page.Text("nextCursor") : page.OptionalString("nextCursor");
+            cursor = models ? page.Text("nextCursor") : page.OptionalString("nextCursor");
             if (cursor is not null && !seen.Add(cursor))
-                throw new IOException(method=="model/list" ? "Codex 模型清单返回了重复游标。" : "Codex 对话列表返回了重复游标。");
+                throw new IOException(models ? "Codex 模型清单返回了重复游标。" : "Codex 对话列表返回了重复游标。");
         } while (cursor is not null);
+        return items.Values;
     }
 
-    internal async Task<List<CodexModelChoice>> ModelsAsync(string? provider,bool includeHidden,CancellationToken ct)
-    {
-        var choices=new Dictionary<string,CodexModelChoice>(StringComparer.Ordinal);
-        await ReadPagesAsync("model/list", cursor => new {modelProvider=provider,includeHidden,limit=100,cursor}, row =>
+    internal async Task<List<CodexModelChoice>> ModelsAsync(string? provider,bool includeHidden,CancellationToken ct) =>
+        (await ReadPagesAsync<CodexModelChoice>("model/list",cursor=>new {modelProvider=provider,includeHidden,limit=100,cursor},(choices,row)=>
         {
             string? model=row.Text("model")??row.Text("id");
             if (string.IsNullOrEmpty(model)) return;
@@ -194,24 +196,21 @@ internal sealed class CodexAppServer(Process process) : IDisposable
                 ? options.EnumerateArray().Select(e=>e.Text("reasoningEffort")).OfType<string>().Distinct().ToArray() : [];
             choices.TryAdd(model,new(row.Text("id")??model,model,row.Text("displayName")??model,efforts,
                 row.Child("isDefault").ValueKind==JsonValueKind.True));
-        },ct);
-        return choices.Values.ToList();
-    }
+        },ct)).ToList();
 
     internal async Task<List<WorkspaceChat>> WorkspaceAsync(string workspace,CancellationToken ct)
     {
         string folder=DispatchCatalog.Folder(workspace);
-        var found=new Dictionary<string,WorkspaceChat>(StringComparer.Ordinal);
-        await ReadPagesAsync("thread/list", cursor => new {cwd=folder,archived=false,useStateDbOnly=true,modelProviders=Array.Empty<string>(),
-            sourceKinds=new[]{"vscode","appServer"},limit=100,cursor}, t =>
+        var found=await ReadPagesAsync<WorkspaceChat>("thread/list", cursor => new {cwd=folder,archived=false,useStateDbOnly=true,modelProviders=Array.Empty<string>(),
+            sourceKinds=new[]{"vscode","appServer"},limit=100,cursor}, (chats,t) =>
         {
             if (!SameFolder(t.GetProperty("cwd").GetString(),folder) || t.Child("canAcceptDirectInput").ValueKind==JsonValueKind.False) return;
             if (t.OptionalString("originator") is not ("Codex Desktop" or "ChatGPT Desktop" or "harness_bridge")) return;
             string id=DispatchCatalog.Conversation(t.GetProperty("id").GetString()!);
-            found[id]=new(id,DateTimeOffset.FromUnixTimeSeconds(t.GetProperty("updatedAt").GetInt64()),
+            chats[id]=new(id,DateTimeOffset.FromUnixTimeSeconds(t.GetProperty("updatedAt").GetInt64()),
                 t.Text("name"),t.Text("model"),t.Text("reasoningEffort"));
         },ct);
-        return found.Values.OrderByDescending(x=>x.LastSeen).ToList();
+        return found.OrderByDescending(x=>x.LastSeen).ToList();
     }
 
     internal static async Task<List<WorkspaceChat>> DiscoverAsync(string workspace,CancellationToken cancellation,CodexClientStandby? standby=null)
@@ -221,19 +220,14 @@ internal sealed class CodexAppServer(Process process) : IDisposable
         for (int attempt=0;;attempt++)
         {
             var client=standby is not null && attempt==0 ? await standby.RentAsync(null,timeout.Token) : await OpenAsync(timeout.Token);
-            bool completed=false;
-            try
-            {
-                var chats=await client.WorkspaceAsync(workspace,timeout.Token);
-                completed=true;
-                return chats;
-            }
+            var listing=client.WorkspaceAsync(workspace,timeout.Token);
+            try { return await listing; }
             // Retry a read-only listing once on a fresh transport. Never retry a write.
             catch (IOException e) when (standby is not null && attempt==0 && !timeout.IsCancellationRequested &&
                 (e is EndOfStreamException || !client.IsAlive)) { }
             finally
             {
-                if (completed && standby is not null) standby.ReturnDiscovery(client);
+                if (listing.IsCompletedSuccessfully && standby is not null) standby.ReturnDiscovery(client);
                 else client.Dispose();
             }
         }
