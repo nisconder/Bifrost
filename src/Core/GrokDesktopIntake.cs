@@ -53,11 +53,10 @@ public static class GrokDesktopIntake
             Entries("folder=$p0 AND server=$p1 AND agent=$p2 AND stage NOT LIKE 'retired%'",folder,server,agent).SingleOrDefault();
         internal List<Entry> ForRun(string origin,string draft)=> Entries("origin=$p0 AND draft=$p1",origin,draft);
 
-        internal bool Observe(Entry row,string stage,string? chat=null,string? generation=null)=>Write(tx=>
-            Execute(tx,"""
-                UPDATE intake SET stage=$p3,at=$p4,chat=COALESCE(chat,$p5),generation=COALESCE(generation,$p6)
-                WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND stage=$p7 AND (chat IS NULL OR chat=$p5)
-                """,row.Origin,row.Draft,row.Agent,stage,Now,chat,generation,row.Stage)==1);
+        internal bool Observe(Entry row,string stage,string? chat=null,string? generation=null)=>Write("""
+                UPDATE intake SET stage=$p3,at=$now,chat=COALESCE(chat,$p4),generation=COALESCE(generation,$p5)
+                WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND stage=$p6 AND (chat IS NULL OR chat=$p4)
+                """,row.Origin,row.Draft,row.Agent,stage,chat,generation,row.Stage)==1;
     }
 
     private static string Key(string folder)=>DispatchCatalog.FolderKey(Path.GetFullPath(folder));

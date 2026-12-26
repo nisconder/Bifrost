@@ -83,9 +83,8 @@ internal sealed partial class ProjectStore(string directory,bool readOnly=false)
     internal bool HasMember(string agent,string host) => MemberHost(agent) is {} registered && registered==host;
     internal string? MemberHost(string name)=>ReadText("SELECT host FROM members WHERE name=$p0",name);
     private static void Contact(SqliteTransaction tx,string name)=>Execute(tx,"INSERT INTO worker_contact(name,seen) VALUES($p0,$p1) ON CONFLICT(name) DO UPDATE SET seen=excluded.seen",name,Now);
-    internal bool HasLiveReader(string name,long idleSince=0)=>Read(tx=>HasRow(tx,
-        "SELECT 1 FROM worker_contact WHERE name=$p0 AND seen>=$p1 AND seen>$p2",name,
-        Now-10_000,idleSince));
+    internal bool HasLiveReader(string name,long idleSince=0)=>ReadExists(
+        "SELECT 1 FROM worker_contact WHERE name=$p0 AND seen>=$now-10000 AND seen>$p1",name,idleSince);
 
     private static int Attach(SqliteTransaction tx, string name, ProjectRoute route) => Execute(tx,
         "UPDATE members SET port=$p1,instance=$p2,wake_token=$p3 WHERE name=$p0", name, route.Port, route.Instance, route.Token);

@@ -13,6 +13,8 @@ internal sealed record PiModel(string Id,string[] Efforts)
     // A provider ID is an opaque key. Rewriting a character can turn it into a different model.
     internal static string ReceiptId(string? id) =>
         id is {Length:>0 and <=200} && id.Contains('/') && !id.Any(char.IsControl) ? id : "";
+    internal bool Valid => ReceiptId(Id).Length>0 && Efforts is {Length:>0 and <=20} &&
+        Efforts.All(e=>e is {Length:>0 and <=32} && e.All(char.IsAsciiLetterOrDigit));
 }
 public sealed record PiRoute(string State, string Chat, DateTimeOffset? LastSeen = null,
     string? Model = null, string? Effort = null, string? Issue = null)
@@ -108,49 +110,42 @@ internal sealed class PiSessions(string root,bool readOnly=false)
     internal static bool Online(string root,string folder,string chat) =>
         Reader(root)?.Read(tx=>Sessions(tx,folder,chat).SingleOrDefault()?.Online)==true;
 
-    internal static bool Owns(string root,PiConnection link) => Reader(root)?.Read(tx=>HasRow(tx,"""
-            SELECT 1 FROM sessions WHERE folder=$p0 AND chat=$p1 AND instance=$p2 AND seen>=$p3
-            """,Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"),Now-LiveMs))==true;
+    internal static bool Owns(string root,PiConnection link) => Reader(root)?.ReadExists("""
+        SELECT 1 FROM sessions WHERE folder=$p0 AND chat=$p1 AND instance=$p2 AND seen>=$now-$p3
+        """,Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"),LiveMs)==true;
 
     // A heartbeat may only extend an existing lease. It must never claim a disconnected chat.
     internal bool Pulse(PiConnection link,bool busy,string model,string effort) => UpdateLease(link,busy,model,effort,"""
-        UPDATE sessions SET state=$p3,seen=$p4,model=$p5,effort=$p6 WHERE folder=$p0 AND chat=$p1 AND instance=$p2
+        UPDATE sessions SET state=$p3,seen=$now,model=$p4,effort=$p5 WHERE folder=$p0 AND chat=$p1 AND instance=$p2
         """);
     internal bool Connect(PiConnection link,string model,string effort,bool busy) => UpdateLease(link,busy,model,effort,"""
             INSERT INTO sessions(folder,chat,instance,state,seen,model,effort)
-            VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6)
+            VALUES($p0,$p1,$p2,$p3,$now,$p4,$p5)
             ON CONFLICT(folder,chat) DO UPDATE SET instance=excluded.instance,state=excluded.state,
                 seen=excluded.seen,model=excluded.model,effort=excluded.effort,issue=NULL
-            WHERE sessions.instance IS NULL OR sessions.instance=excluded.instance OR sessions.seen<$p7
+            WHERE sessions.instance IS NULL OR sessions.instance=excluded.instance OR sessions.seen<$now-$p6
             """);
-    private bool UpdateLease(PiConnection link,bool busy,string model,string effort,string sql) => Write(tx=>
-        Execute(tx,sql,Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"),busy?"busy":"ready",Now,model,effort,Now-LiveMs)==1);
+    private bool UpdateLease(PiConnection link,bool busy,string model,string effort,string sql) =>
+        Write(sql,Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"),busy?"busy":"ready",model,effort,LiveMs)==1;
 
-    internal void Disconnect(PiConnection link) => Write(tx =>
-        Execute(tx, "UPDATE sessions SET instance=NULL,state='offline',seen=$p3 WHERE folder=$p0 AND chat=$p1 AND instance=$p2",
-            Folder(link.Workspace), link.Chat, link.Pipe.ToString("N"), Now));
+    internal void Disconnect(PiConnection link) => Write(
+        "UPDATE sessions SET instance=NULL,state='offline',seen=$now WHERE folder=$p0 AND chat=$p1 AND instance=$p2",
+        Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"));
 
-    internal bool ReserveLaunch(string folder, string chat, bool retry) => Write(tx =>
-        Execute(tx, """
-            INSERT INTO sessions(folder,chat,state,seen) VALUES($p0,$p1,'starting',$p2)
+    internal bool ReserveLaunch(string folder, string chat, bool retry) => Write("""
+            INSERT INTO sessions(folder,chat,state,seen) VALUES($p0,$p1,'starting',$now)
             ON CONFLICT(folder,chat) DO UPDATE SET instance=NULL,state='starting',seen=excluded.seen,issue=NULL
-            WHERE sessions.state='offline' OR (sessions.state IN ('ready','busy') AND sessions.seen<$p3)
-                OR ($p4=1 AND (sessions.state='error' OR (sessions.state='starting' AND sessions.seen<$p5)))
-            """, Folder(folder), chat, Now, Now - LiveMs, retry ? 1 : 0, Now - LaunchMs) == 1);
+            WHERE sessions.state='offline' OR (sessions.state IN ('ready','busy') AND sessions.seen<$now-$p2)
+                OR ($p3 AND (sessions.state='error' OR (sessions.state='starting' AND sessions.seen<$now-$p4)))
+            """,Folder(folder),chat,LiveMs,retry,LaunchMs)==1;
 
-    internal void LaunchFailed(string folder, string chat, string issue) => Write(tx =>
-        Execute(tx, "UPDATE sessions SET state='error',issue=$p2,seen=$p3 WHERE folder=$p0 AND chat=$p1 AND state='starting'",
-            Folder(folder), chat, issue, Now));
+    internal void LaunchFailed(string folder, string chat, string issue) => Write(
+        "UPDATE sessions SET state='error',issue=$p2,seen=$now WHERE folder=$p0 AND chat=$p1 AND state='starting'",
+        Folder(folder),chat,issue);
 
-    internal void RememberModels(PiConnection link,PiModel[] choices)
-    {
-        var models=choices.Where(m=>m is not null && PiModel.ReceiptId(m.Id).Length>0 &&
-                m.Efforts is {Length:>0 and <=20} &&
-                m.Efforts.All(e=>e is {Length:>0 and <=32} && e.All(char.IsAsciiLetterOrDigit)))
-            .DistinctBy(m=>m.Id).Take(4096).ToList();
-        Write(tx=>Execute(tx,"INSERT OR REPLACE INTO model_lists VALUES($p0,$p1,$p2,$p3)",
-            Folder(link.Workspace),link.Chat,Now,JsonSerializer.Serialize(models)));
-    }
+    internal void RememberModels(PiConnection link,PiModel[] choices) => Write(
+        "INSERT OR REPLACE INTO model_lists VALUES($p0,$p1,$now,$p2)",Folder(link.Workspace),link.Chat,
+        JsonSerializer.Serialize(choices.Where(m=>m?.Valid==true).DistinctBy(m=>m.Id).Take(4096)));
 
     internal static List<PiModel> Models(string root,string workspace) => Reader(root)?.Read(tx=>
         HasSchema(tx,"model_lists") &&
@@ -185,25 +180,20 @@ internal sealed class PiSessions(string root,bool readOnly=false)
 
     internal bool ReturnSeen(string project,long sequence) => ReadExists("SELECT 1 FROM read_returns WHERE project=$p0 AND seq>=$p1",project,sequence);
 
-    internal void Accepted(PiNotice notice, PiConnection link, string model, string effort, string? workspace=null) => Write(tx =>
-        Execute(tx, """
+    internal void Accepted(PiNotice notice, PiConnection link, string model, string effort, string? workspace=null) => Write("""
             INSERT OR IGNORE INTO notices(origin,draft,agent,signal,task,chat,at,model,effort,workspace)
-            VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9)
-            """, [..notice.Identity,link.Chat,Now,model,effort,workspace]));
+            VALUES($p0,$p1,$p2,$p3,$p4,$p5,$now,$p6,$p7,$p8)
+            """, [..notice.Identity,link.Chat,model,effort,workspace]);
 
     internal void Interrupted(PiNotice notice, string issue) => Write($"UPDATE notices SET issue=$p5 WHERE {NoticeKey}",[..notice.Identity,issue]);
 
-    internal void Retry(PiNotice notice,string folder,string chat) => Write(tx =>
-    {
-        var key=notice.Identity;
-        Execute(tx,$"DELETE FROM refusals WHERE {NoticeKey}",key);
-        return Execute(tx,$"""
-            DELETE FROM notices WHERE {NoticeKey} AND chat=$p5
-            AND (issue IS NOT NULL OR NOT EXISTS(
-                SELECT 1 FROM sessions WHERE folder=$p6 AND chat=$p5
-                AND (state='busy' AND seen>=$p7 OR state='starting' AND seen>=$p8)))
-            """,[..key,chat,Folder(folder),Now-LiveMs,Now-LaunchMs]);
-    });
+    internal void Retry(PiNotice notice,string folder,string chat) => Write($"""
+        DELETE FROM refusals WHERE {NoticeKey};
+        DELETE FROM notices WHERE {NoticeKey} AND chat=$p5
+        AND (issue IS NOT NULL OR NOT EXISTS(
+            SELECT 1 FROM sessions WHERE folder=$p6 AND chat=$p5
+            AND (state='busy' AND seen>=$now-$p7 OR state='starting' AND seen>=$now-$p8)))
+        """,[..notice.Identity,chat,Folder(folder),LiveMs,LaunchMs]);
 
     internal static ChatDelivery Describe(string root,string origin,PlanProposal draft,ChatDelivery delivery,IEnumerable<WorkStatus> own,ReadySignal? signal)
     {

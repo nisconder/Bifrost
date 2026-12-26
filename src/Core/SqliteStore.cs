@@ -25,7 +25,6 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
     internal T Write<T>(Func<SqliteTransaction,T> change) => Run(change, false);
     protected void Write(Action<SqliteTransaction> change) => Write(tx=>{ change(tx); return 0; });
 
-    // Bind times and perform dependent reads inside Write(tx => ...) when they must follow the lock.
     protected List<T> ReadRows<T>(string sql, Func<SqliteDataReader,T> read, params object?[] args) =>
         Read(tx => Select(tx,sql,read,args));
     protected string? ReadText(string sql, params object?[] args) => Read(tx => (string?)Scalar(tx,sql,args));
@@ -77,10 +76,13 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
         cmd.Transaction=tx;
         cmd.CommandText=sql;
         T result=default!;
+        bool timed=sql.Contains("$now");
         foreach (var values in rows)
         {
             cmd.Parameters.Clear();
             for (int i=0;i<values.Length;i++) cmd.Parameters.AddWithValue("$p"+i,values[i] ?? DBNull.Value);
+            // $now is sampled once per execution, after any wait for the write lock.
+            if (timed) cmd.Parameters.AddWithValue("$now",Now);
             result=run(cmd);
         }
         return result;

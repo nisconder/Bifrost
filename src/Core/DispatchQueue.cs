@@ -2,14 +2,14 @@ namespace HarnessBridge;
 
 internal sealed partial class DispatchCatalog
 {
-    internal void Beat() => Write(tx => Execute(tx,"""
-        INSERT INTO sidecar(id,beat) VALUES(1,$p0) ON CONFLICT(id) DO UPDATE SET beat=excluded.beat
-        """,Now));
+    internal void Beat() => Write("""
+        INSERT INTO sidecar(id,beat) VALUES(1,$now) ON CONFLICT(id) DO UPDATE SET beat=excluded.beat
+        """);
 
-    internal bool ClaimDesktopStart() => Write(tx=>Execute(tx,"""
-        INSERT INTO sidecar(id,beat,last_launch) VALUES(1,0,$p0)
-        ON CONFLICT(id) DO UPDATE SET last_launch=excluded.last_launch WHERE beat<$p1 AND last_launch<$p1
-        """,Now,Now-15_000)==1);
+    internal bool ClaimDesktopStart() => Write("""
+        INSERT INTO sidecar(id,beat,last_launch) VALUES(1,0,$now)
+        ON CONFLICT(id) DO UPDATE SET last_launch=excluded.last_launch WHERE beat<$now-15000 AND last_launch<$now-15000
+        """)==1;
 
     // Pi owns only its chat in this workspace. The desktop pump may recover any ticket.
     private const string InScope="($p0 IS NULL OR (d.workspace=$p0 AND json_extract(d.spec,'$.PiCoordinatorSession')=$p1))";
@@ -54,8 +54,8 @@ internal sealed partial class DispatchCatalog
         UpdateProgress(tx =>
         {
             if (job.Continuation && Execute(tx,"""
-                UPDATE continuations SET state=$p1,detail=$p2,due=$p3 WHERE ticket=$p0 AND signal=$p4 AND state='sending'
-                """,job.Ticket,state,detail,Now+60_000,job.Signal)==0)
+                UPDATE continuations SET state=$p1,detail=$p2,due=$now+60000 WHERE ticket=$p0 AND signal=$p3 AND state='sending'
+                """,job.Ticket,state,detail,job.Signal)==0)
             {
                 // A claim or a host permission report can arrive before the native send returns.
                 return Execute(tx,"""
@@ -82,8 +82,8 @@ internal sealed partial class DispatchCatalog
 
     // The native CLI acknowledges adding input before the desktop consumes it. A work claim can happen
     // independently via A2A, so keep this receipt separate from the state of the individual signal.
-    internal bool ReserveOwnerNotice(WakeJob job) => Write(tx=>
-        Execute(tx,"INSERT OR IGNORE INTO codex_queue_notices(ticket,signal) VALUES($p0,$p1)",job.Ticket,job.Signal??0)==1);
+    internal bool ReserveOwnerNotice(WakeJob job) => Write(
+        "INSERT OR IGNORE INTO codex_queue_notices(ticket,signal) VALUES($p0,$p1)",job.Ticket,job.Signal??0)==1;
 
     internal void Started(WakeJob job) => UpdateProgress(tx =>
     {
@@ -109,13 +109,13 @@ internal sealed partial class DispatchCatalog
         var draft = ReadDraft(tx,id);
         RejectStateIf(HasRow(tx,"SELECT 1 FROM wakes WHERE draft=$p0 AND agent=$p1 AND chat LIKE 'new:%' AND state IN ('sent','uncertain')",draft.DraftId,agent),
             "正在等 Antigravity 确认新对话的编号；重复创建可能产生两个工作对话。");
-        if (draft.State!="running" || Execute(tx,"""
-            UPDATE wakes SET state='queued',touched=$p2,detail=NULL WHERE draft=$p0 AND agent=$p1
-              AND (state IN ('uncertain','settings_blocked') OR (state='sent' AND (touched<$p3 OR EXISTS
+        RejectStateIf(draft.State!="running" || Execute(tx,"""
+            UPDATE wakes SET state='queued',touched=$now,detail=NULL WHERE draft=$p0 AND agent=$p1
+              AND (state IN ('uncertain','settings_blocked') OR (state='sent' AND (touched<$now-60000 OR EXISTS
                     (SELECT 1 FROM start_denials s WHERE s.ticket=wakes.ticket AND s.attempt=wakes.attempts))) OR (state='started' AND EXISTS
                   (SELECT 1 FROM turn_interruptions i WHERE i.ticket=wakes.ticket AND i.detail=wakes.detail)))
-            """,draft.DraftId,agent,Now,Now-60_000) != 1)
-            throw new InvalidOperationException("仅可重试有明确阻塞、投递状态不明或超过一分钟仍未确认的启动票据。");
+            """,draft.DraftId,agent)!=1,
+            "仅可重试有明确阻塞、投递状态不明或超过一分钟仍未确认的启动票据。");
         return Execute(tx,"""
             UPDATE continuations SET state='queued' WHERE state='settings_blocked' AND ticket IN (SELECT ticket FROM wakes WHERE draft=$p0 AND agent=$p1);
             DELETE FROM codex_queue_notices WHERE ticket IN (SELECT ticket FROM wakes WHERE draft=$p0 AND agent=$p1)

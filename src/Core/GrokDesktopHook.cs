@@ -38,8 +38,8 @@ public static class GrokDesktopHook
             Execute(tx,"CREATE TABLE IF NOT EXISTS standby(folder TEXT,server TEXT,agent TEXT,chat TEXT,generation TEXT,seen INTEGER,PRIMARY KEY(folder,server,agent))");
             return Execute(tx,"INSERT OR REPLACE INTO standby VALUES($p0,$p1,$p2,$p3,$p4,$p5)",folder,server,agent,chat,generation,Now)==1;
         });
-        internal bool Pulse() => Write(tx=>Execute(tx,"UPDATE standby SET seen=$p5 WHERE "+Turn+
-            " AND EXISTS(SELECT 1 FROM listener WHERE "+Scope+" AND chat=$p3)",folder,server,agent,chat,generation,Now)==1);
+        internal bool Pulse() => Write("UPDATE standby SET seen=$now WHERE "+Turn+
+            " AND EXISTS(SELECT 1 FROM listener WHERE "+Scope+" AND chat=$p3)",folder,server,agent,chat,generation)==1;
         internal void Leave() => Write("DELETE FROM standby WHERE "+Turn,folder,server,agent,chat,generation);
 
         internal string? Offer(string signal,string prompt) => Write(tx=>{

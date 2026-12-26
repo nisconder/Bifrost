@@ -83,16 +83,18 @@ internal sealed partial class DispatchCatalog
                 continue;
             }
             if (!idle && board.HasLiveReader(owner)) continue;
-            if (Write(tx=>Execute(tx,"""
+            if (Write("""
                 UPDATE coordinator_returns SET signal=$p1,idle=0,state='sending' WHERE draft=$p0 AND signal<$p1 AND
-                (idle=1 OR EXISTS(SELECT 1 FROM final_return_due WHERE draft=$p0 AND due<=$p2));
+                (idle=1 OR EXISTS(SELECT 1 FROM final_return_due WHERE draft=$p0 AND due<=$now));
                 DELETE FROM final_return_due WHERE draft=$p0 AND changes()=1
-                """,item.Draft,signal,Now))>0) return item with { Signal=signal };
+                """,item.Draft,signal)>0) return item with { Signal=signal };
         }
         return null;
     }
 
-    internal void RecordReturn(CoordinatorNotice notice,string state) => Write(tx=>
-        Execute(tx,"UPDATE coordinator_returns SET state=$p2,signal=CASE WHEN $p2='queued' THEN $p1-1 ELSE signal END,idle=CASE WHEN $p2='queued' THEN 1 ELSE idle END,due=$p3 WHERE draft=$p0 AND signal=$p1",
-            notice.Draft,notice.Signal,state,state=="queued"?Now+5000:0));
+    internal void RecordReturn(CoordinatorNotice notice,string state) => Write("""
+        UPDATE coordinator_returns SET state=$p2,signal=CASE WHEN $p2='queued' THEN $p1-1 ELSE signal END,
+            idle=CASE WHEN $p2='queued' THEN 1 ELSE idle END,due=CASE WHEN $p2='queued' THEN $now+5000 ELSE 0 END
+        WHERE draft=$p0 AND signal=$p1
+        """,notice.Draft,notice.Signal,state);
 }

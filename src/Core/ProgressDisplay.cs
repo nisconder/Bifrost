@@ -26,7 +26,10 @@ internal sealed partial class DispatchCatalog
     {
         if (!response.TryGetProperty("sandbox",out var sandbox) || sandbox.ValueKind!=JsonValueKind.Object ||
             !sandbox.TryGetProperty("type",out var type) || type.GetString() is not { } policy) return;
-        Write(tx=>Execute(tx,"INSERT INTO sandbox_receipts(draft,chat,policy,at) VALUES($p0,$p1,$p2,$p3) ON CONFLICT(draft) DO UPDATE SET chat=excluded.chat,policy=excluded.policy,at=excluded.at",id,chat,policy,Now));
+        Write("""
+            INSERT INTO sandbox_receipts(draft,chat,policy,at) VALUES($p0,$p1,$p2,$now)
+            ON CONFLICT(draft) DO UPDATE SET chat=excluded.chat,policy=excluded.policy,at=excluded.at
+            """,id,chat,policy);
     }
 
     internal (string Draft,string Chat)? ClaimWorkspaceNotice() => Write(tx=>Select<(string,string)?>(tx,"""

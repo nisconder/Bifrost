@@ -164,8 +164,8 @@ internal sealed partial class DispatchCatalog(string dataRoot,bool readOnly=fals
         ORDER BY d.created,w.rowid
         """,r=>(Proposal(r),r.GetString(4)),FolderKey(folder),host,agent);
 
-    internal void JoinedOffer(string id,string agent) => Write(tx=>Execute(tx,
-        "UPDATE wakes SET state='started',touched=$p2 WHERE draft=$p0 AND agent=$p1 AND state='awaiting_join'",id,agent,Now));
+    internal void JoinedOffer(string id,string agent) => Write(
+        "UPDATE wakes SET state='started',touched=$now WHERE draft=$p0 AND agent=$p1 AND state='awaiting_join'",id,agent);
     private static string Id(string? id) => Guid.TryParseExact(id,"N",out var guid)
         ? guid.ToString("N") : throw new ArgumentException("无效的草案或启动票据编号。");
 
