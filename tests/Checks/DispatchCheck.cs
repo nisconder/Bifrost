@@ -173,7 +173,7 @@ internal static class DispatchCheck
     {
         var catalog=new DispatchCatalog(root,origin:"antigravity");
         string folder=Directory.CreateDirectory(Path.Combine(root,"workspace")).FullName;
-        (string Id,string Chat) Block(string name)
+        (string Id,string Chat,JsonElement Call) Block(string name)
         {
             string target=Guid.NewGuid().ToString("D"),chat=Guid.NewGuid().ToString("D");
             var plan=catalog.SaveDraft(name,"lead","plan","context",[new("task","worker","work","done")],
@@ -183,11 +183,14 @@ internal static class DispatchCheck
             var call=JsonSerializer.SerializeToElement(new {name="call_mcp_tool",args=new {
                 ServerName=AntigravitySidecar.ConfiguredServerName,ToolName="plan_execute",
                 Arguments=new {draftId=plan.DraftId,revision=plan.Revision}}});
-            Assert(catalog.ObserveExecution(call,chat),"could not attach mock coordinator");
-            return (plan.DraftId,chat);
+            return (plan.DraftId,chat,call);
         }
 
+        // Both jobs must already be blocked before the monitor starts. A live
+        // queued -> sending -> blocked transition can legitimately change the alert key.
         var first=Block("delayed");
+        var second=Block("immediate");
+        Assert(catalog.ObserveExecution(first.Call,first.Chat),"could not attach first coordinator");
         string log=Path.Combine(root,"alerts.txt");
         string? oldPath=Environment.GetEnvironmentVariable("PATH"),oldLog=Environment.GetEnvironmentVariable("BRIDGE_TEST_LOG");
         using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -199,12 +202,12 @@ internal static class DispatchCheck
             Environment.SetEnvironmentVariable("BRIDGE_TEST_LOG",log);
             monitor=AntigravitySidecar.MonitorProgressAsync(root,stop.Token,root);
             Environment.SetEnvironmentVariable("PATH",shimDir);
-            var second=Block("immediate");
+            Assert(catalog.ObserveExecution(second.Call,second.Chat),"could not attach second coordinator");
             DispatchSignal.Notify(root,DispatchChannel.Progress);
             var calls=await WaitForCalls(log,2,stop.Token);
             Assert(calls[0].StartsWith("send-message "+second.Chat+" Harness Bridge status update "+second.Id) &&
                 calls[1].StartsWith("send-message "+first.Chat+" Harness Bridge status update "+first.Id) &&
-                timer.Elapsed>=TimeSpan.FromSeconds(5),"alert retry blocked a different chat or ignored the cooldown");
+                timer.Elapsed>=TimeSpan.FromSeconds(5),$"alert order or cooldown failed after {timer.Elapsed}: expected {second.Id}, {first.Id}, got {string.Join(", ",calls)}");
             for(int i=0;i<3;i++)
             {
                 DispatchSignal.Notify(root,DispatchChannel.Progress);
