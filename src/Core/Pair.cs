@@ -47,22 +47,19 @@ public sealed record LaunchOptions(string? Side, string Session, string? Data, i
         string? piPipe = null, piChat = null, piFolder = null;
         string session = "default";
         int? port = null;
-        for (int i = 0; i < args.Length; i += 2)
-        {
-            if (i + 1 >= args.Length) throw new ArgumentException($"选项缺少参数 {args[i]}");
-            string value = args[i + 1];
-            switch (args[i])
+        for (int i=0; i<args.Length; i+=2)
+            switch (args.AsSpan(i))
             {
-                case "--side": side = value; break;
-                case "--session": session = value; break;
-                case "--data": data = Path.GetFullPath(value); break;
-                case "--pi-pipe": piPipe = value; break;
-                case "--pi-chat": piChat = value; break;
-                case "--pi-workspace": piFolder = value; break;
-                case "--base-port": port = int.Parse(value, System.Globalization.CultureInfo.InvariantCulture); break;
+                case [var key]: throw new ArgumentException($"选项缺少参数 {key}");
+                case ["--side",var host,..]: side=host; break;
+                case ["--session",var name,..]: session=name; break;
+                case ["--data",var root,..]: data=Path.GetFullPath(root); break;
+                case ["--pi-pipe",var pipeId,..]: piPipe=pipeId; break;
+                case ["--pi-chat",var chat,..]: piChat=chat; break;
+                case ["--pi-workspace",var folder,..]: piFolder=folder; break;
+                case ["--base-port",var number,..]: port=int.Parse(number,System.Globalization.CultureInfo.InvariantCulture); break;
                 default: throw new ArgumentException($"未知选项 {args[i]}");
             }
-        }
         var options = new LaunchOptions(side, session, data, port);
         if (piPipe is null && piChat is null && piFolder is null) return options;
         if (side != "pi" || piFolder is null || piChat is null || !Guid.TryParseExact(piPipe, "N", out var pipe))
