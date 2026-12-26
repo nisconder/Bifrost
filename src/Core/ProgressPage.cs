@@ -133,12 +133,11 @@ internal sealed class ProgressPage
             if (peer.DesktopIssue is {} issue) peers.Append($"<p class='problem'>{H(issue)}</p>");
         }
 
-        var events=new StringBuilder();
-        foreach (var e in canonical.History)
-            events.Append($"<li><time>{H(e.Time)}</time><span>{H(e.Summary)}</span></li>");
+        var events=string.Concat(canonical.History.Select(e=>$"<li><time>{H(e.Time)}</time><span>{H(e.Summary)}</span></li>"));
 
         var problem=canonical.Problem is null?"":$"<p id='problem' class='problem'>{H(canonical.Problem)}</p>";
-        string refreshNote=canonical.Finished?" · 按事件实时刷新（无脚本兜底：每 15 秒检查追加任务）":" · 按事件实时刷新（无脚本兜底：每 6 秒自动刷新）";
+        const string completeNote=" · 按事件实时刷新（无脚本兜底：每 15 秒检查追加任务）";
+        const string activeNote=" · 按事件实时刷新（无脚本兜底：每 6 秒自动刷新）";
         int noscriptRefresh=canonical.Finished?15:6;
         string stateFileName=Path.GetFileName(StateScriptPath(path));
         string stateJson=JsonSerializer.Serialize(snapshot,JsonSerializerOptions.Web).Replace("<","\\u003c",StringComparison.Ordinal);
@@ -162,22 +161,27 @@ internal sealed class ProgressPage
             <p id="stale" role="status"></p><div id="peers">{{peers}}</div><p id="workspace-access">{{H(canonical.WorkspaceAccess)}}</p>
             <p id="agy-workspace">{{H(canonical.AntigravityWorkspace)}}</p>
             <section><h2>任务与交付</h2><div class="scroll"><table><thead><tr><th>任务</th><th>负责人</th><th>最近确认的状态</th><th>解锁 → 首次领取</th><th>交付回执</th></tr></thead><tbody id="tasks-body">{{rows}}</tbody></table></div></section>
-            <section id="timeline-section"{{(events.Length==0?" hidden":"")}}><h2>最近的投递记录</h2><ol id="timeline-list">{{events}}</ol></section><footer>最近更新 <time id="updated-time">{{H(Time(now))}}</time> · 修订 #<span id="rev-num">{{canonical.EventRevision}}</span><span id="refresh-note">{{refreshNote}}</span></footer></main>
+            <section id="timeline-section"{{(events.Length==0?" hidden":"")}}><h2>最近的投递记录</h2><ol id="timeline-list">{{events}}</ol></section><footer>最近更新 <time id="updated-time">{{H(Time(now))}}</time> · 修订 #<span id="rev-num">{{canonical.EventRevision}}</span><span id="refresh-note">{{(canonical.Finished?completeNote:activeNote)}}</span></footer></main>
             <script>
             (function(){
               const stateFile={{stateFileJson}}, byId=id=>document.getElementById(id);
               const app=byId('app'), stage=byId('stage-box'), tasks=byId('tasks-body'), peers=byId('peers');
               let current={{stateJson}}, seq=0, pending=false, timer;
               const text=(id,value)=>byId(id).textContent=value??'';
-              function add(parent,tag,value,attrs={}){
-                const el=Object.assign(document.createElement(tag),attrs);
-                el.textContent=value??'';
+              function add(parent,tag,value,attrs){
+                const el=Object.assign(document.createElement(tag),{textContent:value??''},attrs);
                 parent.append(el);
                 return el;
               }
+              // Build each list off the page, then publish it in a single DOM update.
+              function update(target,rows,draw){
+                const list=new DocumentFragment();
+                for(const row of rows||[])draw(list,row);
+                target.replaceChildren(list);
+              }
               const safeHref=url=>typeof url==='string' && /^(codex|https?):\/\//.test(url);
-              function showPeer(p){
-                const title=add(peers,'p');
+              function showPeer(list,p){
+                const title=add(list,'p');
                 add(title,'b',p.who);
                 title.append(' · '+p.stateLabel+' · 投递尝试 '+p.attempts+' 次');
                 for(const [href,label] of [[p.projectUrl,'打开 Codex 工程'],[p.chatUrl,'查看原 Codex 聊天']]){
@@ -185,30 +189,25 @@ internal sealed class ProgressPage
                   title.append(' · ');
                   add(title,'a',label,{href});
                 }
-                if(p.antigravityChat)add(peers,'p',p.antigravityChat,{className:'path'});
-                if(p.isCodex){
-                  add(peers,'p','Codex 模型 · 计划 '+p.plannedModel+' · 宿主回执 '+p.reportedModel);
-                  add(peers,'p','Codex 思考深度 · 计划 '+p.plannedEffort+' · 宿主回执 '+p.reportedEffort);
-                }
-                if(p.desktopIssue)add(peers,'p',p.desktopIssue,{className:'problem'});
+                if(p.antigravityChat)add(list,'p',p.antigravityChat,{className:'path'});
+                if(p.isCodex)for(const [label,plan,receipt] of [
+                  ['模型',p.plannedModel,p.reportedModel],['思考深度',p.plannedEffort,p.reportedEffort]])
+                  add(list,'p','Codex '+label+' · 计划 '+plan+' · 宿主回执 '+receipt);
+                if(p.desktopIssue)add(list,'p',p.desktopIssue,{className:'problem'});
               }
-              function showTasks(rows){
-                const open=new Set(Array.from(tasks.querySelectorAll('details[open]'),el=>el.dataset.task));
-                tasks.replaceChildren();
-                for(const row of rows){
-                  const tr=add(tasks,'tr');
-                  add(tr,'th',row.id,{scope:'row'});
-                  for(const value of [row.assignee,row.state,row.timing])add(tr,'td',value);
-                  const cell=add(tr,'td',row.evidence);
-                  if(!row.details?.length)continue;
-                  const details=add(cell,'details','',{open:open.has(row.id)});
-                  details.dataset.task=row.id;
-                  add(details,'summary','动作与交付详情');
-                  for(const {text,url} of row.details){
-                    const line=add(details,'p');
-                    if(safeHref(url)||typeof url==='string' && /^file:\/\/\/[A-Za-z]:\//i.test(url))add(line,'a',text,{href:url});
-                    else line.textContent=text;
-                  }
+              function showTask(list,row,open){
+                const tr=add(list,'tr');
+                add(tr,'th',row.id,{scope:'row'});
+                for(const value of [row.assignee,row.state,row.timing])add(tr,'td',value);
+                const cell=add(tr,'td',row.evidence);
+                if(!row.details?.length)return;
+                const details=add(cell,'details','',{open:open.has(row.id)});
+                details.dataset.task=row.id;
+                add(details,'summary','动作与交付详情');
+                for(const {text,url} of row.details){
+                  if(safeHref(url)||typeof url==='string' && /^file:\/\/\/[A-Za-z]:\//i.test(url))
+                    add(add(details,'p'),'a',text,{href:url});
+                  else add(details,'p',text);
                 }
               }
               function checkStaleBanner(){
@@ -235,21 +234,19 @@ internal sealed class ProgressPage
                 else if(problem)problem.textContent=next.problem;
                 else byId('next-text').before(add(stage,'p',next.problem,{id:'problem',className:'problem'}));
                 text('next-text',next.next);
-                peers.replaceChildren();
-                (next.peers||[]).forEach(showPeer);
+                update(peers,next.peers,showPeer);
                 text('workspace-access',next.workspaceAccess);
                 text('agy-workspace',next.antigravityWorkspace);
-                showTasks(next.tasks||[]);
-                const timeline=byId('timeline-list');
-                timeline.replaceChildren();
+                const open=new Set(Array.from(tasks.querySelectorAll('details[open]'),el=>el.dataset.task));
+                update(tasks,next.tasks,(list,row)=>showTask(list,row,open));
                 byId('timeline-section').hidden=!next.history?.length;
-                for(const item of next.history||[]){
-                  const li=add(timeline,'li');
+                update(byId('timeline-list'),next.history,(list,item)=>{
+                  const li=add(list,'li');
                   add(li,'time',item.time);
                   add(li,'span',item.summary);
-                }
+                });
                 text('rev-num',next.eventRevision);
-                text('refresh-note',next.finished?' · 按事件实时刷新（无脚本兜底：每 15 秒检查追加任务）':' · 按事件实时刷新（无脚本兜底：每 6 秒自动刷新）');
+                text('refresh-note',next.finished?'{{completeNote}}':'{{activeNote}}');
               };
               function poll(){
                 clearTimeout(timer);
