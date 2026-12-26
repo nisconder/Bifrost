@@ -7,7 +7,7 @@ internal sealed partial class ProjectStore
 {
     private static ReadySignal ReadSignal(SqliteDataReader r) => new(r.GetString(0),r.GetInt64(1));
     private const string DeniedTasks = """
-        SELECT e.actor,e.task FROM events e JOIN delivery_evidence d ON d.seq=e.seq JOIN tasks t ON t.id=e.task AND t.state!='done'
+        SELECT 1 FROM events e JOIN delivery_evidence d ON d.seq=e.seq JOIN tasks t ON t.id=e.task AND t.state!='done'
         WHERE json_extract(d.data,'$.FinishPermissionDenied')=1
           AND e.seq>COALESCE((SELECT MAX(h.seq) FROM events h WHERE h.task=e.task AND h.kind='previous_delivery'),0)
         """;
@@ -18,7 +18,7 @@ internal sealed partial class ProjectStore
     // Prepare the same priority query once for the entire board. Initial assignments have their own dispatch ticket.
     internal List<(string Agent,ReadySignal Signal)> ReadySignals(IEnumerable<string> agents,bool includeHistorical,bool codexQueue) =>
         Read(tx=>SelectRows(tx,$"""
-        WITH denied(actor,task) AS ({DeniedTasks}), ready(task,signal,priority) AS (
+        WITH ready(task,signal,priority) AS (
         SELECT t.id,e.seq,1
         FROM tasks t JOIN events e ON
           (e.kind='assigned' AND e.task=t.id AND NOT EXISTS(
@@ -30,7 +30,7 @@ internal sealed partial class ProjectStore
         SELECT COALESCE(e.task,''),e.seq,CASE WHEN e.kind='question' THEN 0 ELSE 2 END FROM events e JOIN members m ON m.name=e.recipient
         WHERE e.recipient=$p0 AND e.seq>m.ack AND ($p1=1 OR e.seq>(SELECT seq FROM wake_baseline WHERE id=1))
           AND (e.kind='message' OR e.kind='question' AND EXISTS(SELECT 1 FROM questions q WHERE q.id=e.reference AND q.answer IS NULL)))
-        SELECT task,signal,$p0 FROM ready r WHERE NOT EXISTS(SELECT 1 FROM denied WHERE actor=$p0 AND task=r.task)
+        SELECT task,signal,$p0 FROM ready r WHERE NOT EXISTS({DeniedTasks} AND e.actor=$p0 AND e.task=r.task)
           AND (priority=0 OR (priority=2 AND $p2=0) OR NOT EXISTS(SELECT 1 FROM tasks WHERE assignee=$p0 AND state='running'))
         ORDER BY priority,signal DESC,task LIMIT 1
         """,r=>(r.GetString(2),ReadSignal(r)),agents.Select(a=>new object[]{a,includeHistorical,codexQueue})));
@@ -41,7 +41,7 @@ internal sealed partial class ProjectStore
         if (rows.All(r=>r.State=="received")) return;
         var pending=rows.Select(r=>r.State=="received" ? null : new { r.Agent,r.TaskId,r.EventSequence });
         // Only the worker pump persists a denial. Acknowledgements take priority over a later denial.
-        string blocked=includeDenials?$"WHEN (s.agent,s.task) IN ({DeniedTasks}) THEN 'permission_blocked'":"";
+        string blocked=includeDenials?$"WHEN EXISTS({DeniedTasks} AND e.actor=s.agent AND e.task=s.task) THEN 'permission_blocked'":"";
         var results=ReadRows($"""
             WITH signals AS (SELECT key, value->>'Agent' agent, value->>'TaskId' task, value->>'EventSequence' seq FROM json_each($p0))
             SELECT s.key, CASE WHEN m.name IS NOT NULL AND
