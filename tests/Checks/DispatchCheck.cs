@@ -13,12 +13,47 @@ internal static class DispatchCheck
     { while (!await condition()) await Task.Delay(80,ct); }
     private static string Value(JsonElement obj,string key) => obj.GetProperty(key).GetString()!;
 
+    // The batch shim appends asynchronously. Do not contend with its writer or count a partial line.
+    private static async Task<string[]> WaitForCalls(string path,int expected,CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var reader=new StreamReader(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite));
+                var text=reader.ReadToEnd();
+                if (text.EndsWith('\n'))
+                {
+                    var lines=text.ReplaceLineEndings("\n")[..^1].Split('\n');
+                    Assert(lines.Length<=expected,"native dispatch logged extra sends");
+                    if (lines.Length==expected) return lines;
+                }
+            }
+            catch (FileNotFoundException) { }
+            catch (IOException e) when (e.HResult==unchecked((int)0x80070020)) { } // Windows sharing violation
+            await Task.Delay(80,ct);
+        }
+    }
+
     internal static async Task<int> RunAsync(string root,string exe)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(70));
         var ct=limit.Token;
         string shimDir=Path.Combine(root,"AG test bin");
         Directory.CreateDirectory(shimDir);
+        string partial=Path.Combine(root,"partial-log.txt");
+        Task<string[]> observed;
+        using (var locked=File.Create(partial))
+        {
+            observed=WaitForCalls(partial,1,ct);
+            Assert(!observed.IsCompleted,"locked log was treated as ready");
+        }
+        await File.WriteAllTextAsync(partial,"first",ct);
+        var incomplete=WaitForCalls(partial,1,ct);
+        Assert(!incomplete.IsCompleted,"partial dispatch line was treated as complete");
+        await File.AppendAllTextAsync(partial," call\r\n",ct);
+        Assert((await observed).Single()=="first call" && (await incomplete).Single()=="first call","lost a dispatch log line");
         string log=Path.Combine(root,"calls.txt");
         await File.WriteAllTextAsync(Path.Combine(shimDir,"agentapi.bat"),"@echo off\r\n>>\"%BRIDGE_TEST_LOG%\" echo %1 %~2 %~3\r\nexit /b 0\r\n",ct);
         var start=new ProcessStartInfo(exe) { UseShellExecute=false,CreateNoWindow=true };
@@ -53,8 +88,7 @@ internal static class DispatchCheck
             var executions=await Task.WhenAll(Call(lead,"plan_execute",new {draftId=id,revision=2},ct:ct),Call(lead,"plan_execute",new {draftId=id,revision=2},ct:ct));
             string leadKey=Value(executions[0],"member");
             Assert(leadKey==Value(executions[1],"member"),"duplicate approval created a new coordinator");
-            await Until(()=>Task.FromResult(File.Exists(log)&&File.ReadAllLines(log).Length>0),ct);
-            string[] parts=File.ReadAllLines(log).Single().Split(' ');
+            string[] parts=(await WaitForCalls(log,1,ct)).Single().Split(' ');
             Assert(parts[0]=="send-message"&&parts[1]==chat&&parts[2]=="Harness"&&parts[4]=="dispatch"&&!string.Join(" ",parts).Contains(marker),"wrong target or proposal contents leaked into bootstrap");
             Assert(parts.Contains("bifrost_perf_candidate.work_start") && parts.Contains("bifrost_perf_candidate.project_join"),"named sidecar selected a different MCP server");
             string ticket=parts[5].TrimEnd('.');
@@ -111,8 +145,7 @@ internal static class DispatchCheck
             Assert(Value(verify.GetProperty("assignment").GetProperty("inputs")[0],"result")==marker,"completed task lacked the remote result");
             await Call(lead,"work_finish",new {member=leadKey,taskId="verify",result="validated"},ct:ct);
             Assert(Value(await Call(lead,"plan_status",new {draftId=id},ct:ct),"state")=="complete","execution did not finish");
-            await Until(()=>Task.FromResult(File.ReadAllLines(log).Length==3),ct);
-            string again=File.ReadAllLines(log)[2];
+            string again=(await WaitForCalls(log,3,ct))[2];
             Assert(again.StartsWith("send-message "+chat+" ")&&!again.Contains(ticket),"binding or unique ticket lost");
             await Call(lead,"plan_execute",new {draftId=id,revision=2},ct:ct);
             Assert(File.ReadAllLines(log).Length==3,"completed plan sent again");
