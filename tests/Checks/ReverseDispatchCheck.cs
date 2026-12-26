@@ -39,6 +39,11 @@ internal static class ReverseDispatchCheck
             using var doc=JsonDocument.Parse(line);var rpc=doc.RootElement;
             if (!rpc.TryGetProperty("id",out var id)) continue;
             rpc.TryGetProperty("params",out var p);string? method=rpc.GetProperty("method").GetString();
+            if (method=="model/list" && File.Exists(Path.Combine(data,"pause-models")))
+            {
+                File.WriteAllText(Path.Combine(data,"reading-models"),"");
+                if (!SpinWait.SpinUntil(()=>!File.Exists(Path.Combine(data,"pause-models")),TimeSpan.FromSeconds(12))) return 2;
+            }
             string pageMode=Path.Combine(data,"page-mode");
             if (method is "thread/list" or "model/list" && File.Exists(pageMode))
             {

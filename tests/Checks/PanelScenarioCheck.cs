@@ -6,12 +6,49 @@ using HarnessBridge.Panel;
 
 namespace HarnessBridge.Checks;
 
-// A changing SQLite project and the real WPF polling loop. No host processes or conversations.
+// A changing SQLite project and the real WPF polling loop. Model requests use the local protocol fixture.
 internal static class PanelScenarioCheck
 {
     private static void Check(bool value,string reason)
     {
         if(!value)throw new InvalidOperationException(reason);
+    }
+
+    private static void CheckModelSwitch(PanelScreen screen,string root,string folder)
+    {
+        var hosts=screen.Control<ListBox>("HostPicker");
+        var models=screen.Control<ListBox>("Models");
+        var save=screen.Control<Button>("SaveButton");
+        string? cli=Environment.GetEnvironmentVariable("HARNESSBRIDGE_CODEX_CLI");
+        string? fixture=Environment.GetEnvironmentVariable("HB_TEST_CODEX");
+        string pause=Path.Combine(root,"pause-models");
+        File.WriteAllText(Path.Combine(root,"fixture.json"),System.Text.Json.JsonSerializer.Serialize(new {
+            folder,chat=Guid.NewGuid().ToString(),dedicated=Guid.NewGuid().ToString()}));
+        File.WriteAllText(pause,"");
+        try
+        {
+            Environment.SetEnvironmentVariable("HARNESSBRIDGE_CODEX_CLI",Environment.ProcessPath);
+            Environment.SetEnvironmentVariable("HB_TEST_CODEX",root);
+            hosts.SelectedValue="codex";
+            screen.Wait(()=>File.Exists(Path.Combine(root,"reading-models")));
+            Check(!save.IsEnabled,"save enabled before the host returned a model list");
+            hosts.SelectedValue="pi";
+            File.Delete(pause);
+            Check(models.Items.OfType<CodexModelChoice>().Any(m=>m.Model=="local/strong") && !save.IsEnabled,
+                "switching during a Codex read lost the Pi catalog");
+            hosts.SelectedValue="codex";
+            screen.Wait(()=>save.IsEnabled && models.Items.OfType<CodexModelChoice>().Any(m=>m.Model=="fixture-model"));
+            Check(!models.Items.OfType<CodexModelChoice>().Any(m=>m.Model.StartsWith("local/")),"Pi choices leaked into Codex");
+            hosts.SelectedValue="pi";
+            Check(models.SelectedIndex==-1 && !save.IsEnabled && models.Items.Count==3,
+                "stale selection followed the model read back into Pi");
+        }
+        finally
+        {
+            File.Delete(pause);
+            Environment.SetEnvironmentVariable("HARNESSBRIDGE_CODEX_CLI",cli);
+            Environment.SetEnvironmentVariable("HB_TEST_CODEX",fixture);
+        }
     }
 
     internal static int Run(string root)
@@ -241,6 +278,7 @@ internal static class PanelScenarioCheck
             Check(depths.Items.Count==2 && depths.SelectedIndex==0,"stale effort after model switch");
             screen.Click("ResetModel");screen.Click("SaveButton");
             Check(settings.PiSettings(docs)==InferenceSettings.Inherit,"reset did not remove custom default");
+            CheckModelSwitch(screen,root,docs);
             screen.Control<TabItem>("TasksTab").IsSelected=true;
             search.Text="__no_match__";
             screen.Wait(()=>runs.Items.Count==0 && screen.Text("TitleText").Contains("没有匹配"));
