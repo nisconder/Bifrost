@@ -1,19 +1,12 @@
 namespace HarnessBridge;
 
-internal class SqliteStore
+internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, string pragmas = "PRAGMA synchronous=FULL")
 {
-    private readonly string connectionString;
-    private readonly string setup;
+    private readonly string connectionString = new SqliteConnectionStringBuilder {
+        DataSource = path, DefaultTimeout = timeout,
+        Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate
+    }.ToString();
     protected static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-
-    internal SqliteStore(string path, bool readOnly = false, int timeout = 5, string pragmas = "PRAGMA synchronous=FULL")
-    {
-        connectionString = new SqliteConnectionStringBuilder {
-            DataSource = path, DefaultTimeout = timeout,
-            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate
-        }.ToString();
-        setup = pragmas;
-    }
 
     // Let SQLite handle brief WAL writer contention before the provider's longer retry.
     protected SqliteStore(string directory, string filename, bool readOnly = false)
@@ -23,77 +16,59 @@ internal class SqliteStore
         if (!readOnly) Directory.CreateDirectory(directory);
     }
 
-    private SqliteConnection Open()
-    {
-        var db = new SqliteConnection(connectionString);
-        try
-        {
-            db.Open();
-            using var cmd = db.CreateCommand();
-            cmd.CommandText = setup;
-            cmd.ExecuteNonQuery();
-            return db;
-        }
-        catch { db.Dispose(); throw; }
-    }
+    internal void Initialize(string schema, Action<SqliteTransaction>? migrate = null) =>
+        Run<int>(migrate is null ? null : tx => { migrate(tx); return 0; }, false, "; PRAGMA journal_mode=WAL; " + schema);
 
-    internal void Initialize(string schema, Action<SqliteTransaction>? migrate = null)
+    internal T Read<T>(Func<SqliteTransaction,T> query) => Run(query, true);
+    internal T Write<T>(Func<SqliteTransaction,T> change) => Run(change, false);
+
+    // Schema creation and WAL selection must finish before the migration's write transaction.
+    private T Run<T>(Func<SqliteTransaction,T>? action, bool deferred, string schema = "")
     {
-        using var db = Open();
+        using var db = new SqliteConnection(connectionString);
+        db.Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "PRAGMA journal_mode=WAL; " + schema;
+        cmd.CommandText = pragmas + schema;
         cmd.ExecuteNonQuery();
-        if (migrate is null) return;
-        using var tx = db.BeginTransaction();
-        migrate(tx);
+        if (action is null) return default!;
+        using var tx = db.BeginTransaction(deferred);
+        T result = action(tx);
         tx.Commit();
+        return result;
     }
 
     protected static bool HasSchema(SqliteTransaction tx, string name) =>
-        Scalar(tx, "SELECT 1 FROM sqlite_master WHERE name=$p0", name) is not null;
+        HasRow(tx, "SELECT 1 FROM sqlite_master WHERE name=$p0", name);
 
     protected static bool HasColumn(SqliteTransaction tx, string table, string column) =>
-        Scalar(tx, "SELECT 1 FROM pragma_table_info($p0) WHERE name=$p1", table, column) is not null;
+        HasRow(tx, "SELECT 1 FROM pragma_table_info($p0) WHERE name=$p1", table, column);
 
     internal static string? Optional(SqliteDataReader r, int i) => r.IsDBNull(i) ? null : r.GetString(i);
 
-    internal T InTransaction<T>(Func<SqliteTransaction, T> action, bool readOnly = false)
+    private static T Query<T>(SqliteTransaction tx, string sql, object?[] args, Func<SqliteCommand,T> run)
     {
-        using var db = Open();
-        using var tx = db.BeginTransaction(deferred: readOnly);
-        T value = action(tx);
-        tx.Commit();
-        return value;
-    }
-
-    private static SqliteCommand Query(SqliteTransaction tx, string sql, params object?[] args)
-    {
-        var cmd = tx.Connection!.CreateCommand();
+        using var cmd = tx.Connection!.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = sql;
         for (int i = 0; i < args.Length; i++) cmd.Parameters.AddWithValue("$p" + i, args[i] ?? DBNull.Value);
-        return cmd;
+        return run(cmd);
     }
 
-    internal static int Execute(SqliteTransaction tx, string sql, params object?[] args)
-    {
-        using var cmd = Query(tx, sql, args);
-        return cmd.ExecuteNonQuery();
-    }
+    internal static int Execute(SqliteTransaction tx, string sql, params object?[] args) =>
+        Query(tx, sql, args, cmd => cmd.ExecuteNonQuery());
 
-    internal static object? Scalar(SqliteTransaction tx, string sql, params object?[] args)
-    {
-        using var cmd = Query(tx, sql, args);
-        object? result = cmd.ExecuteScalar();
-        return result is DBNull ? null : result;
-    }
+    internal static object? Scalar(SqliteTransaction tx, string sql, params object?[] args) =>
+        Query(tx, sql, args, cmd => cmd.ExecuteScalar()) is { } value and not DBNull ? value : null;
 
-    internal static List<T> Select<T>(SqliteTransaction tx, string sql, Func<SqliteDataReader,T> read, params object?[] args)
-    {
-        using var cmd = Query(tx, sql, args);
-        using var reader = cmd.ExecuteReader();
-        var results = new List<T>();
-        while (reader.Read()) results.Add(read(reader));
-        return results;
-    }
+    internal static bool HasRow(SqliteTransaction tx, string sql, params object?[] args) =>
+        Scalar(tx, sql, args) is not null;
+
+    internal static List<T> Select<T>(SqliteTransaction tx, string sql, Func<SqliteDataReader,T> read, params object?[] args) =>
+        Query(tx, sql, args, cmd =>
+        {
+            using var reader = cmd.ExecuteReader();
+            var results = new List<T>();
+            while (reader.Read()) results.Add(read(reader));
+            return results;
+        });
 }

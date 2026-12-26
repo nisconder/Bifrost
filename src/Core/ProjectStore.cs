@@ -62,9 +62,9 @@ internal sealed partial class ProjectStore : SqliteStore
         return seq;
     }
 
-    internal string Join(string name, string host, ProjectRoute route,string? project=null) => InTransaction(tx =>
+    internal string Join(string name, string host, ProjectRoute route,string? project=null) => Write(tx =>
     {
-        RejectStateIf(Scalar(tx,"SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1",name,host) is not null, "这个成员已在批准的分工中绑定到其他宿主。");
+        RejectStateIf(HasRow(tx,"SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1",name,host), "这个成员已在批准的分工中绑定到其他宿主。");
         Execute(tx, "INSERT INTO members(name,host,token) VALUES($p0,$p1,$p2) ON CONFLICT(name) DO NOTHING",
             name, host, Convert.ToHexString(RandomNumberGenerator.GetBytes(24)));
         string token = (string?)Scalar(tx, "SELECT token FROM members WHERE name=$p0 AND host=$p1", name, host)
@@ -75,42 +75,42 @@ internal sealed partial class ProjectStore : SqliteStore
         return token;
     });
 
-    internal string Identify(string token, string host) => InTransaction(tx =>
+    internal string Identify(string token, string host) => Read(tx =>
         (string?)Scalar(tx, "SELECT name FROM members WHERE token=$p0 AND host=$p1", token, host)
-        ?? throw new ArgumentException("此成员句柄与当前项目或宿主不匹配。"), true);
+        ?? throw new ArgumentException("此成员句柄与当前项目或宿主不匹配。"));
 
-    internal bool HasMember(string agent,string host) => InTransaction(tx =>
-        Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 AND host=$p1",agent,host) is not null,true);
-    internal string? MemberHost(string name)=>InTransaction(tx=>(string?)Scalar(tx,"SELECT host FROM members WHERE name=$p0",name),true);
+    internal bool HasMember(string agent,string host) => Read(tx =>
+        HasRow(tx,"SELECT 1 FROM members WHERE name=$p0 AND host=$p1",agent,host));
+    internal string? MemberHost(string name)=>Read(tx=>(string?)Scalar(tx,"SELECT host FROM members WHERE name=$p0",name));
     private static void Contact(SqliteTransaction tx,string name)=>Execute(tx,"INSERT INTO worker_contact(name,seen) VALUES($p0,$p1) ON CONFLICT(name) DO UPDATE SET seen=excluded.seen",name,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-    internal bool HasLiveReader(string name,long idleSince=0)=>InTransaction(tx=>Scalar(tx,
+    internal bool HasLiveReader(string name,long idleSince=0)=>Read(tx=>HasRow(tx,
         "SELECT 1 FROM worker_contact WHERE name=$p0 AND seen>=$p1 AND seen>$p2",name,
-        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-10_000,idleSince) is not null,true);
+        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-10_000,idleSince));
 
     private static void Attach(SqliteTransaction tx, string name, ProjectRoute route) => Execute(tx,
         "UPDATE members SET port=$p1,instance=$p2,wake_token=$p3 WHERE name=$p0", name, route.Port, route.Instance, route.Token);
-    internal void Attach(string name, ProjectRoute route) => InTransaction(tx => { Attach(tx,name,route); return true; });
-    internal void Detach(string instance) => InTransaction(tx => Execute(tx,
+    internal void Attach(string name, ProjectRoute route) => Write(tx => { Attach(tx,name,route); return true; });
+    internal void Detach(string instance) => Write(tx => Execute(tx,
         "UPDATE members SET port=NULL,instance=NULL,wake_token=NULL WHERE instance=$p0",instance));
-    internal List<ProjectRoute> Routes() => InTransaction(tx =>
+    internal List<ProjectRoute> Routes() => Read(tx =>
         Select(tx, "SELECT DISTINCT port,instance,wake_token FROM members WHERE port IS NOT NULL",
-            r => new ProjectRoute(r.GetInt32(0),r.GetString(1),r.GetString(2))), true);
+            r => new ProjectRoute(r.GetInt32(0),r.GetString(1),r.GetString(2))));
 
     private static ProjectPlan? Plan(SqliteTransaction tx) => Select(tx, "SELECT owner,body,context FROM plan WHERE id=1",
         r => new ProjectPlan(r.GetString(0),r.GetString(1),r.GetString(2))).SingleOrDefault();
     private static ProjectPlan RequirePlan(SqliteTransaction tx) => Plan(tx) ?? throw new InvalidOperationException("请先发布已经确定的计划。");
 
-    internal string? RegisteredName() => InTransaction(tx=>(string?)Scalar(tx,"SELECT name FROM board_identity WHERE id=1"),true);
+    internal string? RegisteredName() => Read(tx=>(string?)Scalar(tx,"SELECT name FROM board_identity WHERE id=1"));
     internal string BoardName() => RegisteredName() ?? throw new InvalidOperationException("请在本聊天用原 project 和 agent 恢复 project_join 后重试。");
-    internal List<string> UnfinishedOwners() => InTransaction(tx=>Select(tx,"SELECT DISTINCT assignee FROM tasks WHERE state!='done'",r=>r.GetString(0)),true);
+    internal List<string> UnfinishedOwners() => Read(tx=>Select(tx,"SELECT DISTINCT assignee FROM tasks WHERE state!='done'",r=>r.GetString(0)));
 
-    internal (ProjectPlan Plan,WorkItem[] Tasks) PublishedBy(string host) => InTransaction(tx=>
+    internal (ProjectPlan Plan,WorkItem[] Tasks) PublishedBy(string host) => Read(tx=>
     {
         var plan=RequirePlan(tx);
-        RejectStateIf(Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 AND host=$p1",plan.Owner,host) is null, "只能从原计划负责人的宿主恢复已发布项目的派工。");
+        RejectStateIf(!HasRow(tx,"SELECT 1 FROM members WHERE name=$p0 AND host=$p1",plan.Owner,host), "只能从原计划负责人的宿主恢复已发布项目的派工。");
         var original=(string)Scalar(tx,"SELECT original_tasks FROM plan WHERE id=1")!;
         return (plan,JsonSerializer.Deserialize<WorkItem[]>(original)!);
-    },true);
+    });
 
     private static WorkItem Normalize(WorkItem? item)
     {
@@ -153,11 +153,11 @@ internal sealed partial class ProjectStore : SqliteStore
         Body(plan); Body(context);
         var normalized = ValidateTasks(tasks);
         string original = JsonSerializer.Serialize(normalized);
-        return InTransaction(tx =>
+        return Write(tx =>
         {
             if (hosts is not null) foreach (var (name,host) in hosts)
             {
-                RejectStateIf(Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 AND host!=$p1 UNION ALL SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1",name,host) is not null,
+                RejectStateIf(HasRow(tx,"SELECT 1 FROM members WHERE name=$p0 AND host!=$p1 UNION ALL SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1",name,host),
                     "已登记成员的宿主与获批分工不一致。");
                 Execute(tx,"INSERT OR IGNORE INTO planned_hosts(name,host) VALUES($p0,$p1)",name,host);
             }
@@ -178,7 +178,7 @@ internal sealed partial class ProjectStore : SqliteStore
     internal string Assign(string actor, WorkItem task)
     {
         var item = Normalize(task);
-        return InTransaction(tx =>
+        return Write(tx =>
         {
             RequirePlan(tx);
             var previous = Status(tx,item.Id);
@@ -191,13 +191,13 @@ internal sealed partial class ProjectStore : SqliteStore
                 return item.Id;
             }
             foreach (string need in item.DependsOn!)
-                RejectInputIf(Scalar(tx,"SELECT 1 FROM tasks WHERE id=$p0",need) is null, "补充任务的依赖必须是已有任务。");
+                RejectInputIf(!HasRow(tx,"SELECT 1 FROM tasks WHERE id=$p0",need), "补充任务的依赖必须是已有任务。");
             InsertTask(tx,item,actor);
             LinkTask(tx,item,actor);
             return item.Id;
         });
     }
 
-    internal string? CoordinatedProject(string actor)=>InTransaction(tx=>(string?)Scalar(tx,
-        "SELECT b.name FROM board_identity b JOIN plan p ON b.id=p.id WHERE p.owner=$p0",actor),true);
+    internal string? CoordinatedProject(string actor)=>Read(tx=>(string?)Scalar(tx,
+        "SELECT b.name FROM board_identity b JOIN plan p ON b.id=p.id WHERE p.owner=$p0",actor));
 }

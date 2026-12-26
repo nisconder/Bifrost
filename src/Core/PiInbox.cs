@@ -5,7 +5,7 @@ namespace HarnessBridge;
 internal sealed partial class ProjectStore
 {
     // Follow Next's ordering, including a previous claim. A claim alone is not another dispatch.
-    internal ReadySignal? PiReady(string agent) => InTransaction(tx => Select(tx, """
+    internal ReadySignal? PiReady(string agent) => Read(tx => Select(tx, """
         WITH ready AS (
             SELECT t.id FROM tasks t
             WHERE t.assignee=$p0 AND (t.state='running' OR (t.state='queued' AND NOT EXISTS (
@@ -21,7 +21,7 @@ internal sealed partial class ProjectStore
             WHERE e.kind='question' AND e.recipient=$p0 AND q.answer IS NULL
         )
         SELECT task,seq FROM signals ORDER BY priority,seq DESC LIMIT 1
-        """, r=>new ReadySignal(r.GetString(0),r.GetInt64(1)),agent).SingleOrDefault(),true);
+        """, r=>new ReadySignal(r.GetString(0),r.GetInt64(1)),agent).SingleOrDefault());
 }
 
 internal sealed partial class DispatchCatalog
@@ -54,10 +54,10 @@ internal sealed partial class DispatchCatalog
                 draft.Content.Targets.Any(t=>t.Agent==offer.Agent && t.ConversationId==link.Chat) &&
                 PiWork(draft,offer.Agent) is {} notice) yield return notice;
         }
-        var plans=InTransaction(tx=>Select(tx,"""
+        var plans=Read(tx=>Select(tx,"""
             SELECT id FROM drafts WHERE state IN ('running','complete') AND workspace=$p0
             AND json_extract(spec,'$.PiCoordinatorSession')=$p1 ORDER BY created
-            """,r=>r.GetString(0),FolderKey(link.Workspace),link.Chat),true);
+            """,r=>r.GetString(0),FolderKey(link.Workspace),link.Chat));
         foreach (var id in plans)
         {
             var draft=ReadDraft(id);
@@ -70,10 +70,10 @@ internal sealed partial class DispatchCatalog
         }
     }
 
-    internal bool PiCoordinating(PiConnection link) => InTransaction(tx=>Scalar(tx,"""
+    internal bool PiCoordinating(PiConnection link) => Read(tx=>HasRow(tx,"""
         SELECT 1 FROM drafts WHERE workspace=$p0 AND state IN ('approved','running')
         AND json_extract(spec,'$.PiCoordinatorSession')=$p1 LIMIT 1
-        """,FolderKey(link.Workspace),link.Chat) is not null,true);
+        """,FolderKey(link.Workspace),link.Chat));
 }
 
 // This channel only signals approved work. Membership, claims and deliveries still go through MCP.

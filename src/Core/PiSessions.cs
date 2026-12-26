@@ -105,8 +105,8 @@ internal sealed class PiSessions : SqliteStore
     {
         if (!File.Exists(Path.Combine(root, FileName))) return [];
         var reader = new PiSessions(root, true);
-        return reader.InTransaction(tx => !HasSchema(tx,"sessions")
-            ? [] : Select(tx, "SELECT " + Columns + " FROM sessions WHERE folder=$p0 ORDER BY seen DESC", Decode, Folder(folder)), true);
+        return reader.Read(tx => !HasSchema(tx,"sessions")
+            ? [] : Select(tx, "SELECT " + Columns + " FROM sessions WHERE folder=$p0 ORDER BY seen DESC", Decode, Folder(folder)));
     }
 
     internal static TargetChoice Target(string root, string folder, string agent, string? requested = null)
@@ -130,11 +130,11 @@ internal sealed class PiSessions : SqliteStore
         InFolder(root,folder).Any(s=>s.Chat==chat && s.Online);
 
     internal static bool Owns(string root,PiConnection link) => File.Exists(Path.Combine(root,FileName)) &&
-        new PiSessions(root,true).InTransaction(tx=>Scalar(tx,"""
+        new PiSessions(root,true).Read(tx=>HasRow(tx,"""
             SELECT 1 FROM sessions WHERE folder=$p0 AND chat=$p1 AND instance=$p2 AND seen>=$p3
-            """,Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"),Now-LiveMs) is not null,true);
+            """,Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"),Now-LiveMs));
 
-    internal bool Connect(PiConnection link, string model, string effort, bool busy) => InTransaction(tx =>
+    internal bool Connect(PiConnection link, string model, string effort, bool busy) => Write(tx =>
         Execute(tx, """
             INSERT INTO sessions(folder,chat,instance,state,seen,model,effort)
             VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6)
@@ -143,17 +143,17 @@ internal sealed class PiSessions : SqliteStore
             WHERE sessions.instance IS NULL OR sessions.instance=excluded.instance OR sessions.seen<$p7
             """, Folder(link.Workspace), link.Chat, link.Pipe.ToString("N"), busy ? "busy" : "ready", Now, model, effort, Now - LiveMs) == 1);
 
-    internal bool Pulse(PiConnection link, bool busy, string model, string effort) => InTransaction(tx =>
+    internal bool Pulse(PiConnection link, bool busy, string model, string effort) => Write(tx =>
         Execute(tx, """
             UPDATE sessions SET state=$p3,seen=$p4,model=$p5,effort=$p6
             WHERE folder=$p0 AND chat=$p1 AND instance=$p2
             """, Folder(link.Workspace), link.Chat, link.Pipe.ToString("N"), busy ? "busy" : "ready", Now, model, effort) == 1);
 
-    internal void Disconnect(PiConnection link) => InTransaction(tx =>
+    internal void Disconnect(PiConnection link) => Write(tx =>
         Execute(tx, "UPDATE sessions SET instance=NULL,state='offline',seen=$p3 WHERE folder=$p0 AND chat=$p1 AND instance=$p2",
             Folder(link.Workspace), link.Chat, link.Pipe.ToString("N"), Now));
 
-    internal bool ReserveLaunch(string folder, string chat, bool retry) => InTransaction(tx =>
+    internal bool ReserveLaunch(string folder, string chat, bool retry) => Write(tx =>
         Execute(tx, """
             INSERT INTO sessions(folder,chat,state,seen) VALUES($p0,$p1,'starting',$p2)
             ON CONFLICT(folder,chat) DO UPDATE SET instance=NULL,state='starting',seen=excluded.seen,issue=NULL
@@ -161,7 +161,7 @@ internal sealed class PiSessions : SqliteStore
                 OR ($p4=1 AND (sessions.state='error' OR (sessions.state='starting' AND sessions.seen<$p5)))
             """, Folder(folder), chat, Now, Now - LiveMs, retry ? 1 : 0, Now - LaunchMs) == 1);
 
-    internal void LaunchFailed(string folder, string chat, string issue) => InTransaction(tx =>
+    internal void LaunchFailed(string folder, string chat, string issue) => Write(tx =>
         Execute(tx, "UPDATE sessions SET state='error',issue=$p2,seen=$p3 WHERE folder=$p0 AND chat=$p1 AND state='starting'",
             Folder(folder), chat, issue, Now));
 
@@ -171,34 +171,34 @@ internal sealed class PiSessions : SqliteStore
                 m.Efforts is {Length:>0 and <=20} &&
                 m.Efforts.All(e=>e is {Length:>0 and <=32} && e.All(char.IsAsciiLetterOrDigit)))
             .DistinctBy(m=>m.Id).Take(4096).ToList();
-        InTransaction(tx=>Execute(tx,"INSERT OR REPLACE INTO model_lists VALUES($p0,$p1,$p2,$p3)",
+        Write(tx=>Execute(tx,"INSERT OR REPLACE INTO model_lists VALUES($p0,$p1,$p2,$p3)",
             Folder(link.Workspace),link.Chat,Now,JsonSerializer.Serialize(models)));
     }
 
     internal static List<PiModel> Models(string root,string workspace)
     {
         if (!File.Exists(Path.Combine(root,FileName))) return [];
-        return new PiSessions(root,true).InTransaction<List<PiModel>>(tx=>
+        return new PiSessions(root,true).Read<List<PiModel>>(tx=>
             HasSchema(tx,"model_lists") &&
             Scalar(tx,"SELECT choices FROM model_lists WHERE folder=$p0 ORDER BY at DESC LIMIT 1",Folder(workspace)) is string json
-            ? JsonSerializer.Deserialize<List<PiModel>>(json)??[] : [],true);
+            ? JsonSerializer.Deserialize<List<PiModel>>(json)??[] : []);
     }
 
     internal static InferenceSettings Settings(string root,string workspace)
     {
         if (!File.Exists(Path.Combine(root,FileName))) return InferenceSettings.Inherit;
-        return new PiSessions(root,true).InTransaction(tx=>
+        return new PiSessions(root,true).Read(tx=>
             !HasSchema(tx,"preferences") ? InferenceSettings.Inherit :
             Select(tx,"SELECT model,effort FROM preferences WHERE folder=$p0",
                 r=>new InferenceSettings(Optional(r,0),Optional(r,1)),Folder(workspace))
-                .SingleOrDefault()??InferenceSettings.Inherit,true);
+                .SingleOrDefault()??InferenceSettings.Inherit);
     }
 
-    internal void SaveSettings(string folder,InferenceSettings value) => InTransaction(tx=>
+    internal void SaveSettings(string folder,InferenceSettings value) => Write(tx=>
         value==InferenceSettings.Inherit ? Execute(tx,"DELETE FROM preferences WHERE folder=$p0",Folder(folder)) :
         Execute(tx,"INSERT OR REPLACE INTO preferences VALUES($p0,$p1,$p2)",Folder(folder),value.Model,value.Effort));
 
-    internal void Refused(PiNotice notice,string? reason) => InTransaction(tx=>Execute(tx,
+    internal void Refused(PiNotice notice,string? reason) => Write(tx=>Execute(tx,
         "INSERT OR REPLACE INTO refusals VALUES($p0,$p1,$p2,$p3,$p4,$p5)",
         notice.Origin,notice.Draft,notice.Agent,notice.Task,notice.Signal,reason switch
         {
@@ -209,33 +209,33 @@ internal sealed class PiSessions : SqliteStore
             _=>"Pi 未能应用指定设置，尚未投递。请核对原会话。"
         }));
 
-    internal bool HasNotice(PiNotice notice) => InTransaction(tx =>
-        Scalar(tx, """
+    internal bool HasNotice(PiNotice notice) => Read(tx =>
+        HasRow(tx, """
             SELECT 1 FROM notices WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4
             UNION ALL SELECT 1 FROM refusals WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4
             """,
-            notice.Origin, notice.Draft, notice.Agent, notice.Signal, notice.Task) is not null, true);
+            notice.Origin, notice.Draft, notice.Agent, notice.Signal, notice.Task));
 
     internal static void ObserveReturn(string root,string project,long sequence) =>
-        new PiSessions(root).InTransaction(tx=>Execute(tx,"""
+        new PiSessions(root).Write(tx=>Execute(tx,"""
             INSERT INTO read_returns(project,seq) VALUES($p0,$p1)
             ON CONFLICT(project) DO UPDATE SET seq=MAX(seq,excluded.seq)
             """,project,sequence));
 
-    internal bool ReturnSeen(string project,long sequence) => InTransaction(tx=>
-        Scalar(tx,"SELECT 1 FROM read_returns WHERE project=$p0 AND seq>=$p1",project,sequence) is not null,true);
+    internal bool ReturnSeen(string project,long sequence) => Read(tx=>
+        HasRow(tx,"SELECT 1 FROM read_returns WHERE project=$p0 AND seq>=$p1",project,sequence));
 
-    internal void Accepted(PiNotice notice, PiConnection link, string model, string effort, string? workspace=null) => InTransaction(tx =>
+    internal void Accepted(PiNotice notice, PiConnection link, string model, string effort, string? workspace=null) => Write(tx =>
         Execute(tx, """
             INSERT OR IGNORE INTO notices(origin,draft,agent,signal,task,chat,at,model,effort,workspace)
             VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9)
             """, notice.Origin, notice.Draft, notice.Agent, notice.Signal, notice.Task, link.Chat, Now, model, effort, workspace));
 
-    internal void Interrupted(PiNotice notice, string issue) => InTransaction(tx =>
+    internal void Interrupted(PiNotice notice, string issue) => Write(tx =>
         Execute(tx, "UPDATE notices SET issue=$p5 WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4",
             notice.Origin, notice.Draft, notice.Agent, notice.Signal, notice.Task, issue));
 
-    internal void Retry(PiNotice notice,string folder,string chat) => InTransaction(tx =>
+    internal void Retry(PiNotice notice,string folder,string chat) => Write(tx =>
     {
         Execute(tx,"DELETE FROM refusals WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4",
             notice.Origin,notice.Draft,notice.Agent,notice.Signal,notice.Task);
@@ -256,7 +256,7 @@ internal sealed class PiSessions : SqliteStore
         var view=delivery with { ConversationId=chat,Pi=route };
         if (!File.Exists(Path.Combine(root,FileName))) return view;
         var db=new PiSessions(root,true);
-        var receipts=db.InTransaction<List<PiReceipt>>(tx=>
+        var receipts=db.Read<List<PiReceipt>>(tx=>
         {
             if (!HasSchema(tx,"notices")) return [];
             // Viewing a pre-upgrade database must not migrate it or invent a workspace receipt.
@@ -268,7 +268,7 @@ internal sealed class PiSessions : SqliteStore
                 Optional(r,3),Optional(r,4),Optional(r,5))
                 { ReportedWorkspace=Optional(r,6) },
                 origin,draft.DraftId,delivery.Agent,chat);
-        },true);
+        });
         var own=tasks?.Where(t=>t.Task.Assignee==delivery.Agent).ToList()??[];
         // Retain the initial handoff for the timeline. A reply, new dependency or rework needs a new receipt.
         var active=own.FirstOrDefault(t=>t.Task.Id==signal?.Task && t.State is "queued" or "running")
@@ -279,12 +279,12 @@ internal sealed class PiSessions : SqliteStore
             .GroupBy(r=>r.Task).Where(g=>g.Key!=active?.Task.Id || g.First().Signal>=boundary)
             .ToDictionary(g=>g.Key,g=>g.First() with { FirstAt=g.Skip(1).LastOrDefault()?.At });
         var receipt=active is null?receipts.FirstOrDefault():latest.GetValueOrDefault(active.Task.Id);
-        string? refusal=active is null?null:db.InTransaction(tx=>
+        string? refusal=active is null?null:db.Read(tx=>
             !HasSchema(tx,"refusals") ? null :
             Scalar(tx,"""
                 SELECT reason FROM refusals WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND task=$p3
                 AND signal>=$p4 ORDER BY signal DESC LIMIT 1
-                """,origin,draft.DraftId,delivery.Agent,active.Task.Id,boundary) as string,true);
+                """,origin,draft.DraftId,delivery.Agent,active.Task.Id,boundary) as string);
         return view with {
             Pi=route with { Receipts=latest, RefusedTask=refusal is null?null:active?.Task.Id },
             State=refusal is not null?"settings_blocked":active?.State=="queued" ? (receipt is null?"awaiting_join":"sent") : view.State,

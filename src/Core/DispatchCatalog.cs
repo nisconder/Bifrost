@@ -153,9 +153,9 @@ internal sealed partial class DispatchCatalog : SqliteStore
         Execute(migration,"CREATE INDEX IF NOT EXISTS drafts_workspace ON drafts(workspace,created)");
     }
 
-    internal bool CheckManagedJoin(string id,string agent,string host,PiConnection? pi=null) => InTransaction(tx =>
+    internal bool CheckManagedJoin(string id,string agent,string host,PiConnection? pi=null) => Read(tx =>
     {
-        if (Scalar(tx,"SELECT 1 FROM drafts WHERE id=$p0",id) is null) return false;
+        if (!HasRow(tx,"SELECT 1 FROM drafts WHERE id=$p0",id)) return false;
         var draft=ReadDraft(tx,id);
         if (draft.Content.PublishedBoard) return false;
         RejectStateIf(draft.State is "draft" or "approved", "工作项尚未发布，成员需等待确认派工完成。");
@@ -163,16 +163,16 @@ internal sealed partial class DispatchCatalog : SqliteStore
         RejectStateIf(expected is not null && expected!=host, "这个成员已在批准的计划中绑定到其他宿主。");
         RejectStateIf(host=="pi" && !MatchesPi(draft,agent,pi), "请由本工程绑定的 Pi 会话处理该任务。");
         return true;
-    },true);
+    });
 
-    internal List<(string Draft,string Agent)> Offers(string folder,string host,string? agent) => InTransaction(tx=>Select(tx,"""
+    internal List<(string Draft,string Agent)> Offers(string folder,string host,string? agent) => Read(tx=>Select(tx,"""
         SELECT d.id,w.agent FROM wakes w JOIN drafts d ON d.id=w.draft
         WHERE d.workspace=$p0 AND d.state='running' AND w.chat=('mcp:' || $p1 || ':' || w.agent)
           AND w.state IN ('awaiting_join','started') AND ($p2 IS NULL OR w.agent=$p2)
         ORDER BY d.created,w.rowid
-        """,r=>(r.GetString(0),r.GetString(1)),FolderKey(folder),host,agent),true);
+        """,r=>(r.GetString(0),r.GetString(1)),FolderKey(folder),host,agent));
 
-    internal void JoinedOffer(string id,string agent) => InTransaction(tx=>Execute(tx,
+    internal void JoinedOffer(string id,string agent) => Write(tx=>Execute(tx,
         "UPDATE wakes SET state='started',touched=$p2 WHERE draft=$p0 AND agent=$p1 AND state='awaiting_join'",id,agent,Now));
     private static string Id(string? id)
     {
@@ -200,7 +200,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
             r.GetString(1),JsonSerializer.Deserialize<DraftContent>(r.GetString(2))!),canonical).SingleOrDefault()
             ?? throw new ArgumentException("找不到此草案。");
     }
-    internal PlanProposal ReadDraft(string id) => InTransaction(tx => ReadDraft(tx,id),true);
+    internal PlanProposal ReadDraft(string id) => Read(tx => ReadDraft(tx,id));
 
     internal static string? NormalizeEffort(string value)
     {
@@ -211,7 +211,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
         return effort;
     }
 
-    internal void ReportSettings(string ticket,string? model,string? effort) => InTransaction(tx=>
+    internal void ReportSettings(string ticket,string? model,string? effort) => Write(tx=>
     {
         if (model is null) Execute(tx,"DELETE FROM codex_models WHERE ticket=$p0",ticket);
         else Execute(tx,"INSERT OR REPLACE INTO codex_models(ticket,model) VALUES($p0,$p1)",ticket,model);
@@ -243,7 +243,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
             RejectInputIf(!provided.TryAdd(t.Agent,target), "同一成员有多个目标。");
         }
         RejectInputIf((draftId is null) != (baseRevision is null), "修订时请同时提供 draftId 和 baseRevision。");
-        return InTransaction(tx =>
+        return Write(tx =>
         {
             var prior = draftId is null ? null : ReadDraft(tx,draftId);
             RejectStateIf(prior is not null && prior.Content.PiCoordinatorSession!=pi?.Chat, "请在最初发起派工的会话中修订计划。");
@@ -318,7 +318,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
         });
     }
 
-    internal PlanProposal Approve(string id,int revision) => InTransaction(tx =>
+    internal PlanProposal Approve(string id,int revision) => Write(tx =>
     {
         var draft = ReadDraft(tx,id);
         RejectStateIf(draft.Revision != revision, "确认版本已过期，请重新展示当前版本再执行。");
@@ -352,7 +352,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
         var hosts=spec.Targets.ToDictionary(t=>t.Agent,t=>t.Host);
         hosts.Add(spec.Coordinator,spec.CoordinatorHost);
         Board(draft).Publish(spec.Coordinator,spec.Plan,spec.Context,spec.Tasks,hosts);
-        bool published=InTransaction(tx =>
+        bool published=Write(tx =>
         {
             if (Execute(tx,"UPDATE drafts SET state='running' WHERE id=$p0 AND state='approved'",draft.DraftId) == 0) return false;
             if (spec.WorkspaceAccess=="workspace-write")
@@ -374,10 +374,10 @@ internal sealed partial class DispatchCatalog : SqliteStore
     internal void Reconcile(PiConnection? pi=null)
     {
         if (pi is null) AuditClosed();
-        var pending = InTransaction(tx => Select(tx,"""
+        var pending = Read(tx => Select(tx,"""
             SELECT id FROM drafts WHERE state IN ('approved','running') AND
             ($p0 IS NULL OR (workspace=$p0 AND json_extract(spec,'$.PiCoordinatorSession')=$p1)) ORDER BY created
-            """,r => r.GetString(0),pi is null?null:FolderKey(pi.Workspace),pi?.Chat),true);
+            """,r => r.GetString(0),pi is null?null:FolderKey(pi.Workspace),pi?.Chat));
         foreach (var id in pending)
         {
             var draft = ReadDraft(id);
@@ -386,11 +386,11 @@ internal sealed partial class DispatchCatalog : SqliteStore
             {
                 var board = Board(draft);
                 ReopenPending(draft,board);
-                var unconfirmed=InTransaction(tx => Select(tx,"SELECT agent FROM wakes WHERE draft=$p0 AND (state='awaiting_join' OR (attempts>0 AND state IN ('sending','sent','uncertain'))) AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=wakes.ticket AND c.state IN ('queued','sending'))",
-                    r=>r.GetString(0),id),true);
+                var unconfirmed=Read(tx => Select(tx,"SELECT agent FROM wakes WHERE draft=$p0 AND (state='awaiting_join' OR (attempts>0 AND state IN ('sending','sent','uncertain'))) AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=wakes.ticket AND c.state IN ('queued','sending'))",
+                    r=>r.GetString(0),id));
                 foreach (string agent in unconfirmed)
                     if (board.HasMember(agent,draft.Content.Targets.Single(t=>t.Agent==agent).Host))
-                        InTransaction(tx=>Execute(tx,"UPDATE wakes SET state='started',detail=NULL WHERE draft=$p0 AND agent=$p1 AND state IN ('awaiting_join','sending','sent','uncertain')",id,agent));
+                        Write(tx=>Execute(tx,"UPDATE wakes SET state='started',detail=NULL WHERE draft=$p0 AND agent=$p1 AND state IN ('awaiting_join','sending','sent','uncertain')",id,agent));
                 ReconcileContinuations(draft,board);
                 if (board.Finished() && board.DispatchWork(draft.Content).Item2.AllSubmittedByOwners) Complete(id,board);
             }
@@ -404,7 +404,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
 
     private void Complete(string id,ProjectStore board)
     {
-        bool closed=InTransaction(tx =>
+        bool closed=Write(tx =>
         {
             if (!board.Finished() || Execute(tx,"UPDATE drafts SET state='complete' WHERE id=$p0 AND state='running'",id)==0) return false;
             if (Origin=="antigravity") ScheduleFinalReturn(tx,id);
@@ -436,7 +436,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 else if (tasks.Any(t=>t.State!="done")) ReopenPending(draft,board);
             }
         }
-        var progress = InTransaction(tx =>
+        var progress = Read(tx =>
         {
             var view = ReadDraft(tx,id);
             if (view.State=="complete" && tasks?.Any(t=>t.State!="done")==true) view=view with {State="running"};
@@ -495,7 +495,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
                     CoordinatorConversationId=view.Content.PiCoordinatorSession is {} piChat?piChat:
                     !HasSchema(tx,"coordinator_returns")?null:
                     (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",view.DraftId) };
-        },true);
+        });
         if (board is null && progress.State is ("running" or "complete")) return Status(id,readOnly);
         // Older sidecars can dispatch a queued continuation but do not write its receipt table.
         // A read-only status query can still prove consumption from the original work claim.
@@ -524,16 +524,16 @@ internal sealed partial class DispatchCatalog : SqliteStore
         DispatchSignal.Notify(root, DispatchChannel.Progress);
     }
 
-    internal bool ContainsPlan(string id) => InTransaction(tx=>Scalar(tx,"SELECT 1 FROM drafts WHERE id=$p0",Id(id)) is not null,true);
+    internal bool ContainsPlan(string id) => Read(tx=>HasRow(tx,"SELECT 1 FROM drafts WHERE id=$p0",Id(id)));
 
     internal List<WorkspaceRun> Runs(string workspace,string? piChat=null)
     {
         string key=FolderKey(Folder(workspace));
-        return InTransaction(tx=>Select(tx,"""
+        return Read(tx=>Select(tx,"""
             SELECT id,json_extract(spec,'$.Project'),revision,state,created FROM drafts
             WHERE workspace=$p0 AND (json_extract(spec,'$.PiCoordinatorSession') IS $p1)
             ORDER BY created DESC,rowid DESC LIMIT 20
             """,r=>new WorkspaceRun(r.GetString(0),r.GetString(1),r.GetInt32(2),r.GetString(3),
-                DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4))),key,piChat),true);
+                DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4))),key,piChat));
     }
 }

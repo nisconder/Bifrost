@@ -7,35 +7,35 @@ public static class GrokDesktopHook
     private sealed class Registrations(string root,bool readOnly=false) : SqliteStore(root,"grok-listeners.sqlite",readOnly)
     {
         internal void Register(string folder,string server,string agent,string chat) =>
-            InTransaction(tx=>
+            Write(tx=>
             {
                 Execute(tx,"CREATE TABLE IF NOT EXISTS listener(folder TEXT,server TEXT,agent TEXT,chat TEXT,PRIMARY KEY(folder,server,agent))");
                 Execute(tx,"CREATE TABLE IF NOT EXISTS offered(folder TEXT,server TEXT,agent TEXT,chat TEXT,generation TEXT,signal TEXT,prompt TEXT,at INTEGER,PRIMARY KEY(folder,server,agent,signal),UNIQUE(chat,generation,folder,server,agent))");
                 return Execute(tx,"INSERT OR REPLACE INTO listener VALUES($p0,$p1,$p2,$p3)",folder,server,agent,chat);
             });
 
-        internal bool Enter(string folder,string server,string agent,string chat,string generation) => InTransaction(tx=>
+        internal bool Enter(string folder,string server,string agent,string chat,string generation) => Write(tx=>
         {
             if ((string?)Scalar(tx,"SELECT chat FROM listener WHERE folder=$p0 AND server=$p1 AND agent=$p2",folder,server,agent)!=chat) return false;
             Execute(tx,"CREATE TABLE IF NOT EXISTS standby(folder TEXT,server TEXT,agent TEXT,chat TEXT,generation TEXT,seen INTEGER,PRIMARY KEY(folder,server,agent))");
             return Execute(tx,"INSERT OR REPLACE INTO standby VALUES($p0,$p1,$p2,$p3,$p4,$p5)",folder,server,agent,chat,generation,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())==1;
         });
-        internal bool Pulse(string folder,string server,string agent,string chat,string generation)=>InTransaction(tx=>
+        internal bool Pulse(string folder,string server,string agent,string chat,string generation)=>Write(tx=>
             Execute(tx,"UPDATE standby SET seen=$p5 WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND chat=$p3 AND generation=$p4 AND EXISTS(SELECT 1 FROM listener l WHERE l.folder=standby.folder AND l.server=standby.server AND l.agent=standby.agent AND l.chat=standby.chat)",
                 folder,server,agent,chat,generation,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())==1);
-        internal void Leave(string folder,string server,string agent,string chat,string generation)=>InTransaction(tx=>
+        internal void Leave(string folder,string server,string agent,string chat,string generation)=>Write(tx=>
             Execute(tx,"DELETE FROM standby WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND chat=$p3 AND generation=$p4",folder,server,agent,chat,generation));
-        internal List<(string Agent,string Chat)> ListActive(string folder)=>InTransaction(tx=>
+        internal List<(string Agent,string Chat)> ListActive(string folder)=>Read(tx=>
             !HasSchema(tx,"standby")?[]:Select(tx,
                 "SELECT s.agent,s.chat FROM standby s JOIN listener l USING(folder,server,agent,chat) WHERE s.folder=$p0 AND s.seen>=$p1",
-                r=>(r.GetString(0),r.GetString(1)),folder,DateTimeOffset.UtcNow.AddSeconds(-15).ToUnixTimeMilliseconds()),true);
-        internal List<(string Agent,string Signal,GrokDesktopObservation Seen)> Offers(string folder,string prefix)=>InTransaction(tx=>
+                r=>(r.GetString(0),r.GetString(1)),folder,DateTimeOffset.UtcNow.AddSeconds(-15).ToUnixTimeMilliseconds()));
+        internal List<(string Agent,string Signal,GrokDesktopObservation Seen)> Offers(string folder,string prefix)=>Read(tx=>
             !HasColumn(tx,"offered","at")?[]:Select(tx,
                 "SELECT agent,signal,chat,at FROM offered WHERE folder=$p0 AND signal LIKE $p1 AND at IS NOT NULL ORDER BY at DESC",
-                r=>(r.GetString(0),r.GetString(1),new GrokDesktopObservation("offered",r.GetString(2),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(3)))),folder,prefix+"%"),true);
+                r=>(r.GetString(0),r.GetString(1),new GrokDesktopObservation("offered",r.GetString(2),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(3)))),folder,prefix+"%"));
 
         internal string? Offer(string folder,string server,string agent,string chat,string generation,string signal,string prompt)
-            =>InTransaction(tx=>
+            =>Write(tx=>
             {
                 if ((string?)Scalar(tx,"SELECT chat FROM listener WHERE folder=$p0 AND server=$p1 AND agent=$p2",folder,server,agent)!=chat) return null;
                 var earlier=(string?)Scalar(tx,"SELECT prompt FROM offered WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND chat=$p3 AND generation=$p4",folder,server,agent,chat,generation);

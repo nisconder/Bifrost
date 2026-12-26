@@ -32,7 +32,7 @@ internal sealed partial class DispatchCatalog
         if (!ReadBridgeCall(call,out string? name,out var args)) return false;
         string? requested=Field(args,"draftId"),project=Field(args,"project"),workspace=Field(args,"workspace");
         string? role=Field(args,"agent"),scope=Field(args,"member")?.Split('.',2)[0];
-        return InTransaction(tx=>
+        return Write(tx=>
         {
             var plans=Select(tx,"SELECT id FROM drafts WHERE state IN ('running','complete')",r=>r.GetString(0));
             foreach (var id in plans)
@@ -48,7 +48,7 @@ internal sealed partial class DispatchCatalog
                 };
                 if (!match) continue;
                 Execute(tx,"INSERT INTO coordinator_returns(draft,chat) VALUES($p0,$p1) ON CONFLICT(draft) DO NOTHING",id,chat);
-                bool matches=Scalar(tx,"SELECT 1 FROM coordinator_returns WHERE draft=$p0 AND chat=$p1",id,chat) is not null;
+                bool matches=HasRow(tx,"SELECT 1 FROM coordinator_returns WHERE draft=$p0 AND chat=$p1",id,chat);
                 if (matches && d.State=="complete")
                 {
                     ScheduleFinalReturn(tx,id);
@@ -62,7 +62,7 @@ internal sealed partial class DispatchCatalog
 
     internal void IdleCoordinator(string chat,bool idle,bool runningOnly=false)
     {
-        int changed=InTransaction(tx=>Execute(tx,"UPDATE coordinator_returns SET idle=$p1 WHERE chat=$p0 AND idle!=$p1 AND ($p2=0 OR draft IN (SELECT id FROM drafts WHERE state='running'))",
+        int changed=Write(tx=>Execute(tx,"UPDATE coordinator_returns SET idle=$p1 WHERE chat=$p0 AND idle!=$p1 AND ($p2=0 OR draft IN (SELECT id FROM drafts WHERE state='running'))",
             chat,idle?1:0,runningOnly?1:0));
         if (idle && changed>0) DispatchSignal.Notify(root,DispatchChannel.Returns);
     }
@@ -72,10 +72,10 @@ internal sealed partial class DispatchCatalog
 
     internal CoordinatorNotice? ClaimReturn(IReadOnlyCollection<string>? busyChats=null)
     {
-        var waits=InTransaction(tx=>Select(tx,"""
+        var waits=Read(tx=>Select(tx,"""
             SELECT c.draft,c.chat,c.signal,f.due,c.idle FROM coordinator_returns c LEFT JOIN final_return_due f ON f.draft=c.draft
             WHERE c.due<=$p0 AND (c.idle=1 OR f.due<=$p0) ORDER BY c.due,c.draft
-            """,r=>(Notice:new CoordinatorNotice(r.GetString(0),r.GetString(1),r.GetInt64(2)),FinalDue:r.IsDBNull(3)?(long?)null:r.GetInt64(3),Idle:r.GetBoolean(4)),Now),true);
+            """,r=>(Notice:new CoordinatorNotice(r.GetString(0),r.GetString(1),r.GetInt64(2)),FinalDue:r.IsDBNull(3)?(long?)null:r.GetInt64(3),Idle:r.GetBoolean(4)),Now));
         foreach (var (item,finalDue,idle) in waits)
         {
             if (busyChats?.Contains(item.Chat)==true) continue;
@@ -84,11 +84,11 @@ internal sealed partial class DispatchCatalog
             long signal=board.ReturnSignal(draft.Content.Coordinator);
             if (signal<=item.Signal)
             {
-                if (finalDue.HasValue) InTransaction(tx=>Execute(tx,"DELETE FROM final_return_due WHERE draft=$p0 AND due=$p1",item.Draft,finalDue));
+                if (finalDue.HasValue) Write(tx=>Execute(tx,"DELETE FROM final_return_due WHERE draft=$p0 AND due=$p1",item.Draft,finalDue));
                 continue;
             }
             if (!idle && finalDue.HasValue && board.HasLiveReader(draft.Content.Coordinator)) continue;
-            if (InTransaction(tx=>
+            if (Write(tx=>
             {
                 int claimed=Execute(tx,"""
                     UPDATE coordinator_returns SET signal=$p1,idle=0,state='sending' WHERE draft=$p0 AND signal<$p1 AND
@@ -101,7 +101,7 @@ internal sealed partial class DispatchCatalog
         return null;
     }
 
-    internal void RecordReturn(CoordinatorNotice notice,string state) => InTransaction(tx=>
+    internal void RecordReturn(CoordinatorNotice notice,string state) => Write(tx=>
         Execute(tx,"UPDATE coordinator_returns SET state=$p2,signal=CASE WHEN $p2='queued' THEN $p1-1 ELSE signal END,idle=CASE WHEN $p2='queued' THEN 1 ELSE idle END,due=$p3 WHERE draft=$p0 AND signal=$p1",
             notice.Draft,notice.Signal,state,state=="queued"?Now+5000:0));
 }

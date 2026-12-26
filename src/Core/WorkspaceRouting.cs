@@ -146,16 +146,16 @@ internal sealed partial class DispatchCatalog
         return new(dedicated,candidates.Count==0?"no_workspace_chat":"dedicated_worker",candidates,TargetTitle(Destination(dedicated,folder),folder,agent,host));
     }
 
-    internal bool HasWorkspaceIndex() => InTransaction(tx=>HasColumn(tx,"drafts","workspace"),true);
+    internal bool HasWorkspaceIndex() => Read(tx=>HasColumn(tx,"drafts","workspace"));
     internal bool WorkspaceBoardFinished(string id) => Board(ReadDraft(id),true).Finished();
 
     internal TargetChoice Choices(string workspace,string agent,List<WorkspaceChat>? live=null) =>
-        InTransaction(tx=>ResolveTarget(tx,"",Folder(workspace),ProjectStore.Name(agent),true,live),true);
+        Read(tx=>ResolveTarget(tx,"",Folder(workspace),ProjectStore.Name(agent),true,live));
 
     internal void ObserveChat(string chat,IReadOnlyList<string>? workspaces,string? initialPrompt)
     {
         chat=Conversation(chat);
-        InTransaction(tx=>
+        Write(tx=>
         {
             if (workspaces is not null)
             {
@@ -180,27 +180,27 @@ internal sealed partial class DispatchCatalog
         });
     }
 
-    internal string[]? ReportedFolders(string chat) => InTransaction(tx=>ReportedFolders(tx,chat),true);
+    internal string[]? ReportedFolders(string chat) => Read(tx=>ReportedFolders(tx,chat));
 
     private static string[]? ReportedFolders(SqliteTransaction tx,string chat) =>
         HasSchema(tx,"chat_workspace_reports") &&
         Scalar(tx,"SELECT paths FROM chat_workspace_reports WHERE chat=$p0",chat) is string json
             ? JsonSerializer.Deserialize<string[]>(json) : null;
 
-    internal void LearnCreated(WakeJob job,string chat) => InTransaction(tx=>LearnCreated(tx,job,Conversation(chat)));
+    internal void LearnCreated(WakeJob job,string chat) => Write(tx=>LearnCreated(tx,job,Conversation(chat)));
 
-    internal List<WakeJob> UnboundCreations(string? draft=null) => InTransaction(tx=>Select(tx,"""
+    internal List<WakeJob> UnboundCreations(string? draft=null) => Read(tx=>Select(tx,"""
         SELECT ticket,draft,agent,chat FROM wakes
         WHERE attempts>0 AND chat GLOB 'new:*' AND state!='abandoned' AND ($p0 IS NULL OR draft=$p0)
-        """,r=>new WakeJob(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),draft),true);
+        """,r=>new WakeJob(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),draft));
 
-    internal bool BindCreationReceipt(WakeJob job,string chat) => InTransaction(tx=>
+    internal bool BindCreationReceipt(WakeJob job,string chat) => Write(tx=>
     {
         // A workspace hook, stdout or a second sidecar can bind this route while the host files are being read.
-        if (!IsDedicated(job.Chat) || Scalar(tx,"""
+        if (!IsDedicated(job.Chat) || !HasRow(tx,"""
             SELECT 1 FROM wakes WHERE ticket=$p0 AND draft=$p1 AND agent=$p2 AND chat=$p3 AND attempts>0 AND state!='abandoned'
-            """,job.Ticket,job.DraftId,job.Agent,job.Chat) is null ||
-            Scalar(tx,"SELECT 1 FROM dedicated_chats WHERE destination=$p0 OR chat=$p1",job.Chat,chat) is not null) return false;
+            """,job.Ticket,job.DraftId,job.Agent,job.Chat) ||
+            HasRow(tx,"SELECT 1 FROM dedicated_chats WHERE destination=$p0 OR chat=$p1",job.Chat,chat)) return false;
         return LearnCreated(tx,job,Conversation(chat));
     });
 

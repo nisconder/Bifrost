@@ -6,7 +6,7 @@ internal sealed record ReadySignal(string Task,long Sequence);
 internal sealed partial class ProjectStore
 {
     // Wake for a new assignment, an answer, or a completed prerequisite. Initial assignments already have a dispatch ticket.
-    internal ReadySignal? ReadyToResume(string agent,bool includeHistorical=false,bool codexQueue=false) => InTransaction(tx => Select(tx,"""
+    internal ReadySignal? ReadyToResume(string agent,bool includeHistorical=false,bool codexQueue=false) => Read(tx => Select(tx,"""
         WITH denied(task) AS (
           SELECT e.task FROM events e JOIN delivery_evidence d ON d.seq=e.seq JOIN tasks t ON t.id=e.task AND t.state!='done'
           WHERE e.actor=$p0 AND json_extract(d.data,'$.FinishPermissionDenied')=1
@@ -31,27 +31,27 @@ internal sealed partial class ProjectStore
              OR e.kind='question' AND
             EXISTS(SELECT 1 FROM questions q WHERE q.id=e.reference AND q.answer IS NULL)))
         SELECT task,signal FROM ready ORDER BY priority,signal DESC,task LIMIT 1
-        """,r=>new ReadySignal(r.GetString(0),r.GetInt64(1)),agent,includeHistorical?1:0,codexQueue?1:0).SingleOrDefault(),true);
+        """,r=>new ReadySignal(r.GetString(0),r.GetInt64(1)),agent,includeHistorical?1:0,codexQueue?1:0).SingleOrDefault());
 
-    internal bool SignalConsumed(string agent,ReadySignal signal) => InTransaction(tx=>Scalar(tx,"""
+    internal bool SignalConsumed(string agent,ReadySignal signal) => Read(tx=>HasRow(tx,"""
         SELECT 1 FROM events e JOIN members m ON m.name=$p0 WHERE e.seq=$p2 AND
           CASE WHEN e.kind IN ('message','question') THEN e.recipient=$p0 AND
               (m.ack>=e.seq OR (e.kind='question' AND EXISTS(SELECT 1 FROM questions q WHERE q.id=e.reference AND q.answer IS NOT NULL)))
           ELSE EXISTS(SELECT 1 FROM events c WHERE c.kind='claimed' AND c.actor=$p0 AND c.task=$p1 AND c.seq>e.seq) END
-        """,agent,signal.Task,signal.Sequence) is not null,true);
+        """,agent,signal.Task,signal.Sequence));
 
-    internal bool FinishPermissionPending(string agent,string task) => InTransaction(tx=>Scalar(tx,"""
+    internal bool FinishPermissionPending(string agent,string task) => Read(tx=>HasRow(tx,"""
         SELECT 1 FROM tasks t JOIN events e ON e.task=t.id JOIN delivery_evidence d ON d.seq=e.seq
         WHERE t.id=$p0 AND t.state!='done' AND e.actor=$p1 AND json_extract(d.data,'$.FinishPermissionDenied')=1
             AND e.seq>COALESCE((SELECT MAX(h.seq) FROM events h WHERE h.task=e.task AND h.kind='previous_delivery'),0) LIMIT 1
-        """,task,agent) is not null,true);
+        """,task,agent));
 }
 
 internal sealed partial class DispatchCatalog
 {
     internal void ObserveWorkerIdle(string chat,bool idle)
     {
-        int changed=InTransaction(tx=>idle
+        int changed=Write(tx=>idle
             ? Execute(tx,"""
                 INSERT OR IGNORE INTO idle_chats(chat,observed)
                 SELECT $p0,$p1 WHERE EXISTS(SELECT 1 FROM wakes w JOIN drafts d ON w.draft=d.id
@@ -84,7 +84,7 @@ internal sealed partial class DispatchCatalog
 
     private static List<ContinuationReceipt> ContinuationReceipts(SqliteTransaction tx,string id)
     {
-        if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='continuations'") is null) return [];
+        if (!HasRow(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='continuations'")) return [];
         string attempts=!HasColumn(tx,"continuations","attempts")?"0":"c.attempts";
         return Select(tx,$"""
             SELECT w.agent,c.task,c.signal,c.state,c.detail,{attempts} FROM continuations c JOIN wakes w ON w.ticket=c.ticket
@@ -95,21 +95,21 @@ internal sealed partial class DispatchCatalog
 
     private void ReconcileContinuations(PlanProposal draft,ProjectStore board,string? expediteAgent=null)
     {
-        var workers=InTransaction(tx=>Select(tx,"""
+        var workers=Read(tx=>Select(tx,"""
             SELECT ticket,agent,COALESCE((SELECT observed FROM idle_chats i WHERE i.chat=wakes.chat),0)
             FROM wakes WHERE draft=$p0 AND attempts>0 AND chat NOT LIKE 'new:%'
               AND ($p1 IS NULL OR agent=$p1)
-            """,r=>(Ticket:r.GetString(0),Agent:r.GetString(1),IdleSince:r.GetInt64(2)),draft.DraftId,expediteAgent),true);
+            """,r=>(Ticket:r.GetString(0),Agent:r.GetString(1),IdleSince:r.GetInt64(2)),draft.DraftId,expediteAgent));
         foreach (var worker in workers)
         {
-            var waiting=InTransaction(tx=>Select(tx,"SELECT task,signal FROM continuations WHERE ticket=$p0 AND state NOT IN ('received','permission_blocked','closed')",
-                r=>new ReadySignal(r.GetString(0),r.GetInt64(1)),worker.Ticket),true);
+            var waiting=Read(tx=>Select(tx,"SELECT task,signal FROM continuations WHERE ticket=$p0 AND state NOT IN ('received','permission_blocked','closed')",
+                r=>new ReadySignal(r.GetString(0),r.GetInt64(1)),worker.Ticket));
             foreach (var old in waiting)
             {
                 var state=board.SignalConsumed(worker.Agent,old)?"received":
                     board.FinishPermissionPending(worker.Agent,old.Task)?"permission_blocked":null;
                 if (state is null) continue;
-                InTransaction(tx=>
+                Write(tx=>
                 {
                     // A native A2A wake may have won the race before the fallback was sent.
                     Execute(tx,"""
@@ -126,9 +126,9 @@ internal sealed partial class DispatchCatalog
             // A connected work_next receives the commit over A2A. Avoid queueing an extra model turn while it is claiming.
             bool knownIdle=worker.IdleSince>0;
             if ((codexQueue || knownIdle) && expediteAgent is null && board.HasLiveReader(worker.Agent,worker.IdleSince)) continue;
-            bool queued=InTransaction(tx=>
+            bool queued=Write(tx=>
             {
-                if (Scalar(tx,"SELECT 1 FROM wakes WHERE ticket=$p0 AND state='started' AND chat NOT LIKE 'new:%'",worker.Ticket) is null)
+                if (!HasRow(tx,"SELECT 1 FROM wakes WHERE ticket=$p0 AND state='started' AND chat NOT LIKE 'new:%'",worker.Ticket))
                     return false;
                 Execute(tx,"INSERT OR IGNORE INTO continuations(ticket,task,signal,due,state) VALUES($p0,$p1,$p2,$p3,'waiting')",
                     worker.Ticket,signal.Task,signal.Sequence,Now+(codexQueue || knownIdle ? 0 : 15_000));

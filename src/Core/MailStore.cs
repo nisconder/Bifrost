@@ -33,7 +33,7 @@ public sealed class MailStore
         RejectInputIf(string.IsNullOrWhiteSpace(messageId) || messageId.Length > 160, "消息编号无效。");
         RejectInputIf(string.IsNullOrWhiteSpace(body), "请填写消息正文。");
         string now = NowUtc;
-        return store.InTransaction(tx =>
+        return store.Write(tx =>
         {
             Execute(tx, """
                 INSERT INTO mail (incoming,message_id,task_id,body,state,created,updated,context_id)
@@ -50,10 +50,10 @@ public sealed class MailStore
     private static BridgeMessage? Incoming(SqliteTransaction tx, string id) =>
         Rows(tx, "WHERE incoming=1 AND task_id=$p0", id).SingleOrDefault();
 
-    public BridgeMessage? IncomingTask(string id) => store.InTransaction(tx => Incoming(tx,id), true);
+    public BridgeMessage? IncomingTask(string id) => store.Read(tx => Incoming(tx,id));
 
     public void SetDelivery(string messageId, string state, string? taskId = null, string? contextId = null) =>
-        store.InTransaction(tx => Execute(tx, """
+        store.Write(tx => Execute(tx, """
             UPDATE mail SET state=$p0, task_id=$p1, context_id=COALESCE($p2,context_id), updated=$p3
             WHERE incoming=0 AND message_id=$p4 AND task_id IS NULL
             """, state, taskId, contextId, NowUtc, messageId));
@@ -67,7 +67,7 @@ public sealed class MailStore
     public BridgeMessage Reply(string taskId, string body)
     {
         RejectInputIf(string.IsNullOrWhiteSpace(body), "回复不能为空。");
-        return store.InTransaction(tx =>
+        return store.Write(tx =>
         {
             RecordReply(tx, true, taskId, body);
             var saved = Incoming(tx, taskId) ?? throw new ArgumentException("未找到本端任务。");
@@ -77,12 +77,12 @@ public sealed class MailStore
     }
 
     public void SaveResult(string taskId, string body) =>
-        store.InTransaction(tx => RecordReply(tx, false, taskId, body));
+        store.Write(tx => RecordReply(tx, false, taskId, body));
 
     public List<BridgeMessage> PendingOutgoing() =>
-        store.InTransaction(tx => Rows(tx, "WHERE incoming=0 AND state='delivered' ORDER BY created"), true);
+        store.Read(tx => Rows(tx, "WHERE incoming=0 AND state='delivered' ORDER BY created"));
 
-    public Mailbox ReadInbox(string? peerNotice) => store.InTransaction(tx =>
+    public Mailbox ReadInbox(string? peerNotice) => store.Write(tx =>
     {
         const string unseen = "incoming=0 AND state='replied' AND seen=0";
         var rows = Rows(tx, $"WHERE (incoming=1 AND reply IS NULL) OR ({unseen}) ORDER BY created");
@@ -91,10 +91,10 @@ public sealed class MailStore
     });
 
     public List<BridgeMessage> History() =>
-        store.InTransaction(tx => Rows(tx, "ORDER BY created DESC, message_id DESC"), true);
+        store.Read(tx => Rows(tx, "ORDER BY created DESC, message_id DESC"));
 
     internal (List<BridgeMessage> Rows, int Total) IncomingPage(
-        string? contextId, bool? replied, DateTimeOffset? after, int offset, int size) => store.InTransaction(tx =>
+        string? contextId, bool? replied, DateTimeOffset? after, int offset, int size) => store.Read(tx =>
     {
         // Count and page must share a snapshot, even past the last page. Timestamps are stored in UTC.
         const string filter = """
@@ -104,5 +104,5 @@ public sealed class MailStore
         object?[] args = [contextId, replied, after?.ToUniversalTime().ToString("O")];
         int total = Convert.ToInt32(Scalar(tx, $"SELECT COUNT(*) FROM mail {filter}", args));
         return (Rows(tx, $"{filter} ORDER BY updated DESC, task_id LIMIT $p3 OFFSET $p4", [..args, size, offset]), total);
-    }, true);
+    });
 }

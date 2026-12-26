@@ -8,7 +8,7 @@ internal sealed partial class ProjectStore
         Regex.IsMatch(text,@"(?im)^\s*(?:```(?:tsx?|jsx?|css|html|csharp|python|diff|glsl|json|bash)\b|diff --git |@@ -\d|(?:export\s+(?:default\s+)?(?:function|class|const|interface|type)|import\s+(?:[\w*{]+).*?\s+from|using\s+System[.;]|#include\s*[<""]))") ||
         (text.Length>2048 && Regex.IsMatch(text,@"(?im)(?:base64[,;:]|源码.{0,12}分块|file chunk|part \d+/\d+|\n[ \t]*(?:const|function|return|export|import|class)\s)"));
     private static void CheckFileHandoff(SqliteTransaction tx,string text) =>
-        RejectStateIf((text.Length>4096 || SourcePayload(text)) && Scalar(tx,"SELECT 1 FROM planned_hosts LIMIT 1") is not null,
+        RejectStateIf((text.Length>4096 || SourcePayload(text)) && HasRow(tx,"SELECT 1 FROM planned_hosts LIMIT 1"),
             "本工程的消息上限为 4096 个字符。源码或长正文请在获准目录保存文件，用 evidence.files 发送路径、SHA-256 和简短测试结果。写入受限时保留原任务阻塞。");
     private const string EventFields = "seq,kind,actor,recipient,task,reference,body";
     private const string EventEvidence = "(SELECT data FROM delivery_evidence d WHERE d.seq=events.seq)";
@@ -40,7 +40,7 @@ internal sealed partial class ProjectStore
             ? "(SELECT MAX(request) FROM task_reviews JOIN events ON seq=request WHERE task_reviews.task=t.id)" : "NULL";
         var evidence = HasSchema(tx,"delivery_evidence")
             ? "(SELECT data FROM delivery_evidence WHERE seq=completed AND state='done')" : "NULL";
-        var clock = Scalar(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_clock'") is null
+        var clock = !HasRow(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_clock'")
             ? "SELECT NULL seq,NULL at" : "SELECT seq,at FROM event_clock";
         var filter = id is null ? "" : withParents ? "WHERE id=$p0 OR id IN (SELECT needs FROM deps WHERE task=$p0)" : "WHERE id=$p0";
         return Select(tx,$"""
@@ -82,7 +82,7 @@ internal sealed partial class ProjectStore
     private static List<ProjectEvent> Notes(SqliteTransaction tx) =>
         Select(tx,$"SELECT {EventFields},{EventEvidence} FROM events WHERE kind='note' ORDER BY seq",ReadEvent);
     private static long Revision(SqliteTransaction tx) => (long)Scalar(tx,"SELECT COALESCE(MAX(seq),0) FROM events")!;
-    internal bool RecordNativeAction(string actor,string lead,string action)=>InTransaction(tx=>
+    internal bool RecordNativeAction(string actor,string lead,string action)=>Write(tx=>
     {
         var running=Select(tx,"SELECT id FROM tasks WHERE state='running' AND assignee=$p0 LIMIT 2",r=>r.GetString(0),actor);
         if (running.Count!=1) return false;
@@ -92,16 +92,16 @@ internal sealed partial class ProjectStore
         Event(tx,"native_action",actor,lead,task,null,action);
         return true;
     });
-    private static bool Finished(SqliteTransaction tx) => Scalar(tx,
-        "SELECT 1 FROM plan WHERE id=1 AND NOT EXISTS(SELECT 1 FROM tasks WHERE state!='done')") is not null;
-    internal bool Finished() => InTransaction(Finished, true);
-    internal long ReturnSignal(string owner) => InTransaction(tx=>(long)Scalar(tx,"""
+    private static bool Finished(SqliteTransaction tx) => HasRow(tx,
+        "SELECT 1 FROM plan WHERE id=1 AND NOT EXISTS(SELECT 1 FROM tasks WHERE state!='done')");
+    internal bool Finished() => Read(Finished);
+    internal long ReturnSignal(string owner) => Read(tx=>(long)Scalar(tx,"""
         SELECT COALESCE(MAX(seq),0) FROM events WHERE actor!=$p0 AND
         (kind='completed' OR (kind IN ('question','answer','block_update','message') AND recipient=$p0)) AND
         seq>COALESCE((SELECT ack FROM members WHERE name=$p0),0) AND
         seq>COALESCE((SELECT MAX(seq) FROM events WHERE actor=$p0 AND kind='completed'),0)
-        """,owner)!,true);
-    internal (List<WorkStatus>,OriginalHandoff,RunActivity) DispatchWork(DraftContent approved) => InTransaction(tx =>
+        """,owner)!);
+    internal (List<WorkStatus>,OriginalHandoff,RunActivity) DispatchWork(DraftContent approved) => Read(tx =>
     {
         var work=WorkResults(tx);
         var byId=work.ToDictionary(w=>w.Task.Id);
@@ -126,18 +126,18 @@ internal sealed partial class ProjectStore
             AdditionalSubmissions = extra.Select(id => Submission(byId[id].Task,false)).ToList()
         };
         return (work, handoff, Activity(tx, approved.Coordinator, work));
-    },true);
+    });
 
-    internal ProjectView Snapshot(string actor) => InTransaction(tx =>
+    internal ProjectView Snapshot(string actor) => Read(tx =>
     {
         var tasks=WorkResults(tx);
         var activity=Activity(tx,actor,tasks);
         return new ProjectView(Plan(tx),Revision(tx),activity.Members,tasks,Notes(tx),
             activity.Questions.Select(q=>q.Question).ToList(),activity);
-    },true);
+    });
 
     private static void RequireRecipient(SqliteTransaction tx, string name) =>
-        RejectInputIf(Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 UNION ALL SELECT 1 FROM tasks WHERE assignee=$p0 LIMIT 1",name) is null,
+        RejectInputIf(!HasRow(tx,"SELECT 1 FROM members WHERE name=$p0 UNION ALL SELECT 1 FROM tasks WHERE assignee=$p0 LIMIT 1",name),
             "收件人需要是已加入的成员或计划中已分工的负责人。");
 
     internal long Send(string actor, string key, string text, string? recipient, string? task,TaskEvidence? evidence=null)
@@ -146,7 +146,7 @@ internal sealed partial class ProjectStore
         if (recipient is not null) recipient = Name(recipient);
         if (task is not null) task = Name(task);
         var data=EvidenceJson(evidence,false);
-        return InTransaction(tx =>
+        return Write(tx =>
         {
             RequirePlan(tx);
             if (data is not null) Owned(tx,task ?? throw new ArgumentException("原作者的交付记录需指定 taskId。"),actor);
@@ -162,7 +162,7 @@ internal sealed partial class ProjectStore
             }
             if (recipient is not null) RequireRecipient(tx,recipient);
             CheckFileHandoff(tx,text);
-            RejectInputIf(task is not null && Scalar(tx,"SELECT 1 FROM tasks WHERE id=$p0",task) is null, "未找到引用的任务。");
+            RejectInputIf(task is not null && !HasRow(tx,"SELECT 1 FROM tasks WHERE id=$p0",task), "未找到引用的任务。");
             return Event(tx,kind,actor,recipient,task,key,text,data);
         });
     }
@@ -170,7 +170,7 @@ internal sealed partial class ProjectStore
     internal long RequestRework(string actor,string task,long completionEvent,string feedback)
     {
         Body(feedback);
-        return InTransaction(tx=>
+        return Write(tx=>
         {
             RejectStateIf(RequirePlan(tx).Owner!=actor, "请由原计划协调者退回任务。");
             CheckFileHandoff(tx,feedback);
@@ -182,8 +182,8 @@ internal sealed partial class ProjectStore
                 return old.Request;
             }
             var row=Status(tx,task)??throw new ArgumentException("未找到原任务。");
-            RejectStateIf(row.State!="done" || Scalar(tx,"SELECT 1 FROM events WHERE seq=$p0 AND task=$p1 AND kind='completed' AND actor=$p2",
-                completionEvent,task,row.Task.Assignee) is null, "请针对原负责人最近一次实际交付提交反馈。");
+            RejectStateIf(row.State!="done" || !HasRow(tx,"SELECT 1 FROM events WHERE seq=$p0 AND task=$p1 AND kind='completed' AND actor=$p2",
+                completionEvent,task,row.Task.Assignee), "请针对原负责人最近一次实际交付提交反馈。");
             // Keep the original sequence, author, timestamp, text and evidence. Older readers expect one current completion.
             Execute(tx,"UPDATE events SET kind='previous_delivery' WHERE seq=$p0",completionEvent);
             Execute(tx,"UPDATE tasks SET state='queued',result=NULL WHERE id=$p0",task);
@@ -197,7 +197,7 @@ internal sealed partial class ProjectStore
     {
         Body(result);
         var data=EvidenceJson(evidence,true);
-        return InTransaction(tx =>
+        return Write(tx =>
         {
             var row = Owned(tx,task,actor);
             RejectStateIf(LatestReview(tx,task)?.RequestEvent!=reworkEvent,
@@ -220,7 +220,7 @@ internal sealed partial class ProjectStore
     {
         id = Name(id); to = Name(to); Body(question);
         RejectInputIf(actor == to, "请将问题交给另一位能回答的成员。");
-        return InTransaction(tx =>
+        return Write(tx =>
         {
             var row = Owned(tx,task,actor);
             var prior = Question(tx,id);
@@ -243,13 +243,13 @@ internal sealed partial class ProjectStore
     internal string Answer(string actor, string id, string answer, bool resolved=true)
     {
         Body(answer);
-        return InTransaction(tx =>
+        return Write(tx =>
         {
             var question = Question(tx,id) ?? throw new ArgumentException("未找到此问题。");
             RejectStateIf(question.To != actor, "此问题发给了另一位成员。");
             if (!resolved)
             {
-                if (Scalar(tx,"SELECT 1 FROM events WHERE task=$p0 AND reference=$p1 AND kind='block_update' AND body=$p2",question.TaskId,id,answer) is not null)
+                if (HasRow(tx,"SELECT 1 FROM events WHERE task=$p0 AND reference=$p1 AND kind='block_update' AND body=$p2",question.TaskId,id,answer))
                     return question.Answer is null ? "blocked" : "answered";
                 RejectStateIf(question.Answer is not null, "该问题已答复。新的阻塞应由负责人在原任务上登记。");
                 CheckFileHandoff(tx,answer);
@@ -273,7 +273,7 @@ internal sealed partial class ProjectStore
     {
         RejectInputIf(needs is not { Length: > 0 }, "需要至少一个所等待的任务号。");
         var ids = needs.Select(Name).Distinct(StringComparer.Ordinal).ToArray();
-        return InTransaction(tx =>
+        return Write(tx =>
         {
             var row = Owned(tx,task,actor);
             var additions = ids.Except(row.Task.DependsOn!,StringComparer.Ordinal).ToArray();
@@ -281,14 +281,14 @@ internal sealed partial class ProjectStore
             RejectStateIf(row.State != "running", "请在执行任务时登记新增依赖。");
             foreach (var id in additions)
             {
-                RejectInputIf(Scalar(tx,"SELECT 1 FROM tasks WHERE id=$p0",id) is null, "依赖任务不存在。");
-                if (Scalar(tx,"""
+                RejectInputIf(!HasRow(tx,"SELECT 1 FROM tasks WHERE id=$p0",id), "依赖任务不存在。");
+                if (HasRow(tx,"""
                     WITH RECURSIVE ancestors(id) AS (SELECT $p0 UNION SELECT d.needs FROM deps d JOIN ancestors a ON d.task=a.id)
                     SELECT 1 FROM ancestors WHERE id=$p1 LIMIT 1
-                    """,id,task) is not null) throw new InvalidOperationException("新增依赖会形成环。");
+                    """,id,task)) throw new InvalidOperationException("新增依赖会形成环。");
                 Execute(tx,"INSERT INTO deps(task,needs,initial) VALUES($p0,$p1,0)",task,id);
             }
-            if (Scalar(tx,"SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=$p0 AND p.state!='done' LIMIT 1",task) is null)
+            if (!HasRow(tx,"SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=$p0 AND p.state!='done' LIMIT 1",task))
                 return "running";
             Execute(tx,"UPDATE tasks SET state='queued' WHERE id=$p0",task);
             Event(tx,"waiting",actor,actor,task,null,string.Join(", ",ids));
@@ -296,7 +296,7 @@ internal sealed partial class ProjectStore
         });
     }
 
-    internal WorkTurn Next(string actor, long? after) => InTransaction(tx =>
+    internal WorkTurn Next(string actor, long? after) => Write(tx =>
     {
         Contact(tx,actor);
         long high = Revision(tx);

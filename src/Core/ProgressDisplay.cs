@@ -10,41 +10,41 @@ internal sealed partial class DispatchCatalog
     private long closedPageCursor;
     private long nextClosedPageAudit;
 
-    internal bool DesktopLinkRequested(string ticket,string kind)=>InTransaction(tx=>
-        Scalar(tx,"SELECT 1 FROM desktop_links WHERE ticket=$p0 AND kind=$p1 AND requested=1",ticket,kind) is not null,true);
-    internal void RecordDesktopLink(string ticket,string kind,string? issue)=>InTransaction(tx=>Execute(tx,"""
+    internal bool DesktopLinkRequested(string ticket,string kind)=>Read(tx=>
+        HasRow(tx,"SELECT 1 FROM desktop_links WHERE ticket=$p0 AND kind=$p1 AND requested=1",ticket,kind));
+    internal void RecordDesktopLink(string ticket,string kind,string? issue)=>Write(tx=>Execute(tx,"""
         INSERT INTO desktop_links(ticket,kind,requested,issue) VALUES($p0,$p1,$p2,$p3)
         ON CONFLICT(ticket,kind) DO UPDATE SET requested=excluded.requested,issue=excluded.issue
         """,ticket,kind,issue is null?1:0,issue));
 
-    internal void AllowWorkspace(string id,string folder)=>InTransaction(tx=>
+    internal void AllowWorkspace(string id,string folder)=>Write(tx=>
     {
         Execute(tx,"INSERT OR IGNORE INTO run_workspace_access(draft,workspace) VALUES($p0,$p1)",id,folder);
         return Execute(tx,"INSERT OR IGNORE INTO workspace_notices(draft) VALUES($p0)",id);
     });
-    internal bool MayWrite(string id,string folder)=>InTransaction(tx=>
-        Scalar(tx,"SELECT workspace FROM run_workspace_access WHERE draft=$p0",id) is string allowed && CodexAppServer.SameFolder(allowed,folder),true);
+    internal bool MayWrite(string id,string folder)=>Read(tx=>
+        Scalar(tx,"SELECT workspace FROM run_workspace_access WHERE draft=$p0",id) is string allowed && CodexAppServer.SameFolder(allowed,folder));
     internal void SandboxReceipt(string id,string chat,JsonElement response)
     {
         if (!response.TryGetProperty("sandbox",out var sandbox) || sandbox.ValueKind!=JsonValueKind.Object ||
             !sandbox.TryGetProperty("type",out var type) || type.GetString() is not { } policy) return;
-        InTransaction(tx=>Execute(tx,"INSERT INTO sandbox_receipts(draft,chat,policy,at) VALUES($p0,$p1,$p2,$p3) ON CONFLICT(draft) DO UPDATE SET chat=excluded.chat,policy=excluded.policy,at=excluded.at",id,chat,policy,Now));
+        Write(tx=>Execute(tx,"INSERT INTO sandbox_receipts(draft,chat,policy,at) VALUES($p0,$p1,$p2,$p3) ON CONFLICT(draft) DO UPDATE SET chat=excluded.chat,policy=excluded.policy,at=excluded.at",id,chat,policy,Now));
     }
 
-    internal (string Draft,string Chat)? ClaimWorkspaceNotice() => InTransaction<(string,string)?>(tx=>
+    internal (string Draft,string Chat)? ClaimWorkspaceNotice() => Write<(string,string)?>(tx=>
     {
         var rows=Select(tx,"SELECT w.draft,c.chat FROM workspace_notices w JOIN coordinator_returns c ON c.draft=w.draft JOIN drafts d ON d.id=w.draft WHERE w.sent=0 AND d.state='running' LIMIT 1",r=>(r.GetString(0),r.GetString(1)));
         if (rows.Count==0) return null;
         Execute(tx,"UPDATE workspace_notices SET sent=1 WHERE draft=$p0",rows[0].Item1);
         return rows[0];
     });
-    internal void RearmWorkspaceNotice(string id)=>InTransaction(tx=>Execute(tx,"UPDATE workspace_notices SET sent=0 WHERE draft=$p0",id));
+    internal void RearmWorkspaceNotice(string id)=>Write(tx=>Execute(tx,"UPDATE workspace_notices SET sent=0 WHERE draft=$p0",id));
 
     private string? AntigravityWorkspace(PlanProgress p)
     {
         if (p.Workspace is not {} folder || Origin!="antigravity" || p.CoordinatorHost=="pi") return null;
-        string? chat=InTransaction(tx=>!HasSchema(tx,"coordinator_returns")?null:
-            (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",p.DraftId),true);
+        string? chat=Read(tx=>!HasSchema(tx,"coordinator_returns")?null:
+            (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",p.DraftId));
         var paths=chat is not null && File.Exists(Path.Combine(root,FileName("codex")))
             ? new DispatchCatalog(root,true).ReportedFolders(chat) : null;
         if (paths is null) return "AGY 原对话尚无宿主工作区回执。工程路径来自计划。";
@@ -86,7 +86,7 @@ internal sealed partial class DispatchCatalog
     {
         string path = Path.Combine(ProjectCoordinator.BoardPath(root,project), "project.sqlite");
         if (!File.Exists(path)) return default;
-        try { return new SqliteStore(path, readOnly:true, timeout:2, pragmas:"PRAGMA query_only=ON").InTransaction(query,true); }
+        try { return new SqliteStore(path, readOnly:true, timeout:2, pragmas:"PRAGMA query_only=ON").Read(query); }
         catch (Exception e) when (e is SqliteException or IOException) { return default; }
     }
 
@@ -103,21 +103,21 @@ internal sealed partial class DispatchCatalog
     internal ProgressDisplay DescribeProgress(PlanProgress p)
     {
         string path=Path.Combine(root,"status",Origin+"-"+p.DraftId+".html");
-        var (history, catalogRev)=InTransaction(tx=>
+        var (history, catalogRev)=Read(tx=>
         {
-            if (Scalar(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress_events'") is null)
+            if (!HasRow(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress_events'"))
                 return (new List<ProgressEvent>(), 0L);
             var list=Select(tx,"SELECT at,agent,state,detail FROM progress_events WHERE draft=$p0 ORDER BY id DESC LIMIT 12",
                 r=>new ProgressEvent(DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(0)),r.GetString(1),r.GetString(2),Optional(r,3)),p.DraftId);
             long maxId=Convert.ToInt64(Scalar(tx,"SELECT COALESCE(MAX(id),0) FROM progress_events WHERE draft=$p0",p.DraftId) ?? 0L);
             return (list, maxId);
-        },true);
+        });
         long eventRev = Math.Max(SnapshotEventRevision(p), AssignedEventRevisionForTasks(p));
-        string? access=InTransaction(tx=>
+        string? access=Read(tx=>
         {
             if (Origin!="antigravity" || !HasSchema(tx,"sandbox_receipts")) return null;
             string? actual=(string?)Scalar(tx,"SELECT policy FROM sandbox_receipts WHERE draft=$p0",p.DraftId);
-            bool granted=Scalar(tx,"SELECT 1 FROM run_workspace_access WHERE draft=$p0",p.DraftId) is not null;
+            bool granted=HasRow(tx,"SELECT 1 FROM run_workspace_access WHERE draft=$p0",p.DraftId);
             return (actual,granted) switch
             {
                 ("workspaceWrite",_)=>"Codex 宿主已确认工程可写",
@@ -126,7 +126,7 @@ internal sealed partial class DispatchCatalog
                 (_,true)=>"本次工程写入已授权，等待 Codex 宿主回执",
                 _=>null
             };
-        },true);
+        });
         ProgressDisplay View(string stage,string headline,string next,string? problem=null) =>
             new(stage,headline,next,problem,path,history,access,AntigravityWorkspace(p),eventRev,catalogRev);
         if (IsEffectivelyComplete(p)) return View("complete","原作者已交付全部任务","可在发起聊天查收结果，并在下方核对各项提交事件。");
@@ -230,7 +230,7 @@ internal sealed partial class DispatchCatalog
         long catalogRev = progress.Display.CatalogRevision;
         var page = new ProgressPage(normalized, effectiveComplete, boardRev, catalogRev);
 
-        return InTransaction(tx=>
+        return Write(tx=>
         {
             EnsurePageMetaColumns(tx);
             string? dbState = (string?)Scalar(tx,"SELECT state FROM drafts WHERE id=$p0",normalized.DraftId);
@@ -270,7 +270,7 @@ internal sealed partial class DispatchCatalog
         });
     }
 
-    internal List<string> PagesToUpdate()=>InTransaction(tx=>
+    internal List<string> PagesToUpdate()=>Read(tx=>
     {
         var active=Select(tx,"""
             SELECT id FROM drafts WHERE state='running'
@@ -300,13 +300,13 @@ internal sealed partial class DispatchCatalog
         closedPageCursor = batch.Count == batchSize ? batch[^1].Row : 0;
         nextClosedPageAudit = Now + (closedPageCursor == 0 ? 30_000 : 1000);
         return set.ToList();
-    },true);
+    });
 
     internal (string Chat,string Key)? Alert(PlanProgress p)
     {
         if (Origin!="antigravity" || p.CoordinatorHost=="pi" || p.Display is not { } display) return null;
         bool blocked=display.Stage is "blocked" or "offline" or "overdue" or "desktop_turn_required" || (display.Stage=="queued" && display.Problem is not null);
-        return InTransaction<(string,string)?>(tx=>
+        return Write<(string,string)?>(tx=>
         {
             if (Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",p.DraftId) is not string chat) return null;
             string? previous=(string?)Scalar(tx,"SELECT signature FROM coordinator_alerts WHERE draft=$p0",p.DraftId);
@@ -317,5 +317,5 @@ internal sealed partial class DispatchCatalog
             return (chat,key);
         });
     }
-    internal void RearmAlert(string id,string key)=>InTransaction(tx=>Execute(tx,"DELETE FROM coordinator_alerts WHERE draft=$p0 AND signature=$p1",id,key));
+    internal void RearmAlert(string id,string key)=>Write(tx=>Execute(tx,"DELETE FROM coordinator_alerts WHERE draft=$p0 AND signature=$p1",id,key));
 }

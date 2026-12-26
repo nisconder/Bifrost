@@ -30,7 +30,7 @@ public static class GrokDesktopIntake
         private static Entry Decode(SqliteDataReader r)=>new(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),
             Optional(r,4),r.GetString(5),r.GetInt64(6),Optional(r,7));
 
-        internal void Arm(string folder,string server,string agent,string origin,PlanProgress p,string? previous) => InTransaction(tx=>
+        internal void Arm(string folder,string server,string agent,string origin,PlanProgress p,string? previous) => Write(tx=>
         {
             Execute(tx,"""
                 CREATE TABLE IF NOT EXISTS intake(folder TEXT NOT NULL,server TEXT NOT NULL,agent TEXT NOT NULL,
@@ -48,12 +48,12 @@ public static class GrokDesktopIntake
         });
 
         private static bool Exists(SqliteTransaction tx)=>HasSchema(tx,"intake");
-        internal Entry? Current(string folder,string server,string agent)=>InTransaction(tx=>Exists(tx)?
-            Select(tx,"SELECT "+Columns+" FROM intake WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND stage NOT LIKE 'retired%'",Decode,folder,server,agent).SingleOrDefault():null,true);
-        internal List<Entry> ForRun(string origin,string draft)=>InTransaction(tx=>
-            Exists(tx)?Select(tx,"SELECT "+Columns+" FROM intake WHERE origin=$p0 AND draft=$p1",Decode,origin,draft):[],true);
+        internal Entry? Current(string folder,string server,string agent)=>Read(tx=>Exists(tx)?
+            Select(tx,"SELECT "+Columns+" FROM intake WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND stage NOT LIKE 'retired%'",Decode,folder,server,agent).SingleOrDefault():null);
+        internal List<Entry> ForRun(string origin,string draft)=>Read(tx=>
+            Exists(tx)?Select(tx,"SELECT "+Columns+" FROM intake WHERE origin=$p0 AND draft=$p1",Decode,origin,draft):[]);
 
-        internal bool Observe(Entry row,string stage,string? chat=null,string? generation=null)=>InTransaction(tx=>
+        internal bool Observe(Entry row,string stage,string? chat=null,string? generation=null)=>Write(tx=>
             Execute(tx,"""
                 UPDATE intake SET stage=$p3,at=$p4,chat=COALESCE(chat,$p5),generation=COALESCE(generation,$p6)
                 WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND stage=$p7 AND (chat IS NULL OR chat=$p5)

@@ -114,10 +114,10 @@ public sealed class ProjectPanel(string dataRoot)
 
 internal sealed partial class DispatchCatalog
 {
-    internal List<string> PanelFolders()=>InTransaction(tx=>Select(tx,
-        "SELECT DISTINCT json_extract(spec,'$.Workspace') AS folder FROM drafts WHERE folder IS NOT NULL AND folder!=''",r=>r.GetString(0)),true);
+    internal List<string> PanelFolders()=>Read(tx=>Select(tx,
+        "SELECT DISTINCT json_extract(spec,'$.Workspace') AS folder FROM drafts WHERE folder IS NOT NULL AND folder!=''",r=>r.GetString(0)));
 
-    internal List<PanelRun> PanelRuns(string? workspace) => InTransaction(tx=>
+    internal List<PanelRun> PanelRuns(string? workspace) => Read(tx=>
     {
         const string columns="SELECT id,json_extract(spec,'$.Project'),json_extract(spec,'$.Workspace'),revision,created,json_extract(spec,'$.CoordinatorHost'),state,COALESCE(json_extract(spec,'$.PublishedBoard'),0) FROM drafts ";
         bool indexed=workspace is not null && HasColumn(tx,"drafts","workspace");
@@ -127,7 +127,7 @@ internal sealed partial class DispatchCatalog
             r.GetInt32(3),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4))) { CoordinatorHost=Optional(r,5)??Origin,
                 CatalogState=r.GetString(6), Published=r.GetBoolean(7) },
             workspace is null?[]:[indexed?FolderKey(Folder(workspace)):Folder(workspace)]);
-    },true);
+    });
 
     private static InferenceSettings WorkspaceSettings(SqliteTransaction tx,string folder)
     {
@@ -136,9 +136,9 @@ internal sealed partial class DispatchCatalog
             r=>new InferenceSettings(Optional(r,0),Optional(r,1)),FolderKey(Folder(folder))).SingleOrDefault()??InferenceSettings.Inherit;
     }
 
-    internal InferenceSettings WorkspaceSettings(string folder) => InTransaction(tx=>WorkspaceSettings(tx,folder),true);
+    internal InferenceSettings WorkspaceSettings(string folder) => Read(tx=>WorkspaceSettings(tx,folder));
 
-    internal void SaveSettings(string workspace,InferenceSettings settings,PanelRun? pending) => InTransaction(tx=>
+    internal void SaveSettings(string workspace,InferenceSettings settings,PanelRun? pending) => Write(tx=>
     {
         string folder=Folder(workspace);
         if (pending is not null)
@@ -159,7 +159,7 @@ internal sealed partial class DispatchCatalog
 
 internal sealed partial class ProjectStore
 {
-    internal List<ObservedWork> PanelEvents(string lead) => InTransaction(tx=>
+    internal List<ObservedWork> PanelEvents(string lead) => Read(tx=>
     {
         if (!HasSchema(tx,"event_clock")) return [];
         return Select(tx,"""
@@ -175,5 +175,5 @@ internal sealed partial class ProjectStore
             SELECT task,actor,kind,seq,at,detail FROM activity WHERE n<=16 ORDER BY seq DESC
             """,r=>new ObservedWork(r.GetString(0),r.GetString(1),r.GetString(2),r.GetInt64(3),
                 DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4)),r.GetString(5)),lead);
-    },true);
+    });
 }

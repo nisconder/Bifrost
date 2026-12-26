@@ -2,17 +2,17 @@ namespace HarnessBridge;
 
 internal sealed partial class DispatchCatalog
 {
-    internal void Beat() => InTransaction(tx => Execute(tx,"""
+    internal void Beat() => Write(tx => Execute(tx,"""
         INSERT INTO sidecar(id,beat) VALUES(1,$p0) ON CONFLICT(id) DO UPDATE SET beat=excluded.beat
         """,Now));
 
-    internal bool ClaimDesktopStart() => InTransaction(tx =>
+    internal bool ClaimDesktopStart() => Write(tx =>
     {
         Execute(tx,"INSERT OR IGNORE INTO sidecar(id,beat) VALUES(1,0)");
         return Execute(tx,"UPDATE sidecar SET last_launch=$p0 WHERE id=1 AND beat<$p1 AND last_launch<$p1",Now,Now-15_000)==1;
     });
 
-    internal WakeJob? Claim(IReadOnlyCollection<string>? activeTickets=null,PiConnection? pi=null) => InTransaction(tx =>
+    internal WakeJob? Claim(IReadOnlyCollection<string>? activeTickets=null,PiConnection? pi=null) => Write(tx =>
     {
         Execute(tx,"""
             UPDATE wakes SET state='uncertain',detail='上次发送进程退出，等待目标聊天确认。'
@@ -53,7 +53,7 @@ internal sealed partial class DispatchCatalog
     internal void MarkSend(WakeJob job,string state,string? detail)
     {
         RejectInputIf(state is not ("queued" or "sent" or "uncertain" or "settings_blocked"), "无效的投递状态。");
-        int changed=InTransaction(tx =>
+        int changed=Write(tx =>
         {
             if (job.Continuation && Execute(tx,"""
                 UPDATE continuations SET state=$p1,detail=$p2,due=$p3 WHERE ticket=$p0 AND signal=$p4 AND state='sending'
@@ -73,22 +73,22 @@ internal sealed partial class DispatchCatalog
         if (changed>0) DispatchSignal.Notify(root,DispatchChannel.Progress);
     }
 
-    internal (PlanProposal Plan,WakeJob Job) ReadTicket(string ticket) => InTransaction(tx =>
+    internal (PlanProposal Plan,WakeJob Job) ReadTicket(string ticket) => Read(tx =>
     {
         var job = Select(tx,"SELECT ticket,draft,agent,chat FROM wakes WHERE ticket=$p0 AND attempts>0",
             r => new WakeJob(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),Id(ticket)).SingleOrDefault()
             ?? throw new ArgumentException($"在任务库 {Path.GetFullPath(root)} 中未找到已投递的启动票据。请核对派工服务和本工程 MCP 适配器的任务库目录。");
         return (ReadDraft(tx,job.DraftId),job);
-    },true);
+    });
 
     // The native CLI acknowledges adding input before the desktop consumes it. A work claim can happen
     // independently via A2A, so keep this receipt separate from the state of the individual signal.
-    internal bool ReserveOwnerNotice(WakeJob job) => InTransaction(tx=>
+    internal bool ReserveOwnerNotice(WakeJob job) => Write(tx=>
         Execute(tx,"INSERT OR IGNORE INTO codex_queue_notices(ticket,signal) VALUES($p0,$p1)",job.Ticket,job.Signal??0)==1);
 
     internal void Started(WakeJob job)
     {
-        int changed=InTransaction(tx =>
+        int changed=Write(tx =>
         {
             // Only consumption via work_next acknowledges the event that prompted a wake.
             Execute(tx,"DELETE FROM codex_queue_notices WHERE ticket=$p0",job.Ticket);
@@ -105,7 +105,7 @@ internal sealed partial class DispatchCatalog
 
     internal void RecordTurnError(WakeJob job,string detail)
     {
-        bool changed=InTransaction(tx=>
+        bool changed=Write(tx=>
         {
             if (Execute(tx,"UPDATE wakes SET detail=$p1,state=CASE WHEN state='sent' THEN 'uncertain' ELSE state END WHERE ticket=$p0 AND state IN ('sent','started') AND detail IS NOT $p1",job.Ticket,detail)==0) return false;
             Execute(tx,"INSERT INTO turn_interruptions(ticket,detail,at) VALUES($p0,$p1,$p2) ON CONFLICT(ticket) DO UPDATE SET detail=excluded.detail,at=excluded.at",job.Ticket,detail,Now);
@@ -114,10 +114,10 @@ internal sealed partial class DispatchCatalog
         if (changed) DispatchSignal.Notify(root,DispatchChannel.Progress);
     }
 
-    internal void Retry(string id,string agent) => InTransaction(tx =>
+    internal void Retry(string id,string agent) => Write(tx =>
     {
         var draft = ReadDraft(tx,id);
-        RejectStateIf(Scalar(tx,"SELECT 1 FROM wakes WHERE draft=$p0 AND agent=$p1 AND chat LIKE 'new:%' AND state IN ('sent','uncertain')",draft.DraftId,agent) is not null,
+        RejectStateIf(HasRow(tx,"SELECT 1 FROM wakes WHERE draft=$p0 AND agent=$p1 AND chat LIKE 'new:%' AND state IN ('sent','uncertain')",draft.DraftId,agent),
             "正在等 Antigravity 确认新对话的编号；重复创建可能产生两个工作对话。");
         if (draft.State!="running" || Execute(tx,"""
             UPDATE wakes SET state='queued',touched=$p2,detail=NULL WHERE draft=$p0 AND agent=$p1
