@@ -210,8 +210,9 @@ internal sealed partial class DispatchCatalog : SqliteStore
         return effort;
     }
 
-    internal void ReportSettings(string ticket,string? model,string? effort) => Write(tx=>
+    internal void ReportSettings(string ticket,InferenceSettings settings) => Write(tx=>
     {
+        var (model,effort)=settings;
         if (model is null) Execute(tx,"DELETE FROM codex_models WHERE ticket=$p0",ticket);
         else Execute(tx,"INSERT OR REPLACE INTO codex_models(ticket,model) VALUES($p0,$p1)",ticket,model);
         return effort is null ? Execute(tx,"DELETE FROM codex_reasoning WHERE ticket=$p0",ticket)

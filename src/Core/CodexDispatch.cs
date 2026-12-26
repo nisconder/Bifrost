@@ -24,30 +24,31 @@ internal static class CodexDispatch
             launch.CancelAfter(TimeSpan.FromSeconds(55));
             var ct=launch.Token;
             bool writable=catalog.MayWrite(job.DraftId,folder);
-            void RegisterWorkspace()
-            {
-                if (openDesktop is null || catalog.DesktopLinkRequested(job.Ticket,"workspace")) return;
-                string? issue=null;
-                try { openDesktop(WorkspaceLink(folder)); }
-                catch (Exception e) when (e is Win32Exception or InvalidOperationException)
-                {
-                    issue="Codex 桌面未接受工程链接"+
-                        (e is Win32Exception win?$"（系统错误 {win.NativeErrorCode}）。":"。");
-                }
-                catalog.RecordDesktopLink(job.Ticket,"workspace",issue);
-            }
             using var client=await standby.RentAsync(folder,ct);
             string chat=job.Chat;
             string? requested=draft.Content.ReasoningEffort,requestedModel=draft.Content.Model;
             bool configured=requested is not null || requestedModel is not null;
-            async Task<JsonElement> ReadOwner() =>
-                (await client.RequestAsync("thread/read",new {threadId=chat,includeTurns=false},ct)).GetProperty("thread");
+            async Task<InferenceSettings?> ReadOwner()
+            {
+                var owner=(await client.RequestAsync("thread/read",new {threadId=chat,includeTurns=false},ct)).GetProperty("thread");
+                return VerifyThread(owner,folder)==chat ? new(owner.Text("model"),owner.Text("reasoningEffort")) : null;
+            }
             JsonElement settings;
             bool creating=DispatchCatalog.IsDedicated(job.Chat);
             if (creating)
             {
                 // The desktop registers a new project through its workspace link. All input goes through the native API.
-                if (openDesktop is not null && (await client.WorkspaceAsync(folder,ct)).Count==0) RegisterWorkspace();
+                if (openDesktop is not null && (await client.WorkspaceAsync(folder,ct)).Count==0 &&
+                    !catalog.DesktopLinkRequested(job.Ticket,"workspace"))
+                {
+                    string? issue=null;
+                    try { openDesktop(WorkspaceLink(folder)); }
+                    catch (Exception e) when (e is Win32Exception or InvalidOperationException)
+                    {
+                        issue="Codex 桌面未接受工程链接"+(e is Win32Exception win?$"（系统错误 {win.NativeErrorCode}）。":"。");
+                    }
+                    catalog.RecordDesktopLink(job.Ticket,"workspace",issue);
+                }
                 issued=true; // A lost creation acknowledgement must never create a second chat automatically.
                 object start=writable?new {cwd=folder,ephemeral=false,sandbox="workspace-write"}:(object)new {cwd=folder,ephemeral=false};
                 settings=await client.RequestAsync("thread/start",start,ct);
@@ -71,18 +72,12 @@ internal static class CodexDispatch
                 {
                     // The desktop can keep its writer even for an idle chat. Route input to that owner.
                     var candidate=candidates.Single(c=>c.ConversationId==chat);
-                    string? ownerEffort=candidate.ReasoningEffort,ownerModel=candidate.Model;
-                    if (configured)
+                    var owner=configured ? await ReadOwner() ?? throw new InvalidOperationException("工作聊天回执不匹配。")
+                        : new InferenceSettings(candidate.Model,candidate.ReasoningEffort);
+                    catalog.ReportSettings(job.Ticket,owner);
+                    if ((requested is not null && owner.Effort!=requested) || (requestedModel is not null && owner.Model!=requestedModel))
                     {
-                        var owner=await ReadOwner();
-                        RejectStateIf(VerifyThread(owner,folder)!=chat, "工作聊天回执不匹配。");
-                        ownerEffort=owner.Text("reasoningEffort");
-                        ownerModel=owner.Text("model");
-                    }
-                    catalog.ReportSettings(job.Ticket,ownerModel,ownerEffort);
-                    if ((requested is not null && ownerEffort!=requested) || (requestedModel is not null && ownerModel!=requestedModel))
-                    {
-                        catalog.MarkSend(job,"settings_blocked",$"桌面持有原聊天。计划模型 {requestedModel??"沿用"}、深度 {requested??"沿用"}；宿主报告 {ownerModel??"未知"}、{ownerEffort??"未知"}。在原聊天调整后可重试原票。");
+                        catalog.MarkSend(job,"settings_blocked",$"桌面持有原聊天。计划模型 {requestedModel??"沿用"}、深度 {requested??"沿用"}；宿主报告 {owner.Model??"未知"}、{owner.Effort??"未知"}。在原聊天调整后可重试原票。");
                         return;
                     }
                     issued=true;
@@ -97,23 +92,20 @@ internal static class CodexDispatch
             catalog.SandboxReceipt(job.DraftId,chat,settings);
             string? title=creating ? DispatchCatalog.TargetTitle(job.Chat,folder,job.Agent,"codex",
                 draft.Content.Target(job.Agent).Slot) : null;
-            var previousThread=settings.GetProperty("thread");
-            string? previous=settings.Text("reasoningEffort")??previousThread.Text("reasoningEffort");
-            string? previousModel=settings.Text("model")??previousThread.Text("model");
-            catalog.ReportSettings(job.Ticket,previousModel,previous);
+            var thread=settings.GetProperty("thread");
+            var previous=new InferenceSettings(settings.Text("model")??thread.Text("model"),
+                settings.Text("reasoningEffort")??thread.Text("reasoningEffort"));
+            catalog.ReportSettings(job.Ticket,previous);
             if (configured)
             {
-                string? model=requestedModel??previousModel;
+                string? model=requestedModel??previous.Model;
                 var models=await client.ModelsAsync(settings.Text("modelProvider"),true,ct);
                 var choice=models.FirstOrDefault(m=>m.Matches(model));
-                if (choice is null)
+                if (choice is null || requested is not null && !choice.Efforts.Contains(requested,StringComparer.Ordinal))
                 {
-                    catalog.MarkSend(job,"settings_blocked",$"当前 Codex 宿主未提供模型 {model??"未知"}。");
-                    return;
-                }
-                if (requested is not null && !choice.Efforts.Contains(requested,StringComparer.Ordinal))
-                {
-                    catalog.MarkSend(job,"settings_blocked",$"模型 {model} 没有公布 {requested} 档位。可用档位为 {string.Join("、",choice.Efforts)}。");
+                    catalog.MarkSend(job,"settings_blocked",choice is null
+                        ? $"当前 Codex 宿主未提供模型 {model??"未知"}。"
+                        : $"模型 {model} 没有公布 {requested} 档位。可用档位为 {string.Join("、",choice.Efforts)}。");
                     return;
                 }
                 if (requestedModel is not null) requestedModel=choice.Model;
@@ -128,12 +120,8 @@ internal static class CodexDispatch
             accepted=true;
             if (configured)
             {
-                catalog.ReportSettings(job.Ticket,null,null);
-                try
-                {
-                    var owned=await ReadOwner();
-                    if (VerifyThread(owned,folder)==chat) catalog.ReportSettings(job.Ticket,owned.Text("model"),owned.Text("reasoningEffort"));
-                }
+                catalog.ReportSettings(job.Ticket,InferenceSettings.Inherit);
+                try { if (await ReadOwner() is {} owner) catalog.ReportSettings(job.Ticket,owner); }
                 catch (IOException) { /* The accepted turn has a durable receipt even if its settings cannot be read. */ }
             }
             // New Codex threads acquire a persisted rollout on the first turn.

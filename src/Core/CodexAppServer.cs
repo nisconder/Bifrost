@@ -1,16 +1,14 @@
 namespace HarnessBridge;
 
 // Each client owns its stdio transport. Only the client which starts a turn stays open for notifications.
-internal sealed class CodexAppServer : IDisposable
+internal sealed class CodexAppServer(Process process) : IDisposable
 {
-    private readonly Process process;
     private long requestId;
     private JsonElement? completedTurn;
     private sealed record NativeAction(string Thread,string Turn,string Summary);
     private readonly Queue<NativeAction> earlyActions=new();
     private bool observingTurn;
 
-    private CodexAppServer(Process child) => process = child;
     internal bool IsAlive => !process.HasExited;
     internal static bool TransportFailure(Exception e) => e is IOException or Win32Exception or OperationCanceledException
         or InvalidOperationException or ArgumentException or JsonException or KeyNotFoundException;
