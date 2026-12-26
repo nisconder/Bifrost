@@ -540,6 +540,36 @@ internal static class ProgressPageCheck
                     $"On-disk page regressed after stale write on completed {t10} in cycle {c}");
             }
 
+            // Exercise the live renderer after the measured board transitions, without changing the saved files.
+            var rendered=await tab.EvalJsonAsync($$"""
+                (() => {
+                  const byId=id=>document.getElementById(id), task='<test> & "example"';
+                  const patch={draftId:{{JsonSerializer.Serialize(id)}},generation:1e9,eventRevision:80,catalogRevision:23,
+                    stage:'blocked',state:'running',headline:task,next:'pending',problem:'wait',finished:false,updatedAtMs:Date.now(),
+                    peers:[{who:'peer',stateLabel:'live',attempts:2,projectUrl:'codex://projects/one',chatUrl:'about:blank',
+                      isCodex:true,plannedModel:'A',reportedModel:'B',plannedEffort:'low',reportedEffort:'high',
+                      antigravityChat:'source',desktopIssue:'warning'}],
+                    tasks:[{id:task,assignee:'author',state:'queued',timing:'then',evidence:'ok',details:[
+                      {text:'local',url:'file:///C:/test.txt'},{text:'remote',url:'file://host/share/txt'},{text:task}]}],
+                    history:[{time:'12:00',summary:task}]};
+                  window.__hbProgress(patch);
+                  const body=byId('tasks-body'), peers=byId('peers'), details=body.querySelector('details');
+                  if(!details || details.dataset.task!==task || body.querySelector('th').scope!=='row' ||
+                    body.querySelectorAll('a').length!==1 || body.querySelector('a').textContent!=='local' ||
+                    peers.querySelectorAll('a').length!==1 || !peers.textContent.includes('宿主回执 B') ||
+                    !peers.textContent.includes('宿主回执 high') || peers.querySelector('.path')?.textContent!=='source' ||
+                    peers.querySelector('.problem')?.textContent!=='warning' || byId('problem')?.textContent!=='wait' ||
+                    byId('timeline-list').querySelector('span')?.textContent!==task || document.querySelector('test'))return false;
+                  details.open=true;
+                  window.__hbProgress({...patch,generation:patch.generation+1,problem:null,history:[],peers:[]});
+                  window.__hbProgress({...patch,headline:'stale'});
+                  window.__hbProgress({...patch,generation:patch.generation+2,draftId:'other',headline:'wrong'});
+                  return body.querySelector('details')?.open && !byId('problem') && byId('timeline-section').hidden &&
+                    !peers.childElementCount && byId('headline').textContent===task;
+                })()
+                """,ct);
+            Check(rendered.GetBoolean(),"Live details, text or links changed across refresh");
+
             double overallP50 = Percentile(allLatencies, 0.50);
             double overallP95 = Percentile(allLatencies, 0.95);
             double overallMax = Percentile(allLatencies, 1.00);
