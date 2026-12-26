@@ -291,6 +291,38 @@ internal static class ReverseDispatchCheck
         Check(query.ExecuteScalar() is 0L,"claimed return left a final notice pending");
     }
 
+    private static async Task CheckPublishedTranscript(string root,string folder)
+    {
+        const string project="published-optics",plan="optics";
+        string scope=ProjectCoordinator.ProjectScope(project), chat=Guid.NewGuid().ToString();
+        var board=new ProjectStore(Path.Combine(root,"projects",scope));
+        board.Join("owner","antigravity",new(12341,"offline","local"),project);
+        board.Detach("offline");
+        WorkItem[] tasks=[new("work","codex","implement","verified")];
+        board.Publish("owner",plan,folder,tasks);
+        string logs=Directory.CreateDirectory(Path.Combine(root,".gemini","antigravity","brain",chat,".system_generated","logs")).FullName;
+        string Row(string source,string server,string result)
+        {
+            var args=new {member=scope+".original",plan,context=folder,tasks=new[]{tasks[0] with {Acceptance=result}}};
+            var tool=new {ServerName=server,ToolName="project_plan",Arguments=JsonSerializer.Serialize(args,JsonSerializerOptions.Web)};
+            return JsonSerializer.Serialize(new {source,tool_calls=new[]{new {name="call_mcp_tool",args=tool}}});
+        }
+        string matched=Row("MODEL","harness_bridge","verified");
+        File.WriteAllLines(Path.Combine(logs,"transcript.jsonl"),[matched]);
+        string full=Path.Combine(logs,"transcript_full.jsonl");
+        File.WriteAllLines(full,[Row("USER","harness_bridge","verified"),Row("MODEL","other","verified"),Row("MODEL","harness_bridge","changed")]);
+        Task<PlanProgress> Restore()=>AntigravityWorkspaceHook.RestorePublishedAsync(project,folder,chat,root,root);
+        try { await Restore(); throw new Exception("accepted a user, foreign server, altered task or abbreviated transcript"); }
+        catch (InvalidOperationException error) when (error.Message.Contains("冻结分工")) { }
+        File.AppendAllLines(full,[matched]);
+        var progress=await Restore();
+        Check(progress.RunProject==project && progress.Tasks?.Single().Task.Acceptance=="verified" &&
+            AntigravityWorkspaceHook.Recover(chat,root,root)==1 &&
+            new DispatchCatalog(root,true,"antigravity").Status(progress.DraftId,true).CoordinatorConversationId==chat,
+            "published project lost the original plan or coordinator");
+        Console.WriteLine("PASS published transcript recovery, frozen tasks, tool identity and original chat.");
+    }
+
     internal static async Task<int> RunAsync(string root,string exe)
     {
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(75));
@@ -303,6 +335,7 @@ internal static class ReverseDispatchCheck
         Environment.SetEnvironmentVariable("HB_TEST_CODEX",root);
         Environment.SetEnvironmentVariable("CODEX_THREAD_ID",chat);
         CheckCoordinatorLookup(folder);
+        await CheckPublishedTranscript(Path.Combine(root,"published"),folder);
         await CheckStandbyAsync(root,folder,chat,ct);
         new DispatchCatalog(root).ObserveChat(Guid.NewGuid().ToString(),[folder],null);
         using var serviceStop=new CancellationTokenSource();
