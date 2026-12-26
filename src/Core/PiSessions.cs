@@ -66,7 +66,8 @@ internal sealed class PiSessions : SqliteStore
             """,tx=>AddMissingColumn(tx,"notices","workspace","TEXT"));
     }
 
-    private static PiSessions? Reader(string root) => File.Exists(Path.Combine(root,FileName)) ? new(root,true) : null;
+    internal static bool Exists(string root) => File.Exists(Path.Combine(root,FileName));
+    private static PiSessions? Reader(string root) => Exists(root) ? new(root,true) : null;
 
     internal static string ChatId(string id) =>
         Regex.IsMatch(id, @"\A[A-Za-z0-9](?:[A-Za-z0-9._-]{0,198}[A-Za-z0-9])?\z")

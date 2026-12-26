@@ -39,8 +39,7 @@ internal sealed partial class DispatchCatalog
     private string? AntigravityWorkspace(PlanProgress p)
     {
         if (p.Workspace is not {} folder || Origin!="antigravity" || p.CoordinatorHost=="pi") return null;
-        var paths=p.CoordinatorConversationId is {} chat && File.Exists(Path.Combine(root,FileName("codex")))
-            ? new DispatchCatalog(root,true).ReportedFolders(chat) : null;
+        var paths=p.CoordinatorConversationId is {} chat ? Reader(root)?.ReportedFolders(chat) : null;
         if (paths is null) return "AGY 原对话尚无宿主工作区回执。工程路径来自计划。";
         if (paths.Length==0) return "AGY 原对话报告未挂载工程目录，文件操作可能需要单独授权。";
         if (paths.FirstOrDefault(path=>CoversWorkspace(path,folder)) is {} covered)

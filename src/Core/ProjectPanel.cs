@@ -88,7 +88,7 @@ public sealed class ProjectPanel(string dataRoot)
     }
 
     public InferenceSettings Settings(string workspace) =>
-        DispatchCatalog.Readers(DataRoot,"antigravity").SingleOrDefault()?.WorkspaceSettings(workspace) ?? InferenceSettings.Inherit;
+        DispatchCatalog.Reader(DataRoot,"antigravity")?.WorkspaceSettings(workspace) ?? InferenceSettings.Inherit;
 
     public InferenceSettings PiSettings(string workspace) => PiSessions.Settings(DataRoot,workspace);
     public List<CodexModelChoice> PiModels(string workspace) => PiSessions.Models(DataRoot,workspace)

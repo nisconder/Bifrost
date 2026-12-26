@@ -180,8 +180,7 @@ public static class PiInbox
                         nextPage=Environment.TickCount64+1000;
                     }
                     if (changed) DispatchSignal.Notify(root,DispatchChannel.Progress);
-                    if (codex is null && File.Exists(Path.Combine(root,DispatchCatalog.FileName("antigravity"))) &&
-                        new DispatchCatalog(root,true,"antigravity").PiCoordinating(link))
+                    if (codex is null && DispatchCatalog.Reader(root,"antigravity")?.PiCoordinating(link)==true)
                         codex=CodexDispatch.RunAsync(root,shutdown.Token,pi:link);
                     if (busy || current is not null) continue;
                     current=Pending(root,link).FirstOrDefault(n=>!sessions.HasNotice(n));

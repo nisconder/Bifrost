@@ -147,7 +147,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
 
     private (string,long?) WithPiWake(ProjectStore board,string state,bool wake=true)
     {
-        if (File.Exists(Path.Combine(dataRoot,"pi-sessions.sqlite")) && board.RegisteredName() is {} name &&
+        if (PiSessions.Exists(dataRoot) && board.RegisteredName() is {} name &&
             ManagedProject(name) is not null &&
             DispatchCatalog.Readers(dataRoot).FirstOrDefault(db => db.HasPiParticipant(name[3..])) is {} reader)
             new DispatchCatalog(dataRoot,origin:reader.Origin).PiChanged(name[3..],wake);

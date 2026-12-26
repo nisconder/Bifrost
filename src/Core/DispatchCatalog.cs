@@ -71,11 +71,10 @@ internal sealed partial class DispatchCatalog : SqliteStore
         _ => throw new ArgumentException("该宿主不能发起桌面派工。")
     };
     // Enumerating the opposite direction must never create or migrate its catalog.
-    internal static IEnumerable<DispatchCatalog> Readers(string root, string? only = null)
-    {
-        foreach (string origin in only is null ? new[] { "codex", "antigravity" } : [only])
-            if (File.Exists(Path.Combine(root, FileName(origin)))) yield return new(root, true, origin);
-    }
+    internal static DispatchCatalog? Reader(string root,string origin="codex") =>
+        File.Exists(Path.Combine(root,FileName(origin))) ? new(root,true,origin) : null;
+    internal static IEnumerable<DispatchCatalog> Readers(string root,string? only=null) =>
+        (only is null ? new[] { "codex", "antigravity" } : [only]).Select(o=>Reader(root,o)).OfType<DispatchCatalog>();
 
     internal string Origin { get; }
     internal static string PeerFor(string origin) => origin=="codex" ? "antigravity" : "codex";
