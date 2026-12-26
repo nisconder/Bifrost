@@ -26,9 +26,10 @@ internal sealed class ProgressPage
     private static string Time(DateTimeOffset t)=>t.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss zzz");
     internal static string StateScriptPath(string htmlPath)=>Path.ChangeExtension(htmlPath,".state.js");
 
-    private static CanonicalState BuildCanonical(PlanProgress p,bool finished,long eventRevision,long catalogRevision)
+    internal ProgressPage(PlanProgress p,bool finished,long eventRevision,long catalogRevision)
     {
         var d=p.Display!;
+        path=d.Page;
         var tasks=new List<TaskRowView>();
         var submissions=p.OriginalHandoff?.Tasks.ToLookup(o=>o.TaskId);
         var revisions=p.Activity?.Revisions.Where(v=>v.Review is not null).ToLookup(v=>v.TaskId);
@@ -86,14 +87,8 @@ internal sealed class ProgressPage
                 p.Model??"沿用原聊天",peer.ReportedModel??"尚未取得");
         });
         var history=d.History.ConvertAll(e=>new HistoryRowView(Time(e.Time),$"{e.Agent} · {Label(e.State)}{(e.Detail is null?"":" · "+e.Detail)}"));
-        return new(p.DraftId,p.Project,p.Workspace,p.State,finished,eventRevision,catalogRevision,
+        canonical=new(p.DraftId,p.Project,p.Workspace,p.State,finished,eventRevision,catalogRevision,
             d.Stage,d.Headline,d.Problem,d.Next,d.WorkspaceAccess,d.AntigravityWorkspace,peers,tasks,history);
-    }
-
-    internal ProgressPage(PlanProgress progress, bool finished, long eventRevision, long catalogRevision)
-    {
-        path = progress.Display!.Page;
-        canonical = BuildCanonical(progress, finished, eventRevision, catalogRevision);
         Fingerprint = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(canonical, JsonSerializerOptions.Web)));
     }
 
