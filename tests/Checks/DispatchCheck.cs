@@ -127,6 +127,7 @@ internal static class DispatchCheck
         FastDependencyWake(Path.Combine(root,"confirmed-idle"),confirmedIdle:true);
         await ConcurrentChatsAsync(Path.Combine(root,"concurrent-chats"));
         ReopenSeveralOwners(Path.Combine(root,"several-owners"));
+        ScopedClaims(Path.Combine(root,"scoped-claims"));
         OriginalOwners(Path.Combine(root,"original-owners"));
         await CompatibilityAsync(Path.Combine(root,"legacy"),exe,ct);
         await WorkspaceRoutingCheck.Run(root,exe,ct);
@@ -245,6 +246,70 @@ internal static class DispatchCheck
         catalog.Reconcile();
         Assert(catalog.Claim() is null && catalog.Resume(draft.DraftId,"builder").Continuations is [{State:"received"}],
             "an active MCP waiter received a duplicate native wake");
+    }
+
+    private static void ScopedClaims(string root)
+    {
+        var db=new DispatchCatalog(root,origin:"antigravity");
+        string folder=Directory.CreateDirectory(Path.Combine(root,"one")).FullName;
+        var pi=new PiConnection(folder,"original",Guid.NewGuid());
+        var alternate=pi with {Chat="different"};
+        var elsewhere=pi with {Workspace=Directory.CreateDirectory(Path.Combine(root,"two")).FullName};
+        string Approve(string name,PiConnection? link)
+        {
+            string chat=Guid.NewGuid().ToString("D");
+            var draft=db.SaveDraft(name,"lead","plan","context",[new("a","worker","do","test")],
+                [new("worker",chat,Host:"codex")],null,null,link?.Workspace??folder,
+                codexChats:[new(chat,DateTimeOffset.UnixEpoch)],pi:link);
+            return db.Approve(draft.DraftId,draft.Revision).DraftId;
+        }
+        string outside=Approve("outside",elsewhere),other=Approve("other",alternate),main=Approve("main",pi),native=Approve("desktop",null);
+        db.Reconcile(pi);
+        Assert(db.ReadDraft(main).State=="running" && new[]{outside,other,native}.All(id=>db.ReadDraft(id).State=="approved"),
+            "Pi reconciliation published another workspace or session");
+        db.Reconcile();
+        var primary=db.Claim(pi:pi)!;
+        Assert(primary.DraftId==main && db.Claim(pi:pi) is null,"scoped claim escaped the Pi chat");
+        var second=db.Claim(pi:alternate)!;
+        Assert(second.DraftId==other && db.Claim([primary.Ticket,second.Ticket],elsewhere)?.DraftId==outside,
+            "concurrent claims crossed coordinator scopes");
+        var desktop=db.Claim()!;
+        Assert(desktop.DraftId==native,"unscoped native job was consumed by Pi");
+        using var store=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {DataSource=Path.Combine(root,DispatchCatalog.FileName("antigravity"))}.ToString());
+        store.Open();
+        using var command=store.CreateCommand();
+        command.CommandText="""
+            UPDATE wakes SET touched=0;
+            INSERT INTO continuations(ticket,task,signal,due,state) SELECT ticket,'a',1,0,'sending' FROM wakes
+            """;
+        command.ExecuteNonQuery();
+        Assert(db.Claim(pi:pi) is null,"recovered ambiguous ticket was resent");
+        foreach (string id in new[]{main,other,outside,native})
+        {
+            var p=db.Status(id,true);
+            string expected=id==main?"uncertain":"sending";
+            Assert(p.Deliveries.Single().State==expected && p.Continuations!.Single().State==expected,
+                "stale ticket recovery changed another Pi scope or left its continuation behind");
+        }
+        string owner=Guid.NewGuid().ToString("D");
+        command.CommandText="INSERT INTO coordinator_returns(draft,chat) VALUES($draft,$owner)";
+        command.Parameters.AddWithValue("$draft",native);
+        command.Parameters.AddWithValue("$owner",owner);
+        command.ExecuteNonQuery();
+        db.AllowWorkspace(native,folder);
+        Assert(db.ClaimWorkspaceNotice()==(native,owner) && db.ClaimWorkspaceNotice() is null,"workspace notice was lost or repeated");
+        db.RearmWorkspaceNotice(native);
+        Assert(db.ClaimWorkspaceNotice()==(native,owner),"workspace notice could not be retried");
+        PlanProgress status=db.Status(native,true);
+        PlanProgress Stage(string stage,string? problem=null)=>status with {Display=status.Display! with {Stage=stage,Headline="headline",Problem=problem}};
+        var blocked=Stage("blocked","needs review");
+        Assert(db.Alert(Stage("working")) is null && db.Alert(Stage("queued")) is null && db.Alert(blocked)==(owner,"headline needs review") &&
+            db.Alert(blocked) is null && db.Alert(Stage("waiting")) is null && db.Alert(Stage("queued")) is null,"incorrect alert transition or duplicate");
+        Assert(db.Alert(Stage("working"))==(owner,"recovered") && db.Alert(Stage("working")) is null,"recovery notice missing or repeated");
+        Assert(db.Alert(blocked with {State="complete"}) is null && db.Alert(blocked with {CoordinatorHost="pi"}) is null,"sent after completion or to Pi");
+        db.RearmAlert(native,"recovered");
+        Assert(db.Alert(Stage("working")) is null && db.Alert(Stage("queued","busy"))==(owner,"headline busy"),"incorrect alert re-arm");
     }
 
     private static void ReopenSeveralOwners(string root)
