@@ -155,6 +155,26 @@ internal static class ReverseDispatchCheck
             catch(IOException e) when (e.Message.Contains("重复游标")) { }
         }
         finally { File.Delete(mode); }
+
+        async Task<Process> Child(CodexAppServer client) =>
+            Process.GetProcessById((await client.RequestAsync("fixture/identity",new {},ct)).GetProperty("pid").GetInt32());
+        using var discovery=new CodexClientStandby();
+        var idle=await discovery.RentAsync(null,ct);
+        using var idleChild=await Child(idle);
+        discovery.ReturnDiscovery(idle);
+        var redundant=await CodexAppServer.OpenAsync(ct);
+        using var redundantChild=await Child(redundant);
+        discovery.ReturnDiscovery(redundant);
+        Check(redundantChild.WaitForExit(3000),"second discovery connection leaked");
+        try { await discovery.RentAsync(null,new CancellationToken(true)); throw new Exception("cancelled rent succeeded"); }
+        catch(OperationCanceledException) { }
+        var reused=await discovery.RentAsync(null,ct);
+        Check(ReferenceEquals(reused,idle) && reused.IsAlive,"cancelled rent consumed a healthy discovery connection");
+        discovery.ReturnDiscovery(reused);
+        discovery.Dispose();
+        Check(idleChild.WaitForExit(3000),"idle transport survived cache shutdown");
+        try { await discovery.RentAsync(null,ct); throw new Exception("rent after shutdown succeeded"); }
+        catch(ObjectDisposedException) { }
     }
 
     internal static async Task<int> RunAsync(string root,string exe)
