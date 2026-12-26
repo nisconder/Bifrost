@@ -60,12 +60,43 @@ internal static class PiCheck
         return 0;
     }
 
+    private static void SessionChoices(string root,string folder,string other)
+    {
+        string dedicated=PiSessions.DedicatedId(root,folder,"pi");
+        TargetChoice Pick(string? chat=null)=>PiSessions.Target(root,folder,"pi",chat);
+        Check(Pick() is {Reason:"pi_dedicated_session",Candidates.Count:0,Pi.State:"offline"} &&
+            !Directory.Exists(root),"Pi discovery wrote a catalog before a session had connected");
+        var store=new PiSessions(root);
+        var a=new PiConnection(folder,"manual",Guid.NewGuid());
+        var b=a with {Chat="Manual",Pipe=Guid.NewGuid()};
+        var c=a with {Workspace=other,Pipe=Guid.NewGuid()};
+        Check(store.Connect(a,"provider/a","high",false) && store.Connect(c,"provider/c","low",true),
+            "could not create independent manual sessions");
+        store.SaveSettings(folder,new("provider/p","off"));
+        Check(Pick() is {Reason:"pi_active_session",Candidates.Count:1,Pi:{Chat:"manual",Model:"provider/a",Preferences.Model:"provider/p"}}
+            && Pick(dedicated).Pi?.Chat==dedicated,"unbound or explicitly dedicated session chose the wrong lease or settings");
+        Check(store.Connect(b,"provider/b","medium",true) && Pick().Pi?.Chat==dedicated &&
+            Pick(b.Chat).Pi is {State:"busy",Model:"provider/b"} && Pick(a.Chat).Pi?.Model=="provider/a",
+            "conflicting or case-distinct sessions were merged");
+        Check(!store.Pulse(a with {Pipe=b.Pipe},false,"bad","low") &&
+            PiSessions.Owns(root,a) && !PiSessions.Owns(root,a with {Pipe=b.Pipe}),"a different pipe acquired the lease");
+        store.Disconnect(a);
+        Check(Pick(a.Chat) is {Reason:"pi_bound_session",Pi.State:"offline"} && Pick().Pi?.Chat==b.Chat &&
+            !PiSessions.Online(root,folder,a.Chat) && PiSessions.Online(root,other,a.Chat),"offline binding crossed a workspace");
+        try { Pick("unknown"); throw new InvalidOperationException("accepted unknown manual chat"); }
+        catch (ArgumentException) { }
+        store.SaveSettings(folder,InferenceSettings.Inherit);
+        Check(Pick().Pi?.Preferences==InferenceSettings.Inherit,"reset Pi preference survived");
+        Console.WriteLine("PASS Pi exact leases, ambiguous and offline bindings, dedicated selection and preference reset.");
+    }
+
     internal static async Task<int> Run(string root,string exe)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(75));
         var ct=timeout.Token;
         string folder=Directory.CreateDirectory(Path.Combine(root,"Pi 工程")).FullName;
         string other=Directory.CreateDirectory(Path.Combine(root,"other","Pi 工程")).FullName;
+        SessionChoices(Path.Combine(root,"leases"),folder,other);
         string chat=Guid.NewGuid().ToString(),dedicated=Guid.NewGuid().ToString();
         File.WriteAllText(Path.Combine(root,"fixture.json"),JsonSerializer.Serialize(new {folder,chat,dedicated}));
         Environment.SetEnvironmentVariable("HARNESSBRIDGE_CODEX_CLI",Environment.ProcessPath);
