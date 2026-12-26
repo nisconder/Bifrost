@@ -20,6 +20,26 @@ internal static class StartPermissionCheck
         db.MarkSend(job,"sent",null);
         var first=db.PendingAntigravityStarts(id).Single();
         var before=db.Status(id,true);
+        // A blocked page directory must fail explicit recovery without advancing the saved revision.
+        string obstacle=Path.Combine(data,"not-a-directory");
+        File.WriteAllText(obstacle,"keep");
+        var blockedPath=before with { Display=before.Display! with { Page=Path.Combine(obstacle,"page.html") } };
+        try { db.SavePage(blockedPath); throw new InvalidOperationException("explicit page write swallowed an I/O error"); }
+        catch (IOException) { }
+        using var errors=new StringWriter();
+        var previous=Console.Error;
+        try
+        {
+            Console.SetError(errors);
+            db.SavePiPage(blockedPath);
+            Check(errors.ToString()=="","Pi tried to update an unrelated run");
+            db.SavePiPage(blockedPath with {CoordinatorHost="pi"});
+            new DispatchCatalog(data,true).SavePiPage(before with {CoordinatorHost="pi"});
+        }
+        finally { Console.SetError(previous); }
+        Check(errors.ToString().Contains("IOException") && errors.ToString().Contains("SqliteException") &&
+            File.ReadAllText(obstacle)=="keep","Pi progress failure was not reported or modified another file");
+        Check(db.TrySavePage(before),"failed page update advanced its revision");
         db.SavePage(before);
         var at=DateTimeOffset.FromUnixTimeSeconds(first.QueuedAt/1000);
         object Call(string service,string ticket) => new {name="call_mcp_tool",args=new
