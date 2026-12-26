@@ -1,6 +1,7 @@
 // Loaded by Pi's extension runtime. No npm packages or terminal automation required.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, type Socket, type Server } from "node:net";
@@ -33,16 +34,20 @@ function sameFolder(a: string, b: string) {
     return isAbsolute(a) && isAbsolute(b) && workspacePath(a).toLowerCase() === workspacePath(b).toLowerCase();
 }
 
+const modelId = (m: {provider: string; id: string}) => m.provider + "/" + m.id;
+const dedicatedChat = (ctx: ExtensionContext) => /^bifrost-[a-f0-9]{24}$/.test(ctx.sessionManager.getSessionId());
+const occupied = (ctx: ExtensionContext) => !ctx.isIdle() || ctx.hasPendingMessages();
+
 function prompt(n: Notice) {
+    const join = prefix + "project_join with " + JSON.stringify({project:n.project, agent:n.agent});
     if (n.return) return [
-        "Bifrost has a response for the project you coordinate. Call " + prefix + "project_join with",
-        JSON.stringify({project:n.project,agent:n.agent}) + ", then " + prefix + "work_next with its member and waitSeconds=0.",
+        "Bifrost has a response for the project you coordinate. Call " + join + ", then " + prefix + "work_next with its member and waitSeconds=0.",
         "Handle open questions with work_answer. Report the actual owner's result, artifacts and tests in this chat.",
         "Do not start a second plan, repeat delegation or take over the other agent's work.",
     ].join(" ");
     return [
         "Bifrost approved work in this workspace. Work directly in this folder. Use only the " + prefix + " tools for coordination.",
-        "Call " + prefix + "project_join with " + JSON.stringify({ project: n.project, agent: n.agent }) + ".",
+        "Call " + join + ".",
         "Pass its member to " + prefix + "work_next with waitSeconds=0. Answer open questions with work_answer.",
         "Do only your returned assignment. For rework, use assignment.rework.requestEvent as reworkEvent.",
         "Submit your result via " + prefix + "work_finish (member, taskId, result), or use work_block if blocked.",
@@ -53,6 +58,7 @@ function prompt(n: Notice) {
 
 export default function bifrost(pi: ExtensionAPI) {
     const configPath = join(dirname(fileURLToPath(import.meta.url)), "bridge.json");
+    const config = (): Config => JSON.parse(readFileSync(configPath,"utf8").replace(/^\uFEFF/, ""));
     let socket: Socket | undefined;
     let server: Server | undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
@@ -68,29 +74,21 @@ export default function bifrost(pi: ExtensionAPI) {
         status = text;
         if (ctx.hasUI) ctx.ui.setStatus("bifrost", "Bifrost · " + text);
     }
-    function busy(ctx: ExtensionContext) {
-        return !ctx.isIdle() || ctx.hasPendingMessages() || !!current;
-    }
-    function model(ctx: ExtensionContext) {
-        return { model: ctx.model ? ctx.model.provider + "/" + ctx.model.id : "", effort: pi.getThinkingLevel() };
-    }
+    const model = (ctx: ExtensionContext) => ({ model: ctx.model ? modelId(ctx.model) : "", effort: pi.getThinkingLevel() });
     function enabled() {
         const tools = new Set(pi.getActiveTools());
         return required.every(t => tools.has(prefix + t));
     }
     function models(ctx: ExtensionContext) {
         // Do not copy model definitions, provider URLs, headers, settings or credentials to the bridge.
-        return ctx.modelRegistry.getAvailable().slice(0,4096).map(m => ({
-            id: m.provider + "/" + m.id, efforts: getSupportedThinkingLevels(m),
-        })).filter(m => m.id.length <= 200);
-    }
-    function dedicatedChat(ctx: ExtensionContext) {
-        return /^bifrost-[a-f0-9]{24}$/.test(ctx.sessionManager.getSessionId());
+        return ctx.modelRegistry.getAvailable().slice(0,4096)
+            .map(m => ({ id: modelId(m), efforts: getSupportedThinkingLevels(m) })).filter(m => m.id.length <= 200);
     }
     async function restoreModel() {
         const previous = restore;
         restore = undefined;
-        if (previous) await previous();
+        try { await previous?.(); return true; }
+        catch { return false; }
     }
     async function selectModel(n: Notice,ctx: ExtensionContext): Promise<string | undefined> {
         if (!n.model && !n.effort) return;
@@ -98,7 +96,7 @@ export default function bifrost(pi: ExtensionAPI) {
         if (!initial) return "model";
         if ((!n.model || previous.model === n.model) && (!n.effort || previous.effort === n.effort)) return;
         if (!dedicatedChat(ctx)) return "manual";
-        const next = n.model ? ctx.modelRegistry.getAvailable().find(m => m.provider + "/" + m.id === n.model) : initial;
+        const next = n.model ? ctx.modelRegistry.getAvailable().find(m => modelId(m) === n.model) : initial;
         if (!next) return "model";
         const level = getSupportedThinkingLevels(next).find(l => l === n.effort);
         if (n.effort && !level) return "effort";
@@ -123,17 +121,10 @@ export default function bifrost(pi: ExtensionAPI) {
         server = socket = current = undefined;
     }
 
-    async function connect(ctx: ExtensionContext) {
+    async function connect(ctx: ExtensionContext, cfg = config()) {
         if (active) return;
-        const cfg = JSON.parse(readFileSync(configPath,"utf8").replace(/^\uFEFF/, "")) as Config;
-        if (!isAbsolute(cfg.command) || !existsSync(cfg.command) || !isAbsolute(cfg.data)) {
-            show(ctx, "check bridge.json");
-            return;
-        }
-        if (typeof pi.registerMcpServer !== "function") {
-            show(ctx, "Pi MCP support required");
-            return;
-        }
+        if (!isAbsolute(cfg.command) || !existsSync(cfg.command) || !isAbsolute(cfg.data)) return show(ctx, "check bridge.json");
+        if (typeof pi.registerMcpServer !== "function") return show(ctx, "Pi MCP support required");
         const chat = ctx.sessionManager.getSessionId();
         const nonce = randomUUID().replaceAll("-", "");
         const pipe = "\\\\.\\pipe\\Bifrost-Pi-" + nonce;
@@ -150,12 +141,11 @@ export default function bifrost(pi: ExtensionAPI) {
                 online = ready = false;
                 if (active) show(ctx, "disconnected · /reload");
             });
-            const lines = createInterface({ input: client, crlfDelay: Infinity });
-            lines.on("line", async line => {
+            createInterface({ input: client, crlfDelay: Infinity }).on("line", async line => {
                 if (!active || line.length > 8192) return;
                 let msg: { type: string; notice?: Notice };
                 try { msg = JSON.parse(line); } catch { return; }
-                if (msg.type === "conflict") { show(ctx, "already connected in another window"); return; }
+                if (msg.type === "conflict") return show(ctx, "already connected in another window");
                 if (msg.type === "connected") {
                     online = true;
                     show(ctx, "ready");
@@ -167,42 +157,31 @@ export default function bifrost(pi: ExtensionAPI) {
                 if (!online || msg.type !== "offer" || !n || !/^HB-[a-f0-9]{32}$/.test(n.project)) return;
                 if (n.workspace && !sameFolder(n.workspace, ctx.cwd)) {
                     send("refused", { key: n.key, reason: "workspace" });
-                    show(ctx, "workspace mismatch · /bifrost");
-                    return;
+                    return show(ctx, "workspace mismatch · /bifrost");
                 }
-                if (busy(ctx) || !enabled() || !ctx.model) {
-                    send("deferred", { key: n.key });
-                    return;
-                }
+                if (occupied(ctx) || current || !enabled() || !ctx.model) return send("deferred", { key:n.key });
                 current = n;
                 show(ctx, n.return ? "project reply" : "dispatch " + n.task);
+                const reason = await selectModel(n,ctx).catch(() => "model");
+                if (!active || current !== n) return;
+                let failed = false;
                 try {
-                    const reason = await selectModel(n,ctx).catch(() => "model");
-                    if (!active || current !== n) return;
-                    if (reason || !ctx.isIdle() || ctx.hasPendingMessages()) {
-                        await restoreModel().catch(() => {});
-                        if (reason) { send("refused",{reason}); show(ctx,"check model / thinking level"); }
-                        else send("deferred");
-                        current = undefined;
+                    if (!reason && !occupied(ctx)) {
+                        pi.sendMessage({
+                            customType: "bifrost", content: prompt(n), display: true, details: { key: n.key, task: n.task },
+                        }, { triggerTurn: true });
                         return;
                     }
-                    pi.sendMessage({
-                        customType: "bifrost", content: prompt(n), display: true,
-                        details: { key: n.key, task: n.task },
-                    }, { triggerTurn: true });
-                } catch {
-                    await restoreModel().catch(() => {});
-                    send("deferred");
-                    current = undefined;
-                    show(ctx, "could not start · /reload");
-                }
+                } catch { failed = true; }
+                await restoreModel();
+                if (reason) { send("refused",{reason}); show(ctx,"check model / thinking level"); }
+                else send("deferred");
+                current = undefined;
+                if (failed) show(ctx, "could not start · /reload");
             });
         });
         server.on("error", () => { close(); show(ctx, "connection failed"); });
-        await new Promise<void>((ok, fail) => {
-            server!.once("error", fail);
-            server!.listen(pipe, () => { server!.off("error", fail); ok(); });
-        });
+        await once(server.listen(pipe), "listening");
         server.unref();
         pi.registerMcpServer(serverName, {
             command: cfg.command,
@@ -213,15 +192,14 @@ export default function bifrost(pi: ExtensionAPI) {
                 "plan_draft","plan_execute","plan_status"].map(t => [t,"direct"])),
             description: "Bifrost local project collaboration: receive tasks, coordinate with other agents and submit results.",
         });
-        let lastState = "";
-        let lastHeartbeat = 0;
-        let attempts = 0;
+        let lastState = "", lastHeartbeat = 0, attempts = 0;
         timer = setInterval(() => {
             if (!active) return;
             if (!ready && ++attempts === 60) show(ctx, "waiting for Pi MCP tools · /mcp");
             if (!socket?.writable) return;
-            const state = { ...model(ctx), busy: busy(ctx) || !enabled() || !ctx.model };
-            if (!ready && (!enabled() || !ctx.model)) return;
+            const available = enabled() && !!ctx.model;
+            if (!ready && !available) return;
+            const state = { ...model(ctx), busy: occupied(ctx) || !!current || !available };
             const signature = JSON.stringify(state);
             if (!ready || signature !== lastState || Date.now() - lastHeartbeat >= 4000) {
                 send(ready ? "state" : "ready", state);
@@ -235,10 +213,8 @@ export default function bifrost(pi: ExtensionAPI) {
 
     pi.on("session_start", async (_,ctx) => {
         if (process.platform !== "win32" || !["tui","rpc"].includes(ctx.mode) || !existsSync(configPath)) return;
-        const dedicated = dedicatedChat(ctx);
-        const cfg = JSON.parse(readFileSync(configPath,"utf8").replace(/^\uFEFF/, "")) as Config;
-        const scoped = cfg.workspaces?.some(p => sameFolder(p, ctx.cwd));
-        if (dedicated || (ctx.mode === "tui" && scoped)) await connect(ctx);
+        const cfg = config();
+        if (dedicatedChat(ctx) || (ctx.mode === "tui" && cfg.workspaces?.some(p => sameFolder(p, ctx.cwd)))) await connect(ctx, cfg);
     });
     pi.registerCommand("bifrost", {
         description: "Connect this Pi chat to Bifrost, or show its project and session ID",
@@ -269,14 +245,11 @@ export default function bifrost(pi: ExtensionAPI) {
         show(ctx,current.task + " · " + tool);
     });
     pi.on("agent_settled",async (_,ctx) => {
-        let restored = true;
-        await restoreModel().catch(() => { restored = false; });
+        const restored = await restoreModel();
         if (!online) return;
-        if (current) {
-            send("settled",{busy:false});
-            current = undefined;
-        } else send("state",{busy:false});
+        send(current ? "settled" : "state", {busy:false});
+        current = undefined;
         show(ctx,restored ? "ready" : "check restored model");
     });
-    pi.on("session_shutdown",() => close());
+    pi.on("session_shutdown",close);
 }
