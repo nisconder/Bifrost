@@ -174,6 +174,14 @@ internal static class Program
         var b = Pair.Create("antigravity", "test", true, root, port);
         var loss = new LoseAck();
         await using var first = await Endpoint.OpenAsync(a, loss);
+        Check((await first.InboxAsync()).PeerNotice is null, "空收件箱不应连接离线的对端");
+        using (var cancelled = new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            try { await first.ProbeAsync(cancelled.Token); throw new Exception("取消探测被当作离线"); }
+            catch (OperationCanceledException) { }
+        }
+        Check(await first.ProbeAsync() is not null, "未启动的对端被报告为在线");
         Endpoint? second = await Endpoint.OpenAsync(b);
         try
         {
@@ -182,6 +190,11 @@ internal static class Program
             second.Reply(sent[2].TaskId!, "丙的答复");
             second.Reply(sent[0].TaskId!, "甲的答复");
             first.Reply(sent[1].TaskId!, "乙的答复");
+            loss.Armed = true;
+            var missed = await first.InboxAsync();
+            Check(missed.PeerNotice == Delivery.Label(Delivery.Uncertain) && missed.Replies.Count == 0,
+                "查收失败后应保留待查回执");
+            Check(await first.ProbeAsync() is null, "丢失查收响应后未能重新连接");
             var firstInbox = await first.InboxAsync();
             var secondInbox = await second.InboxAsync();
             Check(firstInbox.Replies.Single(r => r.TaskId == sent[0].TaskId).Reply == "甲的答复" &&
@@ -222,7 +235,8 @@ internal static class Program
             second = await Endpoint.OpenAsync(Pair.Create("antigravity", "different-pair", true, root, port));
             var wrong = await first.SendAsync("不得投递到另一对话");
             Check(wrong.State == Delivery.Rejected && second.Store.History().Count == 0, "错误配对接收了消息");
-            Console.WriteLine("PASS task-pagination, simultaneous-bidirectional, reverse-replies, multiline, consumed-replies, peer-offline, durable-lost-ack, restart-dedup, concurrent-dedup, authentication, pair-isolation");
+            Check(await first.ProbeAsync() == "对端端口上的 Agent Card 与当前配对不符。", "探测未校验新对端身份");
+            Console.WriteLine("PASS cold-probe, cancelled-probe, interrupted-inbox, task-pagination, simultaneous-bidirectional, reverse-replies, multiline, consumed-replies, peer-offline, durable-lost-ack, restart-dedup, concurrent-dedup, authentication, pair-isolation");
             return 0;
         }
         finally { if (second is not null) await second.DisposeAsync(); }
