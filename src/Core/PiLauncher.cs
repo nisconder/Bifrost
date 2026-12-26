@@ -94,7 +94,7 @@ internal sealed partial class DispatchCatalog
         try
         {
             var draft=ReadDraft(id);
-            if (draft.Content.PiCoordinatorSession is null && draft.Content.Targets.All(t=>t.Host!="pi")) return;
+            if (!draft.Content.IncludesPi) return;
             if (wake) WakePi(draft);
             SavePiPage(Status(id));
         }

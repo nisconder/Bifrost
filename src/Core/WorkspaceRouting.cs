@@ -105,8 +105,9 @@ internal sealed partial class DispatchCatalog
     private static TargetChoice Available(SqliteTransaction tx,string folder,TargetChoice choice,List<WorkspaceChat>? live=null)
     {
         bool Stale(string key) => !CanUseWorkspaceChat(tx,folder,KnownDestination(tx,key),choice.Candidates,live is not null);
-        var busy=Occupied(tx,Destination(choice.Target,folder));
-        if (busy is null && !Stale(Destination(choice.Target,folder))) return choice;
+        string destination=Destination(choice.Target,folder);
+        var busy=Occupied(tx,destination);
+        if (busy is null && !Stale(destination)) return choice;
         for (int slot=1;;slot++)
         {
             var alternate=new ChatTarget(choice.Target.Agent,Dedicated:true,Host:choice.Target.Host,Slot:slot);
@@ -128,26 +129,24 @@ internal sealed partial class DispatchCatalog
         var candidates=live ?? Select(tx,"SELECT chat,seen FROM observed_chats WHERE workspace=$p0 ORDER BY seen DESC,chat",
             r=>new WorkspaceChat(r.GetString(0),Timestamp(r,1)),key);
         string? pinned=(string?)Scalar(tx,"SELECT destination FROM workspace_bindings WHERE workspace=$p0 AND agent=$p1",key,agent);
-        if (pinned is not null && CanUseWorkspaceChat(tx,folder,KnownDestination(tx,pinned),candidates,live is not null))
+        if (pinned is not null && KnownDestination(tx,pinned) is {} chat && CanUseWorkspaceChat(tx,folder,chat,candidates,live is not null))
         {
-            string chat=KnownDestination(tx,pinned);
             string? route=IsDedicated(pinned)?pinned:(string?)Scalar(tx,"SELECT destination FROM dedicated_chats WHERE chat=$p0",chat);
             return Available(tx,folder,new(IsDedicated(chat)?new(agent,null,true,Peer):new(agent,chat,Host:Peer),"workspace_binding",candidates,
                 route is null?null:TargetTitle(route,folder,agent,Peer)),live);
         }
-        if (useSingleObserved && candidates.Count==1)
-            return Available(tx,folder,new(new(agent,candidates[0].ConversationId,Host:Peer),"only_workspace_chat",candidates),live);
-        return Available(tx,folder,NewTarget(folder,agent,candidates,Peer),live);
+        return Available(tx,folder,DefaultTarget(folder,agent,candidates,Peer,useSingleObserved),live);
     }
 
-    internal static TargetChoice NewTarget(string folder,string agent,List<WorkspaceChat> candidates,string host="antigravity")
+    internal static TargetChoice DefaultTarget(string folder,string agent,List<WorkspaceChat> candidates,string host,bool useSingle=true)
     {
+        if (useSingle && candidates.Count==1) return new(new(agent,candidates[0].ConversationId,Host:host),"only_workspace_chat",candidates);
         var dedicated=new ChatTarget(agent,null,true,host);
         return new(dedicated,candidates.Count==0?"no_workspace_chat":"dedicated_worker",candidates,TargetTitle(Destination(dedicated,folder),folder,agent,host));
     }
 
     internal bool HasWorkspaceIndex() => Read(tx=>HasColumn(tx,"drafts","workspace"));
-    internal bool WorkspaceBoardFinished(string id) => Board(ReadDraft(id),true).Finished();
+    internal bool WorkspaceBoardFinished(PlanProposal draft) => Board(draft,true).Finished();
 
     internal TargetChoice Choices(string workspace,string agent,List<WorkspaceChat>? live=null) =>
         Read(tx=>ResolveTarget(tx,"",Folder(workspace),ProjectStore.Name(agent),true,live));

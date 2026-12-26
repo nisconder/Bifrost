@@ -41,26 +41,21 @@ internal sealed partial class DispatchCatalog
 
     internal IEnumerable<PiNotice> PiOffers(PiConnection link)
     {
-        foreach (var offer in Offers(link.Workspace,"pi",null))
-        {
-            var draft=ReadDraft(offer.Draft);
-            if (MatchesPi(draft,offer.Agent,link) &&
-                draft.Content.Targets.Any(t=>t.Agent==offer.Agent && t.ConversationId==link.Chat) &&
-                PiWork(draft,offer.Agent) is {} notice) yield return notice;
-        }
+        foreach (var (draft,agent) in Offers(link.Workspace,"pi",null))
+            if (MatchesPi(draft,agent,link) && draft.Content.Targets.Any(t=>t.Agent==agent && t.ConversationId==link.Chat) &&
+                PiWork(draft,agent) is {} notice) yield return notice;
         var plans=Read(tx=>Select(tx,"""
-            SELECT id FROM drafts WHERE state IN ('running','complete') AND workspace=$p0
+            SELECT id,revision,state,spec FROM drafts WHERE state IN ('running','complete') AND workspace=$p0
             AND json_extract(spec,'$.PiCoordinatorSession')=$p1 ORDER BY created
-            """,r=>r.GetString(0),FolderKey(link.Workspace),link.Chat));
-        foreach (var id in plans)
+            """,Proposal,FolderKey(link.Workspace),link.Chat));
+        foreach (var draft in plans)
         {
-            var draft=ReadDraft(id);
             var lead=draft.Content.Coordinator;
             var board=Board(draft,true);
             if (PiWork(draft,lead) is {} task) { yield return task; continue; }
             long sequence=board.ReturnSignal(lead);
             if (sequence>0 && !new PiSessions(root,true).ReturnSeen(draft.RunProject,sequence))
-                yield return new PiNotice(Origin,id,draft.RunProject,lead,"",sequence,true,Workspace:draft.Content.Workspace);
+                yield return new PiNotice(Origin,draft.DraftId,draft.RunProject,lead,"",sequence,true,Workspace:draft.Content.Workspace);
         }
     }
 

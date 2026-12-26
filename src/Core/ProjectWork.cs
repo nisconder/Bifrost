@@ -115,7 +115,7 @@ internal sealed partial class ProjectStore
             var delivery=completed.GetValueOrDefault(item.Id);
             string owner=item.Assignee;
             string host=owner==approved.Coordinator ? approved.CoordinatorHost :
-                original ? approved.Targets.Single(t=>t.Agent==owner).Host :
+                original ? approved.Target(owner).Host :
                 approved.Targets.FirstOrDefault(t=>t.Agent==owner)?.Host ?? members.GetValueOrDefault(owner,"unbound");
             return new(item.Id,owner,host,byId.GetValueOrDefault(item.Id)?.State ?? "missing",
                 delivery?.Actor,delivery is null?null:members.GetValueOrDefault(delivery.Actor),delivery?.Seq);

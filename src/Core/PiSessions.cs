@@ -239,7 +239,7 @@ internal sealed class PiSessions : SqliteStore
 
     internal static ChatDelivery Describe(string root,string origin,PlanProposal draft,ChatDelivery delivery,List<WorkStatus>? tasks,ReadySignal? signal)
     {
-        var target=draft.Content.Targets.Single(t=>t.Agent==delivery.Agent);
+        var target=draft.Content.Target(delivery.Agent);
         if (draft.Content.Workspace is not {} folder || target.ConversationId is not {} chat) return delivery;
         var route=InFolder(root,folder).FirstOrDefault(s=>s.Chat==chat) ?? new PiRoute("offline",chat);
         route=route with { Workspace=folder };

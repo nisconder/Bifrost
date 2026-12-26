@@ -96,7 +96,7 @@ internal static class CodexDispatch
             }
             catalog.SandboxReceipt(job.DraftId,chat,settings);
             string? title=creating ? DispatchCatalog.TargetTitle(job.Chat,folder,job.Agent,"codex",
-                draft.Content.Targets.Single(t=>t.Agent==job.Agent).Slot) : null;
+                draft.Content.Target(job.Agent).Slot) : null;
             var previousThread=settings.GetProperty("thread");
             string? previous=settings.Text("reasoningEffort")??previousThread.Text("reasoningEffort");
             string? previousModel=settings.Text("model")??previousThread.Text("model");

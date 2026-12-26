@@ -70,15 +70,15 @@ internal sealed partial class DispatchCatalog
             draft=ReadDraft(id);
             if (draft.State=="complete") return Status(id);
         }
-        RejectStateIf(draft.State!="running" || !draft.Content.Targets.Any(t=>t.Agent==agent), "续接需要已确认运行的计划和该计划的远端成员。");
-        if (draft.Content.Targets.Single(t=>t.Agent==agent).Host=="pi")
+        var target=draft.State=="running" ? draft.Content.Targets.SingleOrDefault(t=>t.Agent==agent) : null;
+        RejectStateIf(target is null, "续接需要已确认运行的计划和该计划的远端成员。");
+        if (target.Host=="pi") WakePi(draft,agent,true);
+        else
         {
-            WakePi(draft,agent,true);
-            return Status(id);
+            RejectStateIf(!HarnessHost.Describe(target.Host).NativeChatWake,
+                "该宿主通过 MCP project_join 和 work_next 等待任务，尚无原生对话唤醒接口。");
+            ReconcileContinuations(draft,Board(draft),agent);
         }
-        RejectStateIf(!HarnessHost.Describe(draft.Content.Targets.Single(t=>t.Agent==agent).Host).NativeChatWake,
-            "该宿主通过 MCP project_join 和 work_next 等待任务，尚无原生对话唤醒接口。");
-        ReconcileContinuations(draft,Board(draft),agent);
         return Status(id);
     }
 

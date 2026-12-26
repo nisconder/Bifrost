@@ -78,11 +78,8 @@ public sealed class ProjectPanel(string dataRoot)
         return progress.Display!.Page;
     }
 
-    public InferenceSettings Settings(string workspace)
-    {
-        if (!File.Exists(Path.Combine(DataRoot,DispatchCatalog.FileName("antigravity")))) return InferenceSettings.Inherit;
-        return new DispatchCatalog(DataRoot,true,"antigravity").WorkspaceSettings(workspace);
-    }
+    public InferenceSettings Settings(string workspace) =>
+        DispatchCatalog.Readers(DataRoot,"antigravity").SingleOrDefault()?.WorkspaceSettings(workspace) ?? InferenceSettings.Inherit;
 
     public InferenceSettings PiSettings(string workspace) => PiSessions.Settings(DataRoot,workspace);
     public List<CodexModelChoice> PiModels(string workspace) => PiSessions.Models(DataRoot,workspace)

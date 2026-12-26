@@ -5,6 +5,8 @@ public sealed record DraftContent(string Project,string Coordinator,string Plan,
 {
     [JsonIgnore(Condition=WhenWritingNull)]
     public string? PiCoordinatorSession { get; init; }
+    internal bool IncludesPi => PiCoordinatorSession is not null || Targets.Any(t=>t.Host=="pi");
+    internal ChatTarget Target(string agent) => Targets.Single(t=>t.Agent==agent);
 }
 public sealed record ExecuteDraftArguments(string DraftId,int Revision);
 public sealed record ExecuteDraftCall(string Tool,ExecuteDraftArguments Arguments);
@@ -75,7 +77,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
     }
 
     internal string Origin { get; }
-    internal string Peer => Origin=="codex" ? "antigravity" : "codex";
+    internal static string PeerFor(string origin) => origin=="codex" ? "antigravity" : "codex";
+    internal string Peer => PeerFor(Origin);
     internal DispatchCatalog(string dataRoot,bool readOnly=false,string origin="codex") : base(dataRoot,FileName(origin),readOnly)
     {
         root = dataRoot;
@@ -155,9 +158,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
 
     internal bool CheckManagedJoin(string id,string agent,string host,PiConnection? pi=null) => Read(tx =>
     {
-        if (!HasRow(tx,"SELECT 1 FROM drafts WHERE id=$p0",id)) return false;
-        var draft=ReadDraft(tx,id);
-        if (draft.Content.PublishedBoard) return false;
+        if (FindDraft(tx,id) is not { Content.PublishedBoard:false } draft) return false;
         RejectStateIf(draft.State is "draft" or "approved", "工作项尚未发布，成员需等待确认派工完成。");
         string? expected=agent==draft.Content.Coordinator ? draft.Content.CoordinatorHost : draft.Content.Targets.FirstOrDefault(t=>t.Agent==agent)?.Host;
         RejectStateIf(expected is not null && expected!=host, "这个成员已在批准的计划中绑定到其他宿主。");
@@ -165,12 +166,12 @@ internal sealed partial class DispatchCatalog : SqliteStore
         return true;
     });
 
-    internal List<(string Draft,string Agent)> Offers(string folder,string host,string? agent) => Read(tx=>Select(tx,"""
-        SELECT d.id,w.agent FROM wakes w JOIN drafts d ON d.id=w.draft
+    internal List<(PlanProposal Draft,string Agent)> Offers(string folder,string host,string? agent) => Read(tx=>Select(tx,"""
+        SELECT d.id,d.revision,d.state,d.spec,w.agent FROM wakes w JOIN drafts d ON d.id=w.draft
         WHERE d.workspace=$p0 AND d.state='running' AND w.chat=('mcp:' || $p1 || ':' || w.agent)
           AND w.state IN ('awaiting_join','started') AND ($p2 IS NULL OR w.agent=$p2)
         ORDER BY d.created,w.rowid
-        """,r=>(r.GetString(0),r.GetString(1)),FolderKey(folder),host,agent));
+        """,r=>(Proposal(r),r.GetString(4)),FolderKey(folder),host,agent));
 
     internal void JoinedOffer(string id,string agent) => Write(tx=>Execute(tx,
         "UPDATE wakes SET state='started',touched=$p2 WHERE draft=$p0 AND agent=$p1 AND state='awaiting_join'",id,agent,Now));
@@ -191,14 +192,14 @@ internal sealed partial class DispatchCatalog : SqliteStore
         return HostJson.ChatId(candidate) ?? throw new ArgumentException("请提供目标聊天的完整 UUID 或宿主聊天链接。");
     }
 
-    private static PlanProposal ReadDraft(SqliteTransaction tx,string id)
-    {
-        string canonical=Id(id);
-        return Select(tx,"SELECT revision,state,spec FROM drafts WHERE id=$p0",r => new PlanProposal(canonical,r.GetInt32(0),
-            r.GetString(1),JsonSerializer.Deserialize<DraftContent>(r.GetString(2))!),canonical).SingleOrDefault()
-            ?? throw new ArgumentException("找不到此草案。");
-    }
+    private static PlanProposal Proposal(SqliteDataReader r) =>
+        new(r.GetString(0),r.GetInt32(1),r.GetString(2),JsonSerializer.Deserialize<DraftContent>(r.GetString(3))!);
+    private static PlanProposal? FindDraft(SqliteTransaction tx,string id) =>
+        Select(tx,"SELECT id,revision,state,spec FROM drafts WHERE id=$p0",Proposal,Id(id)).SingleOrDefault();
+    private static PlanProposal ReadDraft(SqliteTransaction tx,string id) =>
+        FindDraft(tx,id) ?? throw new ArgumentException("找不到此草案。");
     internal PlanProposal ReadDraft(string id) => Read(tx => ReadDraft(tx,id));
+    internal PlanProposal? FindDraft(string id) => Read(tx => FindDraft(tx,id));
 
     internal static string? NormalizeEffort(string value)
     {
@@ -226,10 +227,10 @@ internal sealed partial class DispatchCatalog : SqliteStore
         var validated = ProjectStore.ValidateTasks(tasks);
         var workers = ProjectCoordinator.RemoteOwners(validated,coordinator).Order(StringComparer.Ordinal).ToArray();
         RejectInputIf(workers.Length == 0, "计划中至少需要一项交给远端成员的工作。");
-        var provided = new Dictionary<string,ChatTarget>(StringComparer.Ordinal);
+        var provided = new Dictionary<string,ChatTarget>();
         foreach (var t in targets ?? [])
         {
-            RejectInputIf(t is null || !workers.Contains(t.Agent,StringComparer.Ordinal), "每个目标必须对应计划中唯一的远端负责人。");
+            RejectInputIf(t is null || Array.BinarySearch(workers,t.Agent,StringComparer.Ordinal)<0, "每个目标必须对应计划中唯一的远端负责人。");
             var host=HarnessHost.Describe(t.Host);
             RejectInputIf(host.Id==Origin || (pi is not null && host.Id=="pi"), "同一计划请选择一个对端桌面宿主。");
             RejectInputIf(host.NativeChatWake ? t.Dedicated == (t.ConversationId is not null) : t.Dedicated || (host.Id!="pi" && t.ConversationId is not null),
@@ -280,11 +281,11 @@ internal sealed partial class DispatchCatalog : SqliteStore
                     "修订这份结构化计划时请提交完整的负责人、产物和依赖。");
                 division=approvedDivision;
             }
+            bool targetsCodex=pinned.Any(t=>t.Host=="codex");
             workspaceAccess??=prior?.Content.WorkspaceAccess;
             RejectInputIf(workspaceAccess is not (null or "host-default" or "workspace-write") ||
-                (workspaceAccess=="workspace-write" && (Origin!="antigravity" || folder is null || pinned.All(t=>t.Host!="codex"))),
+                (workspaceAccess=="workspace-write" && (Origin!="antigravity" || folder is null || !targetsCodex)),
                 "workspaceAccess 可取 host-default，或给明确指定工程目录的 Codex 分工使用 workspace-write。");
-            bool targetsCodex=pinned.Any(t=>t.Host=="codex");
             bool piOnly=pinned.All(t=>t.Host=="pi");
             var defaults=prior is not null ? new InferenceSettings(prior.Content.Model,prior.Content.ReasoningEffort)
                 : targetsCodex && folder is not null ? WorkspaceSettings(tx,folder)
@@ -387,7 +388,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 var unconfirmed=Read(tx => Select(tx,"SELECT agent FROM wakes WHERE draft=$p0 AND (state='awaiting_join' OR (attempts>0 AND state IN ('sending','sent','uncertain'))) AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=wakes.ticket AND c.state IN ('queued','sending'))",
                     r=>r.GetString(0),id));
                 foreach (string agent in unconfirmed)
-                    if (board.HasMember(agent,draft.Content.Targets.Single(t=>t.Agent==agent).Host))
+                    if (board.HasMember(agent,draft.Content.Target(agent).Host))
                         Write(tx=>Execute(tx,"UPDATE wakes SET state='started',detail=NULL WHERE draft=$p0 AND agent=$p1 AND state IN ('awaiting_join','sending','sent','uncertain')",id,agent));
                 ReconcileContinuations(draft,board);
                 if (board.Finished() && board.DispatchWork(draft.Content).Item2.AllSubmittedByOwners) Complete(id,board);
@@ -459,7 +460,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 """,r=>
                 {
                     string agent=r.GetString(0),chat=r.GetString(1),state=r.GetString(2);
-                    var target = view.Content.Targets.Single(t => t.Agent == agent);
+                    var target = view.Content.Target(agent);
                     bool native = HarnessHost.Describe(target.Host).NativeChatWake;
                     bool joined = activity?.Members.Any(m => m.Name == agent && m.Host == target.Host) == true;
                     if (state=="complete" && view.State=="running" && tasks?.Any(t=>t.Task.Assignee==agent && t.State!="done")==true)
@@ -512,8 +513,6 @@ internal sealed partial class DispatchCatalog : SqliteStore
         DispatchSignal.Notify(root, DispatchSignal.ForOrigin(Origin));
         DispatchSignal.Notify(root, DispatchChannel.Progress);
     }
-
-    internal bool ContainsPlan(string id) => Read(tx=>HasRow(tx,"SELECT 1 FROM drafts WHERE id=$p0",Id(id)));
 
     internal List<WorkspaceRun> Runs(string workspace,string? piChat=null)
     {

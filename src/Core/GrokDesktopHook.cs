@@ -103,7 +103,7 @@ public static class GrokDesktopHook
         IEnumerable<(DispatchCatalog Catalog,PlanProposal Draft)> Candidates() =>
             from db in DispatchCatalog.Readers(root)
             from offer in db.Offers(folder,"grok-build",agent)
-            select (db, db.ReadDraft(offer.Draft));
+            select (db,offer.Draft);
         if (kind=="afterMCPExecution")
         {
             if (input.Text("mcp_server_name")!=server || input.Text("tool_name") is not ("work_listen" or "project_join") ||
@@ -134,7 +134,7 @@ public static class GrokDesktopHook
                 if (!listener.Pulse()) return null;
                 foreach (var (catalog,draft) in Candidates())
                 {
-                    if (catalog.WorkspaceBoardFinished(draft.DraftId)) continue;
+                    if (catalog.WorkspaceBoardFinished(draft)) continue;
                     foreach (var work in ReadyTasks(catalog.Status(draft.DraftId,true),agent))
                     {
                         string signal=$"{catalog.Origin}/{draft.DraftId}/{work.Task.Id}/{work.Timing?.Ready?.Event}";

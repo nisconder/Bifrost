@@ -45,8 +45,7 @@ internal sealed partial class DispatchCatalog
             var catalog=new DispatchCatalog(dataRoot,origin:reader.Origin);
             var draft=catalog.ReadDraft(id);
             catalog.ReopenPending(draft,catalog.Board(draft,true));
-            if (draft.Content.PiCoordinatorSession is not null || draft.Content.Targets.Any(t=>t.Host=="pi"))
-                catalog.PiChanged(id);
+            if (draft.Content.IncludesPi) catalog.PiChanged(id);
         }
     }
 
