@@ -44,10 +44,10 @@ internal sealed partial class DispatchCatalog
         foreach (var (draft,agent) in Offers(link.Workspace,"pi",null))
             if (MatchesPi(draft,agent,link) && draft.Content.Targets.Any(t=>t.Agent==agent && t.ConversationId==link.Chat) &&
                 PiWork(draft,agent) is {} notice) yield return notice;
-        var plans=Read(tx=>Select(tx,"""
+        var plans=ReadRows("""
             SELECT id,revision,state,spec FROM drafts WHERE state IN ('running','complete') AND workspace=$p0
             AND json_extract(spec,'$.PiCoordinatorSession')=$p1 ORDER BY created
-            """,Proposal,FolderKey(link.Workspace),link.Chat));
+            """,Proposal,FolderKey(link.Workspace),link.Chat);
         foreach (var draft in plans)
         {
             var lead=draft.Content.Coordinator;
@@ -59,10 +59,10 @@ internal sealed partial class DispatchCatalog
         }
     }
 
-    internal bool PiCoordinating(PiConnection link) => Read(tx=>HasRow(tx,"""
+    internal bool PiCoordinating(PiConnection link) => ReadExists("""
         SELECT 1 FROM drafts WHERE workspace=$p0 AND state IN ('approved','running')
         AND json_extract(spec,'$.PiCoordinatorSession')=$p1 LIMIT 1
-        """,FolderKey(link.Workspace),link.Chat));
+        """,FolderKey(link.Workspace),link.Chat);
 }
 
 // This channel only signals approved work. Membership, claims and deliveries still go through MCP.

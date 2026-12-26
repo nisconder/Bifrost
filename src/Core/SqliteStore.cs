@@ -22,6 +22,13 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
     internal T Read<T>(Func<SqliteTransaction,T> query) => Run(query, true);
     internal T Write<T>(Func<SqliteTransaction,T> change) => Run(change, false);
 
+    // Bind times and perform dependent reads inside Write(tx => ...) when they must follow the lock.
+    protected List<T> ReadRows<T>(string sql, Func<SqliteDataReader,T> read, params object?[] args) =>
+        Read(tx => Select(tx,sql,read,args));
+    protected string? ReadText(string sql, params object?[] args) => Read(tx => (string?)Scalar(tx,sql,args));
+    protected bool ReadExists(string sql, params object?[] args) => Read(tx => HasRow(tx,sql,args));
+    protected int Write(string sql, params object?[] args) => Write(tx => Execute(tx,sql,args));
+
     // Schema creation and WAL selection must finish before the migration's write transaction.
     private T Run<T>(Func<SqliteTransaction,T>? action, bool deferred, string schema = "")
     {

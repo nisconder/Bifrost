@@ -36,15 +36,15 @@ internal sealed partial class ProjectStore
         SELECT task,signal FROM ready ORDER BY priority,signal DESC,task LIMIT 1
         """,ReadSignal,agent,includeHistorical?1:0,codexQueue?1:0).SingleOrDefault());
 
-    internal bool SignalConsumed(string agent,ReadySignal signal) => Read(tx=>HasRow(tx,"""
+    internal bool SignalConsumed(string agent,ReadySignal signal) => ReadExists("""
         SELECT 1 FROM events e JOIN members m ON m.name=$p0 WHERE e.seq=$p2 AND
           CASE WHEN e.kind IN ('message','question') THEN e.recipient=$p0 AND
               (m.ack>=e.seq OR (e.kind='question' AND EXISTS(SELECT 1 FROM questions q WHERE q.id=e.reference AND q.answer IS NOT NULL)))
           ELSE EXISTS(SELECT 1 FROM events c WHERE c.kind='claimed' AND c.actor=$p0 AND c.task=$p1 AND c.seq>e.seq) END
-        """,agent,signal.Task,signal.Sequence));
+        """,agent,signal.Task,signal.Sequence);
 
     internal bool FinishPermissionPending(string agent,string task) =>
-        Read(tx=>HasRow(tx,$"{DeniedTasks} AND t.id=$p1 LIMIT 1",agent,task));
+        ReadExists($"{DeniedTasks} AND t.id=$p1 LIMIT 1",agent,task);
 }
 
 internal sealed partial class DispatchCatalog
@@ -95,15 +95,15 @@ internal sealed partial class DispatchCatalog
 
     private void ReconcileContinuations(PlanProposal draft,ProjectStore board,string? expediteAgent=null)
     {
-        var workers=Read(tx=>Select(tx,"""
+        var workers=ReadRows("""
             SELECT ticket,agent,COALESCE((SELECT observed FROM idle_chats i WHERE i.chat=wakes.chat),0)
             FROM wakes WHERE draft=$p0 AND attempts>0 AND chat NOT LIKE 'new:%'
               AND ($p1 IS NULL OR agent=$p1)
-            """,r=>(Ticket:r.GetString(0),Agent:r.GetString(1),IdleSince:r.GetInt64(2)),draft.DraftId,expediteAgent));
+            """,r=>(Ticket:r.GetString(0),Agent:r.GetString(1),IdleSince:r.GetInt64(2)),draft.DraftId,expediteAgent);
         foreach (var worker in workers)
         {
-            var waiting=Read(tx=>Select(tx,"SELECT task,signal FROM continuations WHERE ticket=$p0 AND state NOT IN ('received','permission_blocked','closed')",
-                ProjectStore.ReadSignal,worker.Ticket));
+            var waiting=ReadRows("SELECT task,signal FROM continuations WHERE ticket=$p0 AND state NOT IN ('received','permission_blocked','closed')",
+                ProjectStore.ReadSignal,worker.Ticket);
             foreach (var old in waiting)
             {
                 var state=board.SignalConsumed(worker.Agent,old)?"received":

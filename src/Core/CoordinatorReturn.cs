@@ -62,8 +62,8 @@ internal sealed partial class DispatchCatalog
 
     internal void IdleCoordinator(string chat,bool idle,bool runningOnly=false)
     {
-        int changed=Write(tx=>Execute(tx,"UPDATE coordinator_returns SET idle=$p1 WHERE chat=$p0 AND idle!=$p1 AND ($p2=0 OR draft IN (SELECT id FROM drafts WHERE state='running'))",
-            chat,idle?1:0,runningOnly?1:0));
+        int changed=Write("UPDATE coordinator_returns SET idle=$p1 WHERE chat=$p0 AND idle!=$p1 AND ($p2=0 OR draft IN (SELECT id FROM drafts WHERE state='running'))",
+            chat,idle?1:0,runningOnly?1:0);
         if (idle && changed>0) DispatchSignal.Notify(root,DispatchChannel.Returns);
     }
 
@@ -84,7 +84,7 @@ internal sealed partial class DispatchCatalog
             long signal=board.ReturnSignal(draft.Content.Coordinator);
             if (signal<=item.Signal)
             {
-                if (finalDue.HasValue) Write(tx=>Execute(tx,"DELETE FROM final_return_due WHERE draft=$p0 AND due=$p1",item.Draft,finalDue));
+                if (finalDue.HasValue) Write("DELETE FROM final_return_due WHERE draft=$p0 AND due=$p1",item.Draft,finalDue);
                 continue;
             }
             if (!idle && finalDue.HasValue && board.HasLiveReader(draft.Content.Coordinator)) continue;

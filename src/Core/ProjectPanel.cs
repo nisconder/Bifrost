@@ -4,6 +4,8 @@ public sealed record InferenceSettings(string? Model,string? Effort)
 {
     public static readonly InferenceSettings Inherit = new(null,null);
 
+    internal static InferenceSettings Read(SqliteDataReader r) => new(SqliteStore.Optional(r,0),SqliteStore.Optional(r,1));
+
     internal static string? NormalizeModel(string value)
     {
         string model=value.Trim();
@@ -111,8 +113,8 @@ public sealed class ProjectPanel(string dataRoot)
 
 internal sealed partial class DispatchCatalog
 {
-    internal List<string> PanelFolders()=>Read(tx=>Select(tx,
-        "SELECT DISTINCT json_extract(spec,'$.Workspace') AS folder FROM drafts WHERE folder IS NOT NULL AND folder!=''",r=>r.GetString(0)));
+    internal List<string> PanelFolders()=>ReadRows(
+        "SELECT DISTINCT json_extract(spec,'$.Workspace') AS folder FROM drafts WHERE folder IS NOT NULL AND folder!=''",r=>r.GetString(0));
 
     internal List<PanelRun> PanelRuns(string? workspace) => Read(tx=>
     {
@@ -126,12 +128,10 @@ internal sealed partial class DispatchCatalog
             workspace is null?[]:[indexed?FolderKey(Folder(workspace)):Folder(workspace)]);
     });
 
-    private static InferenceSettings WorkspaceSettings(SqliteTransaction tx,string folder)
-    {
-        if (!HasSchema(tx,"workspace_inference")) return InferenceSettings.Inherit;
-        return Select(tx,"SELECT model,effort FROM workspace_inference WHERE workspace=$p0",
-            r=>new InferenceSettings(Optional(r,0),Optional(r,1)),FolderKey(Folder(folder))).SingleOrDefault()??InferenceSettings.Inherit;
-    }
+    private static InferenceSettings WorkspaceSettings(SqliteTransaction tx,string folder) =>
+        !HasSchema(tx,"workspace_inference") ? InferenceSettings.Inherit :
+        Select(tx,"SELECT model,effort FROM workspace_inference WHERE workspace=$p0",InferenceSettings.Read,FolderKey(Folder(folder)))
+            .SingleOrDefault() ?? InferenceSettings.Inherit;
 
     internal InferenceSettings WorkspaceSettings(string folder) => Read(tx=>WorkspaceSettings(tx,folder));
 

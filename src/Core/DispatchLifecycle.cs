@@ -28,10 +28,10 @@ internal sealed partial class DispatchCatalog
         """;
 
     internal PlanProgress? ProgressForProject(string project,string coordinator) =>
-        Read(tx => (string?)Scalar(tx, $"""
+        ReadText($"""
             SELECT id FROM drafts WHERE json_extract(spec,'$.Coordinator')=$p1 AND {ProjectMatch}
             ORDER BY created DESC LIMIT 1
-            """,project,coordinator)) is {} id ? Status(id,readOnly:true) : null;
+            """,project,coordinator) is {} id ? Status(id,readOnly:true) : null;
 
     // Called after the assignment transaction commits. Name matching also covers adopted project boards.
     internal static void AssignmentCommitted(string dataRoot,string? project)
@@ -39,8 +39,8 @@ internal sealed partial class DispatchCatalog
         if (project is null) return;
         foreach (var reader in Readers(dataRoot))
         {
-            var id = reader.Read(tx => (string?)Scalar(tx,
-                $"SELECT id FROM drafts WHERE state IN ('complete','running') AND {ProjectMatch} LIMIT 1",project));
+            var id = reader.ReadText(
+                $"SELECT id FROM drafts WHERE state IN ('complete','running') AND {ProjectMatch} LIMIT 1",project);
             if (id is null) continue;
             var catalog=new DispatchCatalog(dataRoot,origin:reader.Origin);
             var draft=catalog.ReadDraft(id);
@@ -51,8 +51,7 @@ internal sealed partial class DispatchCatalog
 
     private void ReopenPending(PlanProposal draft,ProjectStore board)
     {
-        bool needsCheck=draft.State=="complete" || Read(tx=>
-            HasRow(tx,"SELECT 1 FROM wakes WHERE draft=$p0 AND state='complete' LIMIT 1",draft.DraftId));
+        bool needsCheck=draft.State=="complete" || ReadExists("SELECT 1 FROM wakes WHERE draft=$p0 AND state='complete' LIMIT 1",draft.DraftId);
         if (!needsCheck || board.Finished()) return;
         Write(tx=>
         {
@@ -88,8 +87,8 @@ internal sealed partial class DispatchCatalog
     {
         if (Now<nextClosedAudit) return;
         const int batchSize=16;
-        var batch=Read(tx=>Select(tx,"SELECT rowid,id FROM drafts WHERE state='complete' AND rowid>$p0 ORDER BY rowid LIMIT $p1",
-            r=>(Row:r.GetInt64(0),Id:r.GetString(1)),closedCursor,batchSize));
+        var batch=ReadRows("SELECT rowid,id FROM drafts WHERE state='complete' AND rowid>$p0 ORDER BY rowid LIMIT $p1",
+            r=>(Row:r.GetInt64(0),Id:r.GetString(1)),closedCursor,batchSize);
         foreach (var entry in batch)
         {
             var draft=ReadDraft(entry.Id);

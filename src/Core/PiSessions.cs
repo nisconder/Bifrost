@@ -66,12 +66,11 @@ internal sealed class PiSessions : SqliteStore
                 task TEXT NOT NULL,signal INTEGER NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(origin,draft,agent,task,signal));
             """, tx =>
         {
-            if (!HasReportedWorkspace(tx)) Execute(tx,"ALTER TABLE notices ADD COLUMN workspace TEXT");
+            if (!HasColumn(tx,"notices","workspace")) Execute(tx,"ALTER TABLE notices ADD COLUMN workspace TEXT");
         });
     }
 
-    private static bool HasReportedWorkspace(SqliteTransaction tx) =>
-        HasColumn(tx,"notices","workspace");
+    private static PiSessions? Reader(string root) => File.Exists(Path.Combine(root,FileName)) ? new(root,true) : null;
 
     internal static string ChatId(string id) =>
         Regex.IsMatch(id, @"\A[A-Za-z0-9](?:[A-Za-z0-9._-]{0,198}[A-Za-z0-9])?\z")
@@ -95,20 +94,15 @@ internal sealed class PiSessions : SqliteStore
             Optional(row,3),Optional(row,4),Optional(row,5));
     }
 
-    private static List<PiRoute> InFolder(string root, string folder)
-    {
-        if (!File.Exists(Path.Combine(root, FileName))) return [];
-        var reader = new PiSessions(root, true);
-        return reader.Read(tx => !HasSchema(tx,"sessions")
-            ? [] : Select(tx, "SELECT " + Columns + " FROM sessions WHERE folder=$p0 ORDER BY seen DESC", Decode, Folder(folder)));
-    }
+    private static List<PiRoute> InFolder(SqliteTransaction tx,string folder) => !HasSchema(tx,"sessions") ? [] :
+        Select(tx,"SELECT "+Columns+" FROM sessions WHERE folder=$p0 ORDER BY seen DESC",Decode,Folder(folder));
 
     internal static TargetChoice Target(string root, string folder, string agent, string? requested = null)
     {
         folder = DispatchCatalog.Folder(folder);
         RejectInputIf(!Directory.Exists(folder), "Pi 需要发起方已打开且存在的工程目录。");
         string dedicated = DedicatedId(root, folder, agent);
-        var sessions = InFolder(root, folder);
+        var sessions = Reader(root)?.Read(tx=>InFolder(tx,folder)) ?? [];
         var live = sessions.Where(s => s.Online).ToList();
         var selected = sessions.FirstOrDefault(s => s.Chat == (requested ?? dedicated));
         RejectInputIf(requested is not null && requested != dedicated && selected is null, "Pi 会话未在此工作目录登记。");
@@ -121,12 +115,11 @@ internal sealed class PiSessions : SqliteStore
     }
 
     internal static bool Online(string root,string folder,string chat) =>
-        InFolder(root,folder).Any(s=>s.Chat==chat && s.Online);
+        Reader(root)?.Read(tx=>InFolder(tx,folder).Any(s=>s.Chat==chat && s.Online))==true;
 
-    internal static bool Owns(string root,PiConnection link) => File.Exists(Path.Combine(root,FileName)) &&
-        new PiSessions(root,true).Read(tx=>HasRow(tx,"""
+    internal static bool Owns(string root,PiConnection link) => Reader(root)?.Read(tx=>HasRow(tx,"""
             SELECT 1 FROM sessions WHERE folder=$p0 AND chat=$p1 AND instance=$p2 AND seen>=$p3
-            """,Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"),Now-LiveMs));
+            """,Folder(link.Workspace),link.Chat,link.Pipe.ToString("N"),Now-LiveMs))==true;
 
     internal bool Connect(PiConnection link, string model, string effort, bool busy) => Write(tx =>
         Execute(tx, """
@@ -169,31 +162,21 @@ internal sealed class PiSessions : SqliteStore
             Folder(link.Workspace),link.Chat,Now,JsonSerializer.Serialize(models)));
     }
 
-    internal static List<PiModel> Models(string root,string workspace)
-    {
-        if (!File.Exists(Path.Combine(root,FileName))) return [];
-        return new PiSessions(root,true).Read<List<PiModel>>(tx=>
-            HasSchema(tx,"model_lists") &&
-            Scalar(tx,"SELECT choices FROM model_lists WHERE folder=$p0 ORDER BY at DESC LIMIT 1",Folder(workspace)) is string json
-            ? JsonSerializer.Deserialize<List<PiModel>>(json)??[] : []);
-    }
+    internal static List<PiModel> Models(string root,string workspace) => Reader(root)?.Read(tx=>
+        HasSchema(tx,"model_lists") &&
+        Scalar(tx,"SELECT choices FROM model_lists WHERE folder=$p0 ORDER BY at DESC LIMIT 1",Folder(workspace)) is string json
+            ? JsonSerializer.Deserialize<List<PiModel>>(json) : null) ?? [];
 
-    internal static InferenceSettings Settings(string root,string workspace)
-    {
-        if (!File.Exists(Path.Combine(root,FileName))) return InferenceSettings.Inherit;
-        return new PiSessions(root,true).Read(tx=>
-            !HasSchema(tx,"preferences") ? InferenceSettings.Inherit :
-            Select(tx,"SELECT model,effort FROM preferences WHERE folder=$p0",
-                r=>new InferenceSettings(Optional(r,0),Optional(r,1)),Folder(workspace))
-                .SingleOrDefault()??InferenceSettings.Inherit);
-    }
+    internal static InferenceSettings Settings(string root,string workspace) => Reader(root)?.Read(tx=>
+        !HasSchema(tx,"preferences") ? null : Select(tx,"SELECT model,effort FROM preferences WHERE folder=$p0",
+            InferenceSettings.Read,Folder(workspace)).SingleOrDefault()) ?? InferenceSettings.Inherit;
 
     internal void SaveSettings(string folder,InferenceSettings value) => Write(tx=>
         value==InferenceSettings.Inherit ? Execute(tx,"DELETE FROM preferences WHERE folder=$p0",Folder(folder)) :
         Execute(tx,"INSERT OR REPLACE INTO preferences VALUES($p0,$p1,$p2)",Folder(folder),value.Model,value.Effort));
 
     private const string NoticeKey="origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4";
-    internal void Refused(PiNotice notice,string? reason) => Write(tx=>Execute(tx,
+    internal void Refused(PiNotice notice,string? reason) => Write(
         "INSERT OR REPLACE INTO refusals(origin,draft,agent,signal,task,reason) VALUES($p0,$p1,$p2,$p3,$p4,$p5)",
         [..notice.Identity,reason switch
         {
@@ -202,19 +185,18 @@ internal sealed class PiSessions : SqliteStore
             "model"=>"此 Pi 会话没有可用的指定模型。请检查提供商、模型编号和登录状态。",
             "manual"=>"手动绑定的 Pi 聊天保留当前设置。请在原聊天匹配已确认的模型与档位。",
             _=>"Pi 未能应用指定设置，尚未投递。请核对原会话。"
-        }]));
+        }]);
 
-    internal bool HasNotice(PiNotice notice) => Read(tx => HasRow(tx,
-        $"SELECT 1 FROM notices WHERE {NoticeKey} UNION ALL SELECT 1 FROM refusals WHERE {NoticeKey}",notice.Identity));
+    internal bool HasNotice(PiNotice notice) => ReadExists(
+        $"SELECT 1 FROM notices WHERE {NoticeKey} UNION ALL SELECT 1 FROM refusals WHERE {NoticeKey}",notice.Identity);
 
     internal static void ObserveReturn(string root,string project,long sequence) =>
-        new PiSessions(root).Write(tx=>Execute(tx,"""
+        new PiSessions(root).Write("""
             INSERT INTO read_returns(project,seq) VALUES($p0,$p1)
             ON CONFLICT(project) DO UPDATE SET seq=MAX(seq,excluded.seq)
-            """,project,sequence));
+            """,project,sequence);
 
-    internal bool ReturnSeen(string project,long sequence) => Read(tx=>
-        HasRow(tx,"SELECT 1 FROM read_returns WHERE project=$p0 AND seq>=$p1",project,sequence));
+    internal bool ReturnSeen(string project,long sequence) => ReadExists("SELECT 1 FROM read_returns WHERE project=$p0 AND seq>=$p1",project,sequence);
 
     internal void Accepted(PiNotice notice, PiConnection link, string model, string effort, string? workspace=null) => Write(tx =>
         Execute(tx, """
@@ -222,8 +204,7 @@ internal sealed class PiSessions : SqliteStore
             VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9)
             """, [..notice.Identity,link.Chat,Now,model,effort,workspace]));
 
-    internal void Interrupted(PiNotice notice, string issue) => Write(tx =>
-        Execute(tx,$"UPDATE notices SET issue=$p5 WHERE {NoticeKey}",[..notice.Identity,issue]));
+    internal void Interrupted(PiNotice notice, string issue) => Write($"UPDATE notices SET issue=$p5 WHERE {NoticeKey}",[..notice.Identity,issue]);
 
     internal void Retry(PiNotice notice,string folder,string chat) => Write(tx =>
     {
@@ -241,45 +222,38 @@ internal sealed class PiSessions : SqliteStore
     {
         var target=draft.Content.Target(delivery.Agent);
         if (draft.Content.Workspace is not {} folder || target.ConversationId is not {} chat) return delivery;
-        var route=InFolder(root,folder).FirstOrDefault(s=>s.Chat==chat) ?? new PiRoute("offline",chat);
-        route=route with { Workspace=folder };
-        var view=delivery with { ConversationId=chat,Pi=route };
-        if (!File.Exists(Path.Combine(root,FileName))) return view;
-        var db=new PiSessions(root,true);
-        var receipts=db.Read<List<PiReceipt>>(tx=>
+        if (Reader(root) is not {} db)
+            return delivery with { ConversationId=chat,Pi=new("offline",chat) { Workspace=folder } };
+        // The lease, acceptance and any refusal must come from a single read-only snapshot.
+        return db.Read(tx=>
         {
-            if (!HasSchema(tx,"notices")) return [];
-            // Viewing a pre-upgrade database must not migrate it or invent a workspace receipt.
-            string column=HasReportedWorkspace(tx)?"workspace":"NULL";
-            return Select(tx,$"""
+            var route=InFolder(tx,folder).FirstOrDefault(s=>s.Chat==chat) ?? new PiRoute("offline",chat);
+            string column=HasColumn(tx,"notices","workspace")?"workspace":"NULL";
+            var receipts=!HasSchema(tx,"notices") ? [] : Select(tx,$"""
                 SELECT task,signal,at,model,effort,issue,{column} FROM notices
                 WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND chat=$p3 ORDER BY at DESC,rowid DESC
-                """,r=>new PiReceipt(r.GetString(0),r.GetInt64(1),Timestamp(r,2),
-                Optional(r,3),Optional(r,4),Optional(r,5))
-                { ReportedWorkspace=Optional(r,6) },
-                origin,draft.DraftId,delivery.Agent,chat);
+                """,r=>new PiReceipt(r.GetString(0),r.GetInt64(1),Timestamp(r,2),Optional(r,3),Optional(r,4),Optional(r,5))
+                    { ReportedWorkspace=Optional(r,6) },origin,draft.DraftId,delivery.Agent,chat);
+            var own=tasks?.Where(t=>t.Task.Assignee==delivery.Agent).ToList()??[];
+            // Retain the initial handoff for the timeline. A reply, new dependency or rework needs a new receipt.
+            var active=own.FirstOrDefault(t=>t.Task.Id==signal?.Task && t.State is "queued" or "running")
+                ??own.FirstOrDefault(t=>t.State=="running")??own.FirstOrDefault(t=>t.State=="queued" && t.Timing?.Ready is not null);
+            long boundary=signal is not null && signal.Task==active?.Task.Id ? signal.Sequence : active?.Timing?.Ready?.Event??0;
+            var ready=own.ToDictionary(t=>t.Task.Id,t=>t.Timing?.Ready?.Event??long.MaxValue);
+            var latest=receipts.Where(r=>ready.TryGetValue(r.Task,out var seq) && seq<=r.Signal)
+                .GroupBy(r=>r.Task).Where(g=>g.Key!=active?.Task.Id || g.First().Signal>=boundary)
+                .ToDictionary(g=>g.Key,g=>g.First() with { FirstAt=g.Skip(1).LastOrDefault()?.At });
+            var receipt=active is null?receipts.FirstOrDefault():latest.GetValueOrDefault(active.Task.Id);
+            string? refusal=active is null || !HasSchema(tx,"refusals") ? null : Scalar(tx,"""
+                    SELECT reason FROM refusals WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND task=$p3
+                    AND signal>=$p4 ORDER BY signal DESC LIMIT 1
+                    """,origin,draft.DraftId,delivery.Agent,active.Task.Id,boundary) as string;
+            return delivery with {
+                ConversationId=chat,Pi=route with { Workspace=folder,Receipts=latest,RefusedTask=refusal is null?null:active?.Task.Id },
+                State=refusal is not null?"settings_blocked":active?.State=="queued" ? (receipt is null?"awaiting_join":"sent") : delivery.State,
+                SentAt=receipt?.At, ReportedModel=receipt?.Model, ReportedEffort=receipt?.Effort,
+                Attempts=receipts.Count, Detail=active is null?null:refusal??receipt?.Issue??route.Issue
+            };
         });
-        var own=tasks?.Where(t=>t.Task.Assignee==delivery.Agent).ToList()??[];
-        // Retain the initial handoff for the timeline. A reply, new dependency or rework needs a new receipt.
-        var active=own.FirstOrDefault(t=>t.Task.Id==signal?.Task && t.State is "queued" or "running")
-            ??own.FirstOrDefault(t=>t.State=="running")??own.FirstOrDefault(t=>t.State=="queued" && t.Timing?.Ready is not null);
-        long boundary=signal is not null && signal.Task==active?.Task.Id ? signal.Sequence : active?.Timing?.Ready?.Event??0;
-        var ready=own.ToDictionary(t=>t.Task.Id,t=>t.Timing?.Ready?.Event??long.MaxValue);
-        var latest=receipts.Where(r=>ready.TryGetValue(r.Task,out var seq) && seq<=r.Signal)
-            .GroupBy(r=>r.Task).Where(g=>g.Key!=active?.Task.Id || g.First().Signal>=boundary)
-            .ToDictionary(g=>g.Key,g=>g.First() with { FirstAt=g.Skip(1).LastOrDefault()?.At });
-        var receipt=active is null?receipts.FirstOrDefault():latest.GetValueOrDefault(active.Task.Id);
-        string? refusal=active is null?null:db.Read(tx=>
-            !HasSchema(tx,"refusals") ? null :
-            Scalar(tx,"""
-                SELECT reason FROM refusals WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND task=$p3
-                AND signal>=$p4 ORDER BY signal DESC LIMIT 1
-                """,origin,draft.DraftId,delivery.Agent,active.Task.Id,boundary) as string);
-        return view with {
-            Pi=route with { Receipts=latest, RefusedTask=refusal is null?null:active?.Task.Id },
-            State=refusal is not null?"settings_blocked":active?.State=="queued" ? (receipt is null?"awaiting_join":"sent") : view.State,
-            SentAt=receipt?.At, ReportedModel=receipt?.Model, ReportedEffort=receipt?.Effort,
-            Attempts=receipts.Count, Detail=active is null?null:refusal??receipt?.Issue??route.Issue
-        };
     }
 }

@@ -10,12 +10,11 @@ internal sealed partial class DispatchCatalog
     private long closedPageCursor;
     private long nextClosedPageAudit;
 
-    internal bool DesktopLinkRequested(string ticket,string kind)=>Read(tx=>
-        HasRow(tx,"SELECT 1 FROM desktop_links WHERE ticket=$p0 AND kind=$p1 AND requested=1",ticket,kind));
-    internal void RecordDesktopLink(string ticket,string kind,string? issue)=>Write(tx=>Execute(tx,"""
+    internal bool DesktopLinkRequested(string ticket,string kind)=>ReadExists("SELECT 1 FROM desktop_links WHERE ticket=$p0 AND kind=$p1 AND requested=1",ticket,kind);
+    internal void RecordDesktopLink(string ticket,string kind,string? issue)=>Write("""
         INSERT INTO desktop_links(ticket,kind,requested,issue) VALUES($p0,$p1,$p2,$p3)
         ON CONFLICT(ticket,kind) DO UPDATE SET requested=excluded.requested,issue=excluded.issue
-        """,ticket,kind,issue is null?1:0,issue));
+        """,ticket,kind,issue is null?1:0,issue);
 
     internal void AllowWorkspace(string id,string folder)=>Write(tx=>
     {
@@ -38,7 +37,7 @@ internal sealed partial class DispatchCatalog
         Execute(tx,"UPDATE workspace_notices SET sent=1 WHERE draft=$p0",rows[0].Item1);
         return rows[0];
     });
-    internal void RearmWorkspaceNotice(string id)=>Write(tx=>Execute(tx,"UPDATE workspace_notices SET sent=0 WHERE draft=$p0",id));
+    internal void RearmWorkspaceNotice(string id)=>Write("UPDATE workspace_notices SET sent=0 WHERE draft=$p0",id);
 
     private string? AntigravityWorkspace(SqliteTransaction tx,PlanProgress p)
     {
@@ -308,5 +307,5 @@ internal sealed partial class DispatchCatalog
             return (chat,key);
         });
     }
-    internal void RearmAlert(string id,string key)=>Write(tx=>Execute(tx,"DELETE FROM coordinator_alerts WHERE draft=$p0 AND signature=$p1",id,key));
+    internal void RearmAlert(string id,string key)=>Write("DELETE FROM coordinator_alerts WHERE draft=$p0 AND signature=$p1",id,key);
 }

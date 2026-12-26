@@ -188,10 +188,10 @@ internal sealed partial class DispatchCatalog
 
     internal void LearnCreated(WakeJob job,string chat) => Write(tx=>LearnCreated(tx,job,Conversation(chat)));
 
-    internal List<WakeJob> UnboundCreations(string? draft=null) => Read(tx=>Select(tx,"""
+    internal List<WakeJob> UnboundCreations(string? draft=null) => ReadRows("""
         SELECT ticket,draft,agent,chat FROM wakes
         WHERE attempts>0 AND chat GLOB 'new:*' AND state!='abandoned' AND ($p0 IS NULL OR draft=$p0)
-        """,ReadJob,draft));
+        """,ReadJob,draft);
 
     internal bool BindCreationReceipt(WakeJob job,string chat) => Write(tx=>
     {

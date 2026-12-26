@@ -77,11 +77,11 @@ internal static class PiLauncher
 
 internal sealed partial class DispatchCatalog
 {
-    internal bool HasPiParticipant(string id) => Read(tx=>HasRow(tx,"""
+    internal bool HasPiParticipant(string id) => ReadExists("""
         SELECT 1 FROM drafts d,json_each(d.spec,'$.Targets') t
         WHERE d.id=$p0 AND d.state IN ('running','complete') AND
         (json_extract(t.value,'$.Host')='pi' OR json_extract(d.spec,'$.CoordinatorHost')='pi') LIMIT 1
-        """,id));
+        """,id);
 
     internal void SavePiPage(PlanProgress progress)
     {

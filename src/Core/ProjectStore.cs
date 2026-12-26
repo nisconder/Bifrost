@@ -79,9 +79,8 @@ internal sealed partial class ProjectStore : SqliteStore
         (string?)Scalar(tx, "SELECT name FROM members WHERE token=$p0 AND host=$p1", token, host)
         ?? throw new ArgumentException("此成员句柄与当前项目或宿主不匹配。"));
 
-    internal bool HasMember(string agent,string host) => Read(tx =>
-        HasRow(tx,"SELECT 1 FROM members WHERE name=$p0 AND host=$p1",agent,host));
-    internal string? MemberHost(string name)=>Read(tx=>(string?)Scalar(tx,"SELECT host FROM members WHERE name=$p0",name));
+    internal bool HasMember(string agent,string host) => ReadExists("SELECT 1 FROM members WHERE name=$p0 AND host=$p1",agent,host);
+    internal string? MemberHost(string name)=>ReadText("SELECT host FROM members WHERE name=$p0",name);
     private static void Contact(SqliteTransaction tx,string name)=>Execute(tx,"INSERT INTO worker_contact(name,seen) VALUES($p0,$p1) ON CONFLICT(name) DO UPDATE SET seen=excluded.seen",name,Now);
     internal bool HasLiveReader(string name,long idleSince=0)=>Read(tx=>HasRow(tx,
         "SELECT 1 FROM worker_contact WHERE name=$p0 AND seen>=$p1 AND seen>$p2",name,
@@ -90,19 +89,18 @@ internal sealed partial class ProjectStore : SqliteStore
     private static void Attach(SqliteTransaction tx, string name, ProjectRoute route) => Execute(tx,
         "UPDATE members SET port=$p1,instance=$p2,wake_token=$p3 WHERE name=$p0", name, route.Port, route.Instance, route.Token);
     internal void Attach(string name, ProjectRoute route) => Write(tx => { Attach(tx,name,route); return true; });
-    internal void Detach(string instance) => Write(tx => Execute(tx,
-        "UPDATE members SET port=NULL,instance=NULL,wake_token=NULL WHERE instance=$p0",instance));
-    internal List<ProjectRoute> Routes() => Read(tx =>
-        Select(tx, "SELECT DISTINCT port,instance,wake_token FROM members WHERE port IS NOT NULL",
-            r => new ProjectRoute(r.GetInt32(0),r.GetString(1),r.GetString(2))));
+    internal void Detach(string instance) => Write(
+        "UPDATE members SET port=NULL,instance=NULL,wake_token=NULL WHERE instance=$p0",instance);
+    internal List<ProjectRoute> Routes() => ReadRows("SELECT DISTINCT port,instance,wake_token FROM members WHERE port IS NOT NULL",
+            r => new ProjectRoute(r.GetInt32(0),r.GetString(1),r.GetString(2)));
 
     private static ProjectPlan? Plan(SqliteTransaction tx) => Select(tx, "SELECT owner,body,context FROM plan WHERE id=1",
         r => new ProjectPlan(r.GetString(0),r.GetString(1),r.GetString(2))).SingleOrDefault();
     private static ProjectPlan RequirePlan(SqliteTransaction tx) => Plan(tx) ?? throw new InvalidOperationException("请先发布已经确定的计划。");
 
-    internal string? RegisteredName() => Read(tx=>(string?)Scalar(tx,"SELECT name FROM board_identity WHERE id=1"));
+    internal string? RegisteredName() => ReadText("SELECT name FROM board_identity WHERE id=1");
     internal string BoardName() => RegisteredName() ?? throw new InvalidOperationException("请在本聊天用原 project 和 agent 恢复 project_join 后重试。");
-    internal List<string> UnfinishedOwners() => Read(tx=>Select(tx,"SELECT DISTINCT assignee FROM tasks WHERE state!='done'",r=>r.GetString(0)));
+    internal List<string> UnfinishedOwners() => ReadRows("SELECT DISTINCT assignee FROM tasks WHERE state!='done'",r=>r.GetString(0));
 
     internal (ProjectPlan Plan,WorkItem[] Tasks) PublishedBy(string host) => Read(tx=>
     {
@@ -199,6 +197,6 @@ internal sealed partial class ProjectStore : SqliteStore
         });
     }
 
-    internal string? CoordinatedProject(string actor)=>Read(tx=>(string?)Scalar(tx,
-        "SELECT b.name FROM board_identity b JOIN plan p ON b.id=p.id WHERE p.owner=$p0",actor));
+    internal string? CoordinatedProject(string actor)=>ReadText(
+        "SELECT b.name FROM board_identity b JOIN plan p ON b.id=p.id WHERE p.owner=$p0",actor);
 }

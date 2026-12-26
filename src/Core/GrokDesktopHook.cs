@@ -39,7 +39,7 @@ public static class GrokDesktopHook
         });
         internal bool Pulse() => Write(tx=>Execute(tx,"UPDATE standby SET seen=$p5 WHERE "+Turn+
             " AND EXISTS(SELECT 1 FROM listener WHERE "+Scope+" AND chat=$p3)",folder,server,agent,chat,generation,Now)==1);
-        internal void Leave() => Write(tx=>Execute(tx,"DELETE FROM standby WHERE "+Turn,folder,server,agent,chat,generation));
+        internal void Leave() => Write("DELETE FROM standby WHERE "+Turn,folder,server,agent,chat,generation);
 
         internal string? Offer(string signal,string prompt) => Write(tx=>{
             if (!Current(tx)) return null;

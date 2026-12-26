@@ -166,12 +166,12 @@ internal sealed partial class DispatchCatalog : SqliteStore
         return true;
     });
 
-    internal List<(PlanProposal Draft,string Agent)> Offers(string folder,string host,string? agent) => Read(tx=>Select(tx,"""
+    internal List<(PlanProposal Draft,string Agent)> Offers(string folder,string host,string? agent) => ReadRows("""
         SELECT d.id,d.revision,d.state,d.spec,w.agent FROM wakes w JOIN drafts d ON d.id=w.draft
         WHERE d.workspace=$p0 AND d.state='running' AND w.chat=('mcp:' || $p1 || ':' || w.agent)
           AND w.state IN ('awaiting_join','started') AND ($p2 IS NULL OR w.agent=$p2)
         ORDER BY d.created,w.rowid
-        """,r=>(Proposal(r),r.GetString(4)),FolderKey(folder),host,agent));
+        """,r=>(Proposal(r),r.GetString(4)),FolderKey(folder),host,agent);
 
     internal void JoinedOffer(string id,string agent) => Write(tx=>Execute(tx,
         "UPDATE wakes SET state='started',touched=$p2 WHERE draft=$p0 AND agent=$p1 AND state='awaiting_join'",id,agent,Now));
@@ -373,10 +373,10 @@ internal sealed partial class DispatchCatalog : SqliteStore
     internal void Reconcile(PiConnection? pi=null)
     {
         if (pi is null) AuditClosed();
-        var pending = Read(tx => Select(tx,"""
+        var pending = ReadRows("""
             SELECT id FROM drafts WHERE state IN ('approved','running') AND
             ($p0 IS NULL OR (workspace=$p0 AND json_extract(spec,'$.PiCoordinatorSession')=$p1)) ORDER BY created
-            """,r => r.GetString(0),pi is null?null:FolderKey(pi.Workspace),pi?.Chat));
+            """,r => r.GetString(0),pi is null?null:FolderKey(pi.Workspace),pi?.Chat);
         foreach (var id in pending)
         {
             var draft = ReadDraft(id);
@@ -385,11 +385,11 @@ internal sealed partial class DispatchCatalog : SqliteStore
             {
                 var board = Board(draft);
                 ReopenPending(draft,board);
-                var unconfirmed=Read(tx => Select(tx,"SELECT agent FROM wakes WHERE draft=$p0 AND (state='awaiting_join' OR (attempts>0 AND state IN ('sending','sent','uncertain'))) AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=wakes.ticket AND c.state IN ('queued','sending'))",
-                    r=>r.GetString(0),id));
+                var unconfirmed=ReadRows("SELECT agent FROM wakes WHERE draft=$p0 AND (state='awaiting_join' OR (attempts>0 AND state IN ('sending','sent','uncertain'))) AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=wakes.ticket AND c.state IN ('queued','sending'))",
+                    r=>r.GetString(0),id);
                 foreach (string agent in unconfirmed)
                     if (board.HasMember(agent,draft.Content.Target(agent).Host))
-                        Write(tx=>Execute(tx,"UPDATE wakes SET state='started',detail=NULL WHERE draft=$p0 AND agent=$p1 AND state IN ('awaiting_join','sending','sent','uncertain')",id,agent));
+                        Write("UPDATE wakes SET state='started',detail=NULL WHERE draft=$p0 AND agent=$p1 AND state IN ('awaiting_join','sending','sent','uncertain')",id,agent);
                 ReconcileContinuations(draft,board);
                 if (board.Finished() && board.DispatchWork(draft.Content).Item2.AllSubmittedByOwners) Complete(id,board);
             }
@@ -517,10 +517,10 @@ internal sealed partial class DispatchCatalog : SqliteStore
     internal List<WorkspaceRun> Runs(string workspace,string? piChat=null)
     {
         string key=FolderKey(Folder(workspace));
-        return Read(tx=>Select(tx,"""
+        return ReadRows("""
             SELECT id,json_extract(spec,'$.Project'),revision,state,created FROM drafts
             WHERE workspace=$p0 AND (json_extract(spec,'$.PiCoordinatorSession') IS $p1)
             ORDER BY created DESC,rowid DESC LIMIT 20
-            """,r=>new WorkspaceRun(r.GetString(0),r.GetString(1),r.GetInt32(2),r.GetString(3),Timestamp(r,4)),key,piChat));
+            """,r=>new WorkspaceRun(r.GetString(0),r.GetString(1),r.GetInt32(2),r.GetString(3),Timestamp(r,4)),key,piChat);
     }
 }

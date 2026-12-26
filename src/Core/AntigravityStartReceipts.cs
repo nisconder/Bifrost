@@ -4,7 +4,7 @@ internal sealed record PendingStart(string Ticket,string Draft,string Agent,stri
 
 internal sealed partial class DispatchCatalog
 {
-    internal List<PendingStart> PendingAntigravityStarts(string? draft=null) => Read(tx=>Select(tx,"""
+    internal List<PendingStart> PendingAntigravityStarts(string? draft=null) => ReadRows("""
         SELECT w.ticket,w.draft,w.agent,w.chat,w.attempts,
             COALESCE((SELECT e.at FROM progress_events e WHERE e.draft=w.draft AND e.agent=w.agent AND e.state='queued'
                       ORDER BY e.id DESC LIMIT 1),w.touched),
@@ -16,7 +16,7 @@ internal sealed partial class DispatchCatalog
                      AND COALESCE(json_extract(t.value,'$.Host'),'antigravity')='antigravity')
           AND NOT EXISTS(SELECT 1 FROM continuations c WHERE c.ticket=w.ticket)
         """,r=>new PendingStart(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3),r.GetInt32(4),r.GetInt64(5),
-            r.IsDBNull(6)?null:r.GetInt32(6)),draft));
+            r.IsDBNull(6)?null:r.GetInt32(6)),draft);
 
     internal bool RecordStartDenial(PendingStart start,StartPermissionDenial receipt) => Write(tx=>
     {
