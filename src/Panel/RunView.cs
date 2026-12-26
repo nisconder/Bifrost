@@ -46,13 +46,20 @@ public sealed record DeliveredWork(string TaskId,string Owner,long Event,string 
     public string ProofTone=>!IsCurrent?"gray":OwnerVerified switch {true=>"green",false=>"red",_=>"gray"};
 }
 
-internal static class RunView
+// One board snapshot feeds the sidebar, task list, timeline and output inspector.
+internal sealed class RunView(PlanProgress p)
 {
+    internal PlanProgress Status=>p;
+    internal readonly Dictionary<string,ChatWork> Work=p.Chat.Work.ToDictionary(w=>w.TaskId);
+    private readonly Dictionary<string,WorkStatus> assigned=(p.Tasks??[]).ToDictionary(t=>t.Task.Id);
+    private readonly ILookup<string,ChatDelivery> deliveries=p.Deliveries.ToLookup(d=>d.Agent);
+    internal ChatDelivery? Peer(string agent)=>deliveries[agent].FirstOrDefault();
+
     internal static string[] TargetHosts(PlanProgress? plan) =>
         plan?.Deliveries.Select(d=>d.Host).Concat(plan.Proposal?.Targets.Select(t=>t.Host)??[]).Distinct().ToArray()??[];
 
     internal static string Host(string? id)=>id switch {"pi"=>"Pi Agent","grok-build"=>"Grok 桌面","codex"=>"Codex","antigravity"=>"Antigravity",null=>"",_=>id};
-    private static Dictionary<string,OwnerSubmission> Submissions(PlanProgress p)=>p.OriginalHandoff is {} handoff
+    private readonly Dictionary<string,OwnerSubmission> owners=p.OriginalHandoff is {} handoff
         ?handoff.Tasks.Concat(handoff.AdditionalSubmissions).ToDictionary(t=>t.TaskId):[];
     private static bool Verified(OwnerSubmission receipt,long? submitted)=>receipt.State=="done" &&
         submitted is not null && receipt.CompletionEvent==submitted && receipt.Owner==receipt.SubmittedBy &&
@@ -65,25 +72,22 @@ internal static class RunView
     };
     internal static string ShortTime(DateTimeOffset? at)=>at?.ToLocalTime().ToString(
         at.Value.LocalDateTime.Date==DateTime.Today?"HH:mm":"MM-dd")??"";
-    internal static PanelRun Describe(PanelRun run,PlanProgress p)
+    internal PanelRun Describe(PanelRun run)
     {
         var hosts=TargetHosts(p);
         string route=Host(run.CoordinatorHost)+(hosts.Length==0?"":" → "+Host(hosts[0])+(hosts.Length>1?" +"+(hosts.Length-1):""));
         var stage=p.Display?.Stage??p.State;
-        var work=p.Chat.Work;
+        var work=Work.Values;
+        bool resume=work.Any(t=>t.State=="待原负责人续办");
         if (stage is "queued" or "waiting" or "ready" or "sent")
-        {
-            if (work.Any(t=>t.State=="已领取")) stage="working";
-            else if (work.Any(t=>t.State=="待原负责人续办")) stage="ready";
-        }
+            stage=work.Any(t=>t.State=="已领取")?"working":resume?"ready":stage;
         string label=stage switch
         {
             "draft"=>"待确认","offline"=>"离线","question"=>"待答复","desktop_turn_required"=>"待接入",
             "complete"=>"已交付","error"=>"读取失败","blocked"=>"阻塞","overdue"=>"待检查",
             "working"=>"已领取","approved" or "queued"=>"排队中","waiting" or "ready" or "sent"=>"待领取",_=>"未完成"
         };
-        if (stage=="ready" && work.Any(t=>t.State=="待原负责人续办"))label="待续办";
-        var owners=Submissions(p);
+        if (stage=="ready" && resume) label="待续办";
         int done=work.Count(w=>w.State=="已交付" && (!owners.TryGetValue(w.TaskId,out var owner) || Verified(owner,w.CompletionEvent)));
         if (done<work.Count(w=>w.State=="已交付")){stage="blocked";label="待核对";}
         var last=(p.Activity?.LastActions??[]).Select(a=>a.At)
@@ -94,17 +98,15 @@ internal static class RunView
             Progress=work.Count==0?"":done+"/"+work.Count};
     }
 
-    internal static List<TaskLine> Tasks(PlanProgress p,string origin)
+    internal List<TaskLine> Tasks(string origin)
     {
-        var work=p.Chat.Work.ToDictionary(w=>w.TaskId);
-        var ready=(p.Tasks??[]).ToDictionary(t=>t.Task.Id,t=>t.Timing?.Ready?.Time);
-        var owners=Submissions(p);
         var planned=(p.Division?.Tasks??[]).ToDictionary(t=>t.Id);
         var tasks=p.Tasks?.Select(w=>w.Task)??p.Proposal?.Tasks??[];
         return tasks.Select(t=>
         {
-            var state=work.GetValueOrDefault(t.Id);
-            var delivery=p.Deliveries.FirstOrDefault(d=>d.Agent==t.Assignee);
+            var state=Work.GetValueOrDefault(t.Id);
+            var ready=assigned.GetValueOrDefault(t.Id)?.Timing?.Ready?.Time;
+            var delivery=Peer(t.Assignee);
             string? host=state?.Host??delivery?.Host??p.Proposal?.Targets.FirstOrDefault(a=>a.Agent==t.Assignee)?.Host;
             host??=t.Assignee==(p.Coordinator??p.Proposal?.Coordinator)?p.CoordinatorHost??origin:null;
             string? title=planned.GetValueOrDefault(t.Id)?.Deliverable;
@@ -115,8 +117,7 @@ internal static class RunView
             var ownership=mismatch && receipt is not null?
                 $"计划由 {Host(receipt.ExpectedHost)}（{receipt.Owner}）交付，回执来自 {Host(receipt.SubmittedFrom??"未知宿主")}（{receipt.SubmittedBy??"未署名"}）。":null;
             if(mismatch)status="阻塞";
-            var delivered=state?.DeliveryAt is {} when && (ready.GetValueOrDefault(t.Id) is not {} since || when>=since)
-                ?state.DeliveryAt:null;
+            var delivered=state?.DeliveryAt<ready?null:state?.DeliveryAt;
             var label=status switch
             {
                 "阻塞" when mismatch=>"署名待核对",
@@ -137,7 +138,7 @@ internal static class RunView
             var time=state?.LastAction?.At;
             if (delivered is {} sent && (time is null || sent>time) && status!="已交付") time=sent;
             if (delivery?.GrokDesktop is {} observation && (time is null || observation.At>time) &&
-                status=="待领取" && (ready.GetValueOrDefault(t.Id) is not {} start || observation.At>=start))
+                status=="待领取" && (ready is null || observation.At>=ready))
             {
                 time=observation.At;
                 detail=DesktopAction(observation);
@@ -147,7 +148,7 @@ internal static class RunView
         }).ToList();
     }
 
-    internal static List<DeliveredWork> Outputs(PlanProgress p)
+    internal List<DeliveredWork> Outputs()
     {
         var items=new Dictionary<(string,long),DeliveredWork>();
         static OutputFile[] Files(TaskEvidence? evidence)=>(evidence?.Files??[]).Select(f=>new OutputFile(f.Path,f.Sha256)).ToArray();
@@ -156,11 +157,9 @@ internal static class RunView
         foreach (var task in p.Tasks??[])
             if (task.State=="done" && task.Timing?.Completed is {} completion && !items.ContainsKey((task.Task.Id,completion.Event)))
                 items[(task.Task.Id,completion.Event)]=new(task.Task.Id,task.Task.Assignee,completion.Event,task.Result??"",null,Files(task.Evidence));
-        var work=p.Chat.Work.ToDictionary(w=>w.TaskId);
-        var owners=Submissions(p);
         return items.Values.GroupBy(item=>item.TaskId).OrderByDescending(g=>g.Max(v=>v.Event)).SelectMany(g=>g.OrderBy(i=>i.Event).Select((i,j)=>i with
         {
-            Host=i.IsCurrent?owners.GetValueOrDefault(i.TaskId)?.SubmittedFrom??work.GetValueOrDefault(i.TaskId)?.Host:work.GetValueOrDefault(i.TaskId)?.Host,
+            Host=(i.IsCurrent?owners.GetValueOrDefault(i.TaskId)?.SubmittedFrom:null)??Work.GetValueOrDefault(i.TaskId)?.Host,
             OwnerVerified=i.IsCurrent && owners.TryGetValue(i.TaskId,out var receipt)?Verified(receipt,i.Event):null,
             Version=g.Count()>1||!i.IsCurrent?"v"+(j+1)+"   ·   ":""
         }).Reverse()).ToList();
@@ -168,10 +167,10 @@ internal static class RunView
     private static string DesktopAction(GrokDesktopObservation seen)=>
         seen.Stage=="prepared"?"已登记 Grok 桌面接单请求":seen.Description;
 
-    internal static List<TaskReceipt> Receipts(PlanProgress p,TaskLine row,IEnumerable<ObservedWork>? history=null)
+    internal List<TaskReceipt> Receipts(TaskLine row,IEnumerable<ObservedWork> actions)
     {
-        var task=p.Tasks?.FirstOrDefault(t=>t.Task.Id==row.Id);
-        var peer=p.Deliveries.FirstOrDefault(d=>d.Agent==row.Role);
+        var task=assigned.GetValueOrDefault(row.Id);
+        var peer=Peer(row.Role);
         var receipts=new List<TaskReceipt>();
         void Add(WorkMoment? m,string text,string tone)
         {
@@ -194,8 +193,8 @@ internal static class RunView
         if (peer?.GrokDesktop is {} seen && (task?.Timing?.Ready?.Time is not {} ready || seen.At>=ready))
             receipts.Add(new(seen.At,null,DesktopAction(seen)));
         if (peer?.StartDenied is {} denied) receipts.Add(new(denied.At,null,"宿主拒绝接单请求","red",denied.Server+"/work_start"));
-        string Name(string id)=>id==row.Role?row.Owner:id==p.Coordinator?Host(p.CoordinatorHost??id):Host(p.Deliveries.FirstOrDefault(d=>d.Agent==id)?.Host??id);
-        foreach(var action in (history??[]).Concat(p.Activity?.LastActions??[]).Where(a=>a.TaskId==row.Id))
+        string Name(string id)=>id==row.Role?row.Owner:id==p.Coordinator?Host(p.CoordinatorHost??id):Host(Peer(id)?.Host??id);
+        foreach(var action in actions)
         {
             if(receipts.Any(r=>r.Event==action.Event))continue;
             string who=Name(action.Actor);
@@ -219,14 +218,14 @@ internal static class RunView
     internal static TaskLine? Focus(IEnumerable<TaskLine> rows)=>rows.OrderBy(r=>r.State switch
         {"阻塞"=>0,"已领取"=>1,"待原负责人续办"=>2,"待领取"=>3,"待确认"=>4,"等待依赖"=>5,_=>6}).FirstOrDefault();
 
-    internal static (string Out,string Back,string Tone) Route(PlanProgress p,string host,List<TaskLine> rows)
+    internal (string Out,string Back,string Tone) Route(string host,List<TaskLine> rows)
     {
         var jobs=rows.Where(t=>t.Host==host && t.Role!=p.Coordinator).ToList();
         // A previous delivery to the same chat cannot acknowledge a newly appended task.
         var focus=Focus(jobs);
-        var peer=p.Deliveries.FirstOrDefault(d=>d.Agent==focus?.Role);
-        var timing=p.Tasks?.FirstOrDefault(t=>t.Task.Id==focus?.Id)?.Timing;
-        var row=p.Chat.Work.FirstOrDefault(w=>w.TaskId==focus?.Id);
+        var peer=focus is null?null:Peer(focus.Role);
+        var timing=focus is null?null:assigned.GetValueOrDefault(focus.Id)?.Timing;
+        var row=focus is null?null:Work.GetValueOrDefault(focus.Id);
         bool claimed=focus?.State is "已领取" or "已交付" || focus?.State=="阻塞" && timing?.Claimed is not null;
         bool sentHere=row?.DeliveryAt is {} at && (timing?.Ready is null || at>=timing.Ready.Time);
         string sent=p.State=="draft"?"待确认":focus?.State=="等待依赖"?"等待依赖":claimed?"已领取":

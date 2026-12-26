@@ -3,7 +3,7 @@ namespace HarnessBridge.Panel;
 // Read only. Opening the app or selecting a row must never start or complete work.
 internal sealed class PanelFeed
 {
-    internal sealed record Readout(List<PanelRun> Runs,PanelRun? Current,PlanProgress? Status,List<ObservedWork> Events,int Total,int Attention);
+    internal sealed record Readout(List<PanelRun> Runs,PanelRun? Current,RunView? View,List<ObservedWork> Events,int Total,int Attention);
     private sealed record Entry((int,string,long,long,long) Stamp,PanelRun Row,long At,string Keys);
     private readonly Dictionary<(string,string,string),Entry> cache=[];
 
@@ -20,7 +20,7 @@ internal sealed class PanelFeed
         var all=source.Runs(workspace);
         int attention=0;
         var rows=new List<PanelRun>();
-        var snapshots=new Dictionary<(string,string),PlanProgress>();
+        var snapshots=new Dictionary<(string,string),RunView>();
         if (force) cache.Clear();
         foreach(var run in all)
         {
@@ -40,12 +40,12 @@ internal sealed class PanelFeed
                 }
                 else
                 {
-                    var status=source.Status(run);
-                    row=RunView.Describe(run,status);
-                    keys=string.Join(' ',status.Chat.Work.Select(t=>t.TaskId+" "+t.Owner+" "+t.TargetChat)
-                        .Concat(status.Proposal?.Tasks.Select(t=>t.Id+" "+t.Assignee)??[]));
+                    var view=new RunView(source.Status(run));
+                    row=view.Describe(run);
+                    keys=string.Join(' ',view.Work.Values.Select(t=>t.TaskId+" "+t.Owner+" "+t.TargetChat)
+                        .Concat(view.Status.Proposal?.Tasks.Select(t=>t.Id+" "+t.Assignee)??[]));
                     cache[key]=new(stamp,row,Environment.TickCount64,keys);
-                    snapshots[(row.Origin,row.Id)]=status;
+                    snapshots[(row.Origin,row.Id)]=view;
                 }
             }
             catch(Exception e) when(e is not OutOfMemoryException)
@@ -59,8 +59,7 @@ internal sealed class PanelFeed
         rows=rows.OrderByDescending(r=>r.ObservedAt??r.Created).ToList();
         var pick=rows.FirstOrDefault(r=>r.Id==selected?.Id && r.Origin==selected.Origin)??rows.FirstOrDefault();
         if(pick is null || pick.Issue is not null) return new(rows,pick,null,[],all.Count,attention);
-        var current=snapshots.GetValueOrDefault((pick.Origin,pick.Id))??source.Status(pick);
-        var timeline=source.Timeline(current);
-        return new(rows,pick,current,timeline,all.Count,attention);
+        var current=snapshots.GetValueOrDefault((pick.Origin,pick.Id))??new RunView(source.Status(pick));
+        return new(rows,pick,current,source.Timeline(current.Status),all.Count,attention);
     }
 }

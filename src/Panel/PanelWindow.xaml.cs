@@ -25,7 +25,8 @@ public partial class PanelWindow : Window
     private static readonly HostOption[] Hosts=[new("codex","Codex"),new("antigravity","Antigravity"),new("pi","Pi Agent"),new("grok-build","Grok 桌面")];
     private readonly Dictionary<(string,string),string> inspected=[];
     private ProjectPanel panel;
-    private PlanProgress? snapshot;
+    private RunView? view;
+    private PlanProgress? snapshot=>view?.Status;
     private string? scope,settingsFolder,settingsRun,inspectorKey,chatUrl,chatId,outputKey,actionNotice;
     private bool settingsBound,piSettings,navHidden,compact;
     private readonly PanelFeed feed=new();
@@ -127,36 +128,7 @@ public partial class PanelWindow : Window
                     if(closed || generation!=selectionVersion){scopeOptionsDirty|=fetchFolders;continue;}
                     binding=true;
                     if(folders is not null) ShowFolders(folders);
-                    SetItems(RunList,read.Runs);
-                    RunList.SelectedItem=read.Current;
-                    RunCount.Text=CountLabel(read.Runs.Count,read.Total);
-                    AttentionRuns.Content=read.Attention==0?"需处理":"需处理 "+read.Attention;
-                    NavEmpty.Visibility=Visible(read.Runs.Count==0 && read.Total!=0);
-                    currentRun=read.Current;
-                    snapshot=read.Status;history=read.Events;
-                    WatchBoard(snapshot);
-                    workspacePath=currentRun?.Workspace??folder;
-                    Render(currentRun,snapshot,workspacePath);
-                    if(!settingsBound || settingsFolder!=workspacePath || settingsRun!=currentRun?.Id)
-                        BindSettings(workspacePath,currentRun,snapshot);
-                    else
-                    {
-                        if(snapshot?.State!="draft"){ApplyDraft.IsEnabled=false;ApplyDraft.Visibility=Visibility.Collapsed;ApplyDraft.IsChecked=false;editingDraft=null;}
-                        UpdateSettingsReceipt();
-                    }
-                    DataLocationItem.ToolTip="切换数据目录"+Environment.NewLine+current.DataRoot;
-                    if (currentRun?.Issue is {} problem) SyncError(problem);
-                    else
-                    {
-                        SyncDot.Fill=Ink.Brush("#14A286");
-                        SyncLabel.Text="同步于 "+DateTime.Now.ToString("HH:mm:ss");
-                        if (Environment.TickCount64>noticeExpires)actionNotice=null;
-                        Notice.Text=actionNotice??(currentRun is {} run?
-                            "创建于 "+run.Created.ToLocalTime().ToString("yyyy-MM-dd HH:mm")+"     ·     版本 "+run.Revision+
-                            "     ·     "+run.Id[..Math.Min(8,run.Id.Length)]:"选择一个工程查看协作记录");
-                        Notice.ToolTip=actionNotice??currentRun?.Id;
-                    }
-                    Tabs.IsEnabled=true;
+                    ShowRun(read,folder);
                 }
                 catch(Exception ex)
                 {
@@ -167,6 +139,39 @@ public partial class PanelWindow : Window
             }while(again && !closed);
         }
         finally {refreshing=false;}
+    }
+
+    private void ShowRun(PanelFeed.Readout read,string? folder)
+    {
+        SetItems(RunList,read.Runs);
+        RunList.SelectedItem=read.Current;
+        RunCount.Text=CountLabel(read.Runs.Count,read.Total);
+        AttentionRuns.Content=read.Attention==0?"需处理":"需处理 "+read.Attention;
+        NavEmpty.Visibility=Visible(read.Runs.Count==0 && read.Total!=0);
+        (currentRun,view,history)=(read.Current,read.View,read.Events);
+        WatchBoard(snapshot);
+        workspacePath=currentRun?.Workspace??folder;
+        Render(currentRun,workspacePath);
+        if(!settingsBound || settingsFolder!=workspacePath || settingsRun!=currentRun?.Id)
+            BindSettings(workspacePath,currentRun,snapshot);
+        else
+        {
+            if(snapshot?.State!="draft"){ApplyDraft.IsEnabled=false;ApplyDraft.Visibility=Visibility.Collapsed;ApplyDraft.IsChecked=false;editingDraft=null;}
+            UpdateSettingsReceipt();
+        }
+        DataLocationItem.ToolTip="切换数据目录"+Environment.NewLine+panel.DataRoot;
+        if (currentRun?.Issue is {} problem) SyncError(problem);
+        else
+        {
+            SyncDot.Fill=Ink.Brush("#14A286");
+            SyncLabel.Text="同步于 "+DateTime.Now.ToString("HH:mm:ss");
+            if (Environment.TickCount64>noticeExpires)actionNotice=null;
+            Notice.Text=actionNotice??(currentRun is {} run?
+                "创建于 "+run.Created.ToLocalTime().ToString("yyyy-MM-dd HH:mm")+"     ·     版本 "+run.Revision+
+                "     ·     "+run.Id[..Math.Min(8,run.Id.Length)]:"选择一个工程查看协作记录");
+            Notice.ToolTip=actionNotice??currentRun?.Id;
+        }
+        Tabs.IsEnabled=true;
     }
 
     private void SyncError(string message)
@@ -189,11 +194,12 @@ public partial class PanelWindow : Window
         WorkspacePicker.SelectedItem=options.First(o=>string.Equals(o.Path,scope,StringComparison.OrdinalIgnoreCase));
     }
 
-    private void Render(PanelRun? run,PlanProgress? p,string? folder)
+    private void Render(PanelRun? run,string? folder)
     {
-        tasks=p is null?[]:RunView.Tasks(p,run!.Origin);
-        var actions=history.ToLookup(h=>h.TaskId);
-        timelines=p is null?[]:tasks.ToDictionary(t=>t.Id,t=>RunView.Receipts(p,t,actions[t.Id]));
+        var p=snapshot;
+        tasks=view?.Tasks(run!.Origin)??[];
+        var actions=history.Concat(p?.Activity?.LastActions??[]).ToLookup(h=>h.TaskId);
+        timelines=view is null?[]:tasks.ToDictionary(t=>t.Id,t=>view.Receipts(t,actions[t.Id]));
         var key=panel.DataRoot+"/"+run?.Origin+"/"+run?.Id;
         if(displayedRun!=key)
         {
@@ -215,12 +221,12 @@ public partial class PanelWindow : Window
             }
         }
         var stamp=(run?.Origin??"")+"/"+run?.Id+"/"+string.Join(',',p?.Activity?.Revisions.Select(v=>v.Event+"-"+v.Review?.RequestEvent)??[])
-            +"/"+string.Join(',',p?.Chat.Work.Select(w=>w.CompletionEvent)??[])
+            +"/"+string.Join(',',view?.Work.Values.Select(w=>w.CompletionEvent)??[])
             +"/"+string.Join(',',tasks.Where(t=>t.Label=="署名待核对").Select(t=>t.Id));
         if(outputKey!=stamp)
         {
             outputKey=stamp;
-            outputs=p is null?[]:RunView.Outputs(p);
+            outputs=view?.Outputs()??[];
             ApplyOutputs();
         }
         string folderName=folder is null?"全部工程":Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
@@ -245,7 +251,7 @@ public partial class PanelWindow : Window
         var peers=RunView.TargetHosts(p);
         peerHost=target is not null && peers.Contains(target.Host)?target.Host:peers.FirstOrDefault()??"";
         var peer=p.Deliveries.FirstOrDefault(d=>d.Host==peerHost);
-        var route=RunView.Route(p,peerHost,tasks);
+        var route=view!.Route(peerHost,tasks);
         OriginIcon.Host=run.CoordinatorHost;OriginName.Text=RunView.Host(run.CoordinatorHost);
         PeerIcon.Host=peerHost;PeerName.Text=peerHost.Length==0?"待分工":RunView.Host(peerHost);
         PeerCaption.Text=peers.Length>1?$"共 {peers.Length} 个协作端":"执行方";
@@ -268,7 +274,7 @@ public partial class PanelWindow : Window
             headline=target.Label=="返工中"?target.Owner+" 正在修订 "+target.Id:target.Owner+" 已领取 "+target.Id;
         else if(stage=="question" && question is {} ask)
         {
-            var to=ask.To==p.Coordinator?RunView.Host(run.CoordinatorHost):RunView.Host(p.Deliveries.FirstOrDefault(d=>d.Agent==ask.To)?.Host??ask.To);
+            var to=ask.To==p.Coordinator?RunView.Host(run.CoordinatorHost):RunView.Host(view.Peer(ask.To)?.Host??ask.To);
             headline=ask.TaskId+" 等待 "+to+" 答复";
         }
         else if(stage=="desktop_turn_required" && target?.Host=="grok-build") headline=target.Id+" 等待 Grok 桌面接入";
@@ -301,7 +307,7 @@ public partial class PanelWindow : Window
 
     private void RenderQuestions(PlanProgress? p)
     {
-        string HostOf(string id)=>p?.Deliveries.FirstOrDefault(d=>d.Agent==id)?.Host??
+        string HostOf(string id)=>view?.Peer(id)?.Host??
             p?.Activity?.Members.FirstOrDefault(m=>m.Name==id)?.Host??(id==p?.Coordinator?p.CoordinatorHost:null)??id;
         string Stamp(long? number)=>number is null?"":history.FirstOrDefault(h=>h.Event==number)?.At is {} at?
             "   ·   "+Clock(at):"   ·   #"+number;
@@ -391,8 +397,8 @@ public partial class PanelWindow : Window
         var work=p.Tasks?.FirstOrDefault(t=>t.Task.Id==row.Id);
         var task=work?.Task??p.Proposal?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
         var planned=p.Division?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
-        var detail=p.Chat.Work.FirstOrDefault(w=>w.TaskId==row.Id);
-        var peer=p.Deliveries.FirstOrDefault(d=>d.Agent==row.Role);
+        var detail=view!.Work.GetValueOrDefault(row.Id);
+        var peer=view.Peer(row.Role);
         InspectId.Text=row.Id+"   /   "+row.Label;InspectTitle.Text=row.Title;
         InspectMark.Host=row.Host;
         string model=peer?.ReportedModel is {} name?"   ·   "+name+(peer.ReportedEffort is {} level?"  /  "+level:""):"";
