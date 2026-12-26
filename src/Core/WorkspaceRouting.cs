@@ -172,7 +172,7 @@ internal sealed partial class DispatchCatalog
             {
                 string ticket=initialPrompt.Substring(prefix.Length,32);
                 var job=Select(tx,"SELECT ticket,draft,agent,chat FROM wakes WHERE ticket=$p0 AND attempts>0",
-                    r=>new WakeJob(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),ticket).SingleOrDefault();
+                    ReadJob,ticket).SingleOrDefault();
                 if (job is not null && IsDedicated(job.Chat) && AntigravitySidecar.MatchesPrompt(job,initialPrompt))
                     LearnCreated(tx,job,chat);
             }
@@ -192,7 +192,7 @@ internal sealed partial class DispatchCatalog
     internal List<WakeJob> UnboundCreations(string? draft=null) => Read(tx=>Select(tx,"""
         SELECT ticket,draft,agent,chat FROM wakes
         WHERE attempts>0 AND chat GLOB 'new:*' AND state!='abandoned' AND ($p0 IS NULL OR draft=$p0)
-        """,r=>new WakeJob(r.GetString(0),r.GetString(1),r.GetString(2),r.GetString(3)),draft));
+        """,ReadJob,draft));
 
     internal bool BindCreationReceipt(WakeJob job,string chat) => Write(tx=>
     {

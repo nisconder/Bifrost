@@ -442,30 +442,21 @@ internal sealed partial class DispatchCatalog : SqliteStore
             if (view.State=="complete" && tasks?.Any(t=>t.State!="done")==true) view=view with {State="running"};
             if (view.State=="running" && tasks is {Count:>0} && tasks.All(t=>t.State=="done") && handoff?.AllSubmittedByOwners==true)
                 view=view with {State="complete"};
-            var interrupted=!HasSchema(tx,"turn_interruptions")?[]:
-                Select(tx,"SELECT w.agent FROM wakes w JOIN turn_interruptions i ON i.ticket=w.ticket AND i.detail=w.detail WHERE w.draft=$p0",r=>r.GetString(0),view.DraftId);
-            var desktop=!HasSchema(tx,"desktop_links") ? [] : Select(tx,"""
-                SELECT w.agent,MAX(l.kind='workspace' AND l.requested),MAX(l.kind='chat' AND l.requested),GROUP_CONCAT(l.issue,' ')
-                FROM wakes w JOIN desktop_links l ON l.ticket=w.ticket WHERE w.draft=$p0 GROUP BY w.agent
-                """,r=>new KeyValuePair<string,DesktopVisibility>(r.GetString(0),new(r.GetBoolean(1),r.GetBoolean(2),Optional(r,3))),view.DraftId);
-            var visibility=desktop.ToDictionary();
-            var denied=Origin!="codex" || !HasSchema(tx,"start_denials")
-                ? new Dictionary<string,StartPermissionDenial>() : Select(tx,"""
-                    SELECT w.agent,s.server,s.at,s.host_step FROM wakes w JOIN start_denials s ON s.ticket=w.ticket
-                    WHERE w.draft=$p0 AND s.attempt=w.attempts AND w.state IN ('sent','uncertain')
-                    """,r=>new KeyValuePair<string,StartPermissionDenial>(r.GetString(0),
-                        new(r.GetString(1),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(2)),r.GetInt32(3))),view.DraftId).ToDictionary();
-            Dictionary<string,string> Reported(string table, string column) => !HasSchema(tx,table) ? [] :
-                Select(tx,$"SELECT w.agent,r.{column} FROM {table} r JOIN wakes w ON w.ticket=r.ticket WHERE w.draft=$p0",
-                    r => KeyValuePair.Create(r.GetString(0),r.GetString(1)),view.DraftId).ToDictionary();
-            var efforts = Reported("codex_reasoning","effort");
-            var models = Reported("codex_models","model");
-            var rows=Select(tx,"""
+            // Read optional receipts in the same row, even on catalogs from before their introduction.
+            var tables=Select(tx,"SELECT name FROM sqlite_master",r=>r.GetString(0)).ToHashSet();
+            string Receipt(string table,string value,string condition="") => tables.Contains(table)
+                ? $"(SELECT {value} FROM {table} WHERE ticket=w.ticket {condition})" : "NULL";
+            string Denial(string column) => Origin=="codex"
+                ? Receipt("start_denials",column,"AND attempt=w.attempts AND w.state IN ('sent','uncertain')") : "NULL";
+            var rows=Select(tx,$"""
                 SELECT w.agent,w.chat,w.state,w.attempts,w.detail,d.destination,
-                    (SELECT prev.draft FROM wakes prev JOIN drafts p ON p.id=prev.draft
-                     WHERE w.state='queued' AND prev.chat=w.chat AND prev.rowid<w.rowid AND
-                     ((p.state='running' AND prev.state NOT IN ('complete','abandoned')) OR
-                      (w.chat LIKE 'new:%' AND prev.attempts>0)) ORDER BY prev.rowid LIMIT 1),w.touched
+                    CASE WHEN w.state='queued' THEN ({EarlierWake} ORDER BY prev.rowid LIMIT 1) END,w.touched,
+                    {Receipt("turn_interruptions","1","AND detail=w.detail")},
+                    {Receipt("codex_reasoning","effort")},{Receipt("codex_models","model")},
+                    {Receipt("desktop_links","MAX(kind='workspace' AND requested)")},
+                    {Receipt("desktop_links","MAX(kind='chat' AND requested)")},
+                    {Receipt("desktop_links","GROUP_CONCAT(issue,' ')")},
+                    {Denial("server")},{Denial("at")},{Denial("host_step")}
                 FROM wakes w LEFT JOIN dedicated_chats d ON d.chat=w.chat WHERE w.draft=$p0 ORDER BY w.rowid
                 """,r=>
                 {
@@ -482,19 +473,19 @@ internal sealed partial class DispatchCatalog : SqliteStore
                         TargetTitle(destination,view.Content.Workspace??"",agent,target.Host,target.Slot);
                     return new ChatDelivery(agent,!native || dedicated ? null : chat,state,r.GetInt32(3),
                         Optional(r,4), title, target.Host, Optional(r,6)) {
-                        TurnInterrupted = interrupted.Contains(agent), Desktop = visibility.GetValueOrDefault(agent),
-                        ReportedEffort = efforts.GetValueOrDefault(agent), ReportedModel = models.GetValueOrDefault(agent),
                         SentAt = state=="sent" ? DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(7)) : null,
-                        StartDenied = joined ? null : denied.GetValueOrDefault(agent)
+                        TurnInterrupted = !r.IsDBNull(8), ReportedEffort = Optional(r,9), ReportedModel = Optional(r,10),
+                        Desktop = r.IsDBNull(11) ? null : new(r.GetBoolean(11),r.GetBoolean(12),Optional(r,13)),
+                        StartDenied = joined || r.IsDBNull(14) ? null :
+                            new(r.GetString(14),DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(15)),r.GetInt32(16))
                     };
                 },view.DraftId);
             var beat = (long?)Scalar(tx,"SELECT beat FROM sidecar WHERE id=1");
             return new PlanProgress(view.DraftId,view.Revision,view.RunProject,view.State,beat >= Now - 15000,rows,view.State=="draft"?view.Content:null,tasks,
                 ContinuationReceipts(tx,view.DraftId),handoff,activity,view.Content.Division,view.Content.Project,view.Content.Workspace,view.Content.Coordinator)
                 { ReasoningEffort=view.Content.ReasoningEffort,Model=view.Content.Model,CoordinatorHost=view.Content.CoordinatorHost,
-                    CoordinatorConversationId=view.Content.PiCoordinatorSession is {} piChat?piChat:
-                    !HasSchema(tx,"coordinator_returns")?null:
-                    (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",view.DraftId) };
+                    CoordinatorConversationId=view.Content.PiCoordinatorSession ?? (tables.Contains("coordinator_returns")
+                        ? (string?)Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",view.DraftId) : null) };
         });
         if (board is null && progress.State is ("running" or "complete")) return Status(id,readOnly);
         // Older sidecars can dispatch a queued continuation but do not write its receipt table.
