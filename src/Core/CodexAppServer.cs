@@ -41,10 +41,11 @@ internal sealed class CodexAppServer(Process process) : IDisposable
         var start = Command("app-server","--stdio");
         if (workspace is not null) start.WorkingDirectory=workspace;
         var child = Process.Start(start) ?? throw new IOException("Codex App Server 启动失败。");
-        child.BeginErrorReadLine(); // Drain the separate diagnostic stream; stdout is JSON-RPC only.
         var client = new CodexAppServer(child);
         try
         {
+            child.StandardInput.AutoFlush=true;
+            child.BeginErrorReadLine(); // Drain the separate diagnostic stream; stdout is JSON-RPC only.
             await client.RequestAsync("initialize",new { clientInfo=new {name="harness_bridge",version="1.0"},capabilities=new {} },ct);
             await client.WriteAsync(new {method="initialized"},ct);
             return client;
@@ -78,11 +79,8 @@ internal sealed class CodexAppServer(Process process) : IDisposable
             : "已进入原 Codex 聊天的原生队列，等候原作者接单。";
     }
 
-    private async Task WriteAsync(object message,CancellationToken ct)
-    {
-        await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(message).AsMemory(),ct);
-        await process.StandardInput.FlushAsync(ct);
-    }
+    private Task WriteAsync(object message,CancellationToken ct) =>
+        process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(message).AsMemory(),ct);
 
     internal async Task<JsonElement> RequestAsync(string method,object parameters,CancellationToken ct)
     {
@@ -90,9 +88,9 @@ internal sealed class CodexAppServer(Process process) : IDisposable
         long id=++requestId;
         await WriteAsync(new {id,method,@params=parameters},ct);
         var response=await ReceiveAsync(ct,id);
-        if (response.TryGetProperty("error",out var error))
-            throw new IOException($"Codex {method}: {error.GetProperty("message").GetString()}");
-        return response.GetProperty("result");
+        return response.TryGetProperty("error",out var error)
+            ? throw new IOException($"Codex {method}: {error.GetProperty("message").GetString()}")
+            : response.GetProperty("result");
     }
 
     // A server request or a turn event can arrive while waiting for any RPC reply.
@@ -108,7 +106,9 @@ internal sealed class CodexAppServer(Process process) : IDisposable
                 if (request.HasValue && hasId && id.TryGetInt64(out var n) && n==request) return m;
                 continue;
             }
-            if ((earlyActions is not null || report is not null) && ActionFrom(m) is {} action)
+            string? method=name.GetString();
+            if (method is "item/started" or "item/completed" && (earlyActions is not null || report is not null)
+                && ActionFrom(m,method=="item/started") is {} action)
             {
                 if (report is not null) report(action);
                 else if (earlyActions is {} pending)
@@ -117,7 +117,6 @@ internal sealed class CodexAppServer(Process process) : IDisposable
                     pending.Enqueue(action);
                 }
             }
-            string? method=name.GetString();
             // Interactive decisions stay with the human in the host.
             if (hasId) await WriteAsync(method=="mcpServer/elicitation/request"
                 ? new {id,result=new {action="decline"}}
@@ -128,17 +127,15 @@ internal sealed class CodexAppServer(Process process) : IDisposable
         }
     }
 
-    private static NativeAction? ActionFrom(JsonElement message)
+    private static NativeAction? ActionFrom(JsonElement message,bool started)
     {
-        string? method=message.Text("method");
-        if (method is not ("item/started" or "item/completed") || !message.TryGetProperty("params",out var p) ||
+        if (!message.TryGetProperty("params",out var p) ||
             !p.TryGetProperty("item",out var item) || p.Text("threadId") is not {} thread ||
             p.Text("turnId") is not {} turn) return null;
-        bool started=method=="item/started";
         string? note=item.Text("type") switch
         {
             "commandExecution" when started=>"开始执行命令",
-            "commandExecution" when item.TryGetProperty("exitCode",out var code) && code.ValueKind==JsonValueKind.Number &&
+            "commandExecution" when item.Child("exitCode") is {ValueKind:JsonValueKind.Number} code &&
                 code.TryGetInt32(out int value)=>"命令结束，退出码 "+value,
             "commandExecution"=>"命令结束",
             "fileChange" when started=>"开始修改工程文件",
@@ -162,9 +159,9 @@ internal sealed class CodexAppServer(Process process) : IDisposable
             if (!m.TryGetProperty("params",out var p) || p.GetProperty("threadId").GetString()!=thread) continue;
             var result=p.GetProperty("turn");
             if (result.GetProperty("id").GetString()!=turn) continue;
-            if (result.GetProperty("status").GetString()!="completed")
-                throw new IOException("Codex 回合结束状态为 "+result.GetProperty("status").GetString()+"。请查看原聊天。");
-            return;
+            var status=result.GetProperty("status").GetString();
+            if (status=="completed") return;
+            throw new IOException("Codex 回合结束状态为 "+status+"。请查看原聊天。");
         }
     }
 
