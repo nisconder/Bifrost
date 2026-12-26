@@ -40,6 +40,7 @@ public sealed class Symbol : Control
     public static readonly DependencyProperty KindProperty=Ink.Property<Symbol>(nameof(Kind),"");
     public string Kind {get=>(string)GetValue(KindProperty);set=>SetValue(KindProperty,value);}
     public Symbol(){Focusable=false;IsHitTestVisible=false;}
+    private const string Circle="M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 ";
     private static readonly Dictionary<string,Geometry> Shapes=new()
     {
         ["folder"]=Parse("M3,19 L3,5 Q3,4 4,4 L9,4 11,7 H20 Q21,7 21,8 V18 Q21,20 19,20 H5 Q3,20 3,19 M3,10 H21"),
@@ -54,9 +55,9 @@ public sealed class Symbol : Control
         ["tasks"]=Parse("M3,6 L5,8 8,4 M12,6 H21 M3,13 L5,15 8,11 M12,13 H21 M4,20 H7 M12,20 H21"),
         ["box"]=Parse("M3,7 L12,2 21,7 V17 L12,22 3,17 Z M3,7 L12,12 21,7 M12,12 V22 M7.5,4.5 L16.5,9.5"),
         ["settings"]=Parse("M3,7 H7 M13,7 H21 M3,17 H12 M18,17 H21 M13,7 A3,3 0 1 1 7,7 A3,3 0 1 1 13,7 M18,17 A3,3 0 1 1 12,17 A3,3 0 1 1 18,17"),
-        ["clock"]=Parse("M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M12,7 V12 L15,14"),
+        ["clock"]=Parse(Circle+"M12,7 V12 L15,14"),
         ["check"]=Parse("M4,12 L9,17 20,6"),
-        ["alert"]=Parse("M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M12,7 V13 M12,16 V16.3"),
+        ["alert"]=Parse(Circle+"M12,7 V13 M12,16 V16.3"),
         ["link"]=Parse("M10,14 A4,4 0 0 1 10,8 L14,4 A4,4 0 0 1 20,10 L17,13 M14,10 A4,4 0 0 1 14,16 L10,20 A4,4 0 0 1 4,14 L7,11"),
         ["pulse"]=Parse("M2,12 H7 L10,4 14,20 17,12 H22"),
         ["copy"]=Parse("M10,9 H19 Q21,9 21,11 V19 Q21,21 19,21 H10 Q8,21 8,19 V11 Q8,9 10,9 M15,5 Q15,3 13,3 H5 Q3,3 3,5 V13 Q3,15 5,15"),
@@ -67,7 +68,7 @@ public sealed class Symbol : Control
         ["layers"]=Parse("M3,7 L12,2 21,7 12,12 Z M3,12 L12,17 21,12 M3,17 L12,22 21,17"),
         ["code"]=Parse("M8,7 L3,12 8,17 M16,7 L21,12 16,17 M14,4 L10,20"),
         ["activity"]=Parse("M3,4 V19 Q3,21 5,21 H21 M7,15 L11,10 15,13 21,5"),
-        ["question"]=Parse("M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 M9.5,9 A2.5,2.5 0 1 1 13,11.3 Q12,12 12,13.5 M12,16.5 V16.7"),
+        ["question"]=Parse(Circle+"M9.5,9 A2.5,2.5 0 1 1 13,11.3 Q12,12 12,13.5 M12,16.5 V16.7"),
         ["play"]=Parse("M7,4 L20,12 7,20 Z")
     };
     protected override void OnRender(DrawingContext dc)
@@ -82,34 +83,23 @@ public sealed class Symbol : Control
 
 public sealed class BridgeMark : FrameworkElement
 {
-    public static DrawingImage WindowIcon()
-    {
-        var group=new DrawingGroup();
-        using(var dc=group.Open())
-        {
-            dc.DrawRoundedRectangle(Ink.Brush("#19243F"),null,new Rect(0,0,46,46),11,11);
-            dc.PushTransform(new TranslateTransform(3,3));
-            DrawArches(dc);
-            dc.Pop();
-        }
-        return Ink.Frozen(new DrawingImage(group));
-    }
+    private static GeometryDrawing Arch(string color,string shape) => new(null,Ink.Stroke(Ink.Brush(color),4),Parse(shape));
+    private static readonly DrawingGroup Arches=Ink.Frozen(new DrawingGroup { Children={
+        Arch("#73E3ED","M3,27 C9,4 24,2 36,26"),
+        Arch("#8D96FF","M4,31 C13,13 24,10 36,29"),
+        Arch("#D2BAFF","M11,31 C20,21 28,20 36,31")
+    }});
+
+    public static DrawingImage WindowIcon() => Ink.Frozen(new DrawingImage(new DrawingGroup { Children={
+        new GeometryDrawing(Ink.Brush("#19243F"),null,new RectangleGeometry(new Rect(0,0,46,46),11,11)),
+        new DrawingGroup {Transform=new TranslateTransform(3,3),Children={Arches}}
+    }}));
 
     protected override void OnRender(DrawingContext dc)
     {
         dc.PushTransform(new ScaleTransform(ActualWidth/40,ActualHeight/40));
-        DrawArches(dc);
+        dc.DrawDrawing(Arches);
         dc.Pop();
-    }
-
-    private static readonly (string Color,Geometry Path)[] Arches = [
-        ("#73E3ED",Parse("M3,27 C9,4 24,2 36,26")),
-        ("#8D96FF",Parse("M4,31 C13,13 24,10 36,29")),
-        ("#D2BAFF",Parse("M11,31 C20,21 28,20 36,31"))
-    ];
-    private static void DrawArches(DrawingContext dc)
-    {
-        foreach (var (color,path) in Arches) dc.DrawGeometry(null,Ink.Stroke(Ink.Brush(color),4),path);
     }
 }
 
@@ -140,10 +130,9 @@ public sealed class BridgeWire : FrameworkElement
             if(!solid)stroke.DashStyle=new DashStyle([2.4,3],0);
             dc.DrawGeometry(null,stroke,geometry);
             var pen=Ink.Stroke(color,1.8);
-            var arrow=direction<0?b:a;
+            var (arrow,start)=direction<0?(b,a):(a,b);
             dc.DrawLine(pen,new(arrow.X+direction*5,arrow.Y-4),arrow);
             dc.DrawLine(pen,new(arrow.X+direction*5,arrow.Y+4),arrow);
-            var start=direction<0?a:b;
             dc.DrawEllipse(Brushes.White,pen,start,2.7,2.7);
             if(solid)
             {
@@ -169,9 +158,9 @@ public sealed class ProgressDial : FrameworkElement
         double r=Math.Min(ActualWidth,ActualHeight)/2-3;
         if(r<1)return;
         var center=new Point(ActualWidth/2,ActualHeight/2);
-        var stroke=Ink.Stroke(Ink.Brush(Tone switch {"green"=>"#0D9982","red"=>"#DB6967",_=>"#6465DB"}),4);
         dc.DrawEllipse(null,Ink.Stroke(Ink.Brush("#DFE5F0"),4),center,r,r);
         if (Value<=0)return;
+        var stroke=Ink.Stroke(Ink.Brush(Tone switch {"green"=>"#0D9982","red"=>"#DB6967",_=>"#6465DB"}),4);
         if (Value>=1) {dc.DrawEllipse(null,stroke,center,r,r);return;}
         double theta=Value*Math.Tau;
         var arc=new StreamGeometry();
