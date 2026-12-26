@@ -96,16 +96,15 @@ public static class GrokDesktopIntake
         };
         if (stage is not null) store.Observe(row,stage,chat);
         if (kind is not ("sessionStart" or "stop") || !Ready(new DispatchCatalog(root,true,row.Origin).Status(row.Draft,true),agent)) return null;
-        string prompt=$"本工程的 Bifrost 桌面派工已经确认。用 {server}.project_join 加入 {JsonSerializer.Serialize(row.Project)}，agent 为 {JsonSerializer.Serialize(agent)}。用返回的 member 调用同一服务的 work_next，按领取到的任务号完成工作，并通过 work_finish 交付。";
-        if (kind=="sessionStart")
+        bool invite=kind switch
         {
-            if (input.Child("is_background_agent").ValueKind!=JsonValueKind.False ||
-                input.Text("composer_mode") is "ask" or "edit") return null;
-            if (row.Stage=="session" && row.Chat==chat) return prompt;
-            return row.Stage is ("prepared" or "workspace") && store.Observe(row,"session",chat)?prompt:null;
-        }
-        if (row.Chat!=chat || GrokDesktopHook.CompletedGeneration(input) is not {} gen) return null;
-        if (row.Stage=="offered" && row.Generation==gen) return prompt;
-        return row.Stage=="session" && store.Observe(row,"offered",chat,gen)?prompt:null;
+            "sessionStart" when input.Child("is_background_agent").ValueKind==JsonValueKind.False &&
+                input.Text("composer_mode") is not ("ask" or "edit") =>
+                row.Stage=="session" && row.Chat==chat || row.Stage is ("prepared" or "workspace") && store.Observe(row,"session",chat),
+            "stop" when row.Chat==chat && GrokDesktopHook.CompletedGeneration(input) is {} gen =>
+                row.Stage=="offered" && row.Generation==gen || row.Stage=="session" && store.Observe(row,"offered",chat,gen),
+            _ => false
+        };
+        return invite ? $"本工程的 Bifrost 桌面派工已经确认。用 {server}.project_join 加入 {JsonSerializer.Serialize(row.Project)}，agent 为 {JsonSerializer.Serialize(agent)}。用返回的 member 调用同一服务的 work_next，按领取到的任务号完成工作，并通过 work_finish 交付。" : null;
     }
 }

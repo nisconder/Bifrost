@@ -69,22 +69,23 @@ public static class GrokDesktopHook
     internal static string? CompletedGeneration(JsonElement input) =>
         input.Text("status")=="completed" && input.Text("generation_id") is {Length:>0 and <=200} id ? id : null;
 
-    internal static IEnumerable<WorkStatus> ReadyTasks(PlanProgress run,string agent) =>
-        run.Tasks?.Where(t=>t.Task.Assignee==agent && t.State=="queued" &&
-            (t.Task.DependsOn??[]).All(id=>run.Tasks.Any(dep=>dep.Task.Id==id && dep.State=="done"))) ?? [];
-
-    private static JsonElement Payload(JsonElement value)
+    internal static IEnumerable<WorkStatus> ReadyTasks(PlanProgress run,string agent)
     {
-        for (int level=0;level<5;level++)
-        {
-            if (value.ValueKind==JsonValueKind.String) { value=JsonElement.Parse(value.GetString()!);continue; }
-            if (value.ValueKind!=JsonValueKind.Object || value.Child("isError").ValueKind==JsonValueKind.True) return default;
-            if (value.TryGetProperty("structuredContent",out var body)) { value=body;continue; }
-            if (value.TryGetProperty("content",out var parts) && parts.ValueKind==JsonValueKind.Array && parts.GetArrayLength()>0 &&
-                parts[0].TryGetProperty("text",out var text)) {value=text;continue;}
-            return value;
-        }
-        return default;
+        var tasks=run.Tasks??[];
+        HashSet<string>? done=null;
+        bool Ready(string[]? needs) => needs is not { Length:>0 } ||
+            needs.All((done??=tasks.Where(t=>t.State=="done").Select(t=>t.Task.Id).ToHashSet()).Contains);
+        return tasks.Where(t=>t.Task.Assignee==agent && t.State=="queued" && Ready(t.Task.DependsOn));
+    }
+
+    private static JsonElement Payload(JsonElement value,int depth=0)
+    {
+        if (depth==5) return default;
+        if (value.ValueKind==JsonValueKind.String) return Payload(JsonElement.Parse(value.GetString()!),depth+1);
+        if (value.ValueKind!=JsonValueKind.Object || value.Child("isError").ValueKind==JsonValueKind.True) return default;
+        if (value.TryGetProperty("structuredContent",out var body)) return Payload(body,depth+1);
+        return value.Child("content") is {ValueKind:JsonValueKind.Array} parts && parts.GetArrayLength()>0 &&
+            parts[0].TryGetProperty("text",out var text) ? Payload(text,depth+1) : value;
     }
 
     public static async Task<string?> HandleAsync(JsonElement input,string workspace,string root,string server,string agent,
@@ -130,10 +131,11 @@ public static class GrokDesktopHook
                 foreach (var (catalog,draft) in Candidates())
                 {
                     if (catalog.WorkspaceBoardFinished(draft)) continue;
+                    string? prompt=null;
                     foreach (var work in ReadyTasks(catalog.Status(draft.DraftId,true),agent))
                     {
                         string signal=$"{catalog.Origin}/{draft.DraftId}/{work.Task.Id}/{work.Timing?.Ready?.Event}";
-                        string prompt=$"Bifrost 已收到本工程确认的派工。用 {server}.project_join 加入 {JsonSerializer.Serialize(draft.RunProject)}，agent 为 {JsonSerializer.Serialize(agent)}。用自己的 member 调用 work_next 领取任务，按原任务要求执行并通过 work_finish 交付。";
+                        prompt??=$"Bifrost 已收到本工程确认的派工。用 {server}.project_join 加入 {JsonSerializer.Serialize(draft.RunProject)}，agent 为 {JsonSerializer.Serialize(agent)}。用自己的 member 调用 work_next 领取任务，按原任务要求执行并通过 work_finish 交付。";
                         if (listener.Offer(signal,prompt) is {} followup) return (followup,false);
                     }
                 }
