@@ -37,16 +37,13 @@ foreach ($component in @('Desktop','Mcp','Panel')) {
         }
     }
 }
-foreach ($asset in @(
-    'README.md','LICENSE','THIRD-PARTY-NOTICES.txt','Write-HostExamples.ps1','Install-Dispatch.ps1','Install-Pi.ps1',
+# Use the repository's neutral examples and allow only known plugin files in a portable archive.
+$assets = @(& (Join-Path $PSScriptRoot 'Get-ReleaseFiles.ps1')) + @(
     'configs/codex.toml','configs/antigravity.json','configs/claude-code.json','configs/gemini-cli.json',
-    'skills/harness-dispatch/SKILL.md','plugins/harness-bridge/plugin.json','plugins/harness-bridge/hooks.json',
+    'plugins/harness-bridge/plugin.json','plugins/harness-bridge/hooks.json',
     'plugins/harness-bridge/scripts/observe.cmd','plugins/harness-bridge/skills/harness-worker/SKILL.md'
-)) { Add-MemberFile $asset $PSScriptRoot }
-
-foreach ($document in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'docs/portable.txt'))) {
-    Add-MemberFile "docs/$document" $PSScriptRoot
-}
+)
+foreach ($asset in $assets) { Add-MemberFile $asset $PSScriptRoot }
 Add-MemberFile 'Pi/index.ts' $package
 try {
     $zip = [IO.Compression.ZipFile]::Open($temporary,[IO.Compression.ZipArchiveMode]::Create)
