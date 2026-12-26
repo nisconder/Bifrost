@@ -138,6 +138,36 @@ internal static class Program
         Check(empty.TotalSize == 3 && empty.Tasks.Count == 0 && empty.NextPageToken == "", "超出分页范围时丢失总数");
         var absent = await mailbox.ListTasksAsync(new() { Status = A2A.TaskState.Working }, null);
         Check(absent.TotalSize == 0, "未匹配状态不应返回任务");
+        var received = await mailbox.GetTaskAsync(new() { Id = done.TaskId! }, null);
+        Check(received.History is [{ MessageId:"b",Role:A2A.Role.User,ContextId:"topic" } m] && m.TaskId==done.TaskId
+            && received.Artifacts is [{Name:"reply"} reply] && reply.ArtifactId==done.TaskId+"-reply"
+            && received.Status.State==A2A.TaskState.Completed && received.Status.Timestamp==first.Tasks[0].Status.Timestamp,
+            "direct task read lost identity, timestamp or reply");
+        static async Task Expect(A2A.A2AErrorCode code, Func<Task> request)
+        {
+            try { await request(); throw new Exception("accepted invalid request "+code); }
+            catch(A2A.A2AException e) when(e.ErrorCode==code) { }
+        }
+        await Expect(A2A.A2AErrorCode.TaskNotFound,()=>mailbox.GetTaskAsync(new() { Id = "none" },null));
+        await Expect(A2A.A2AErrorCode.TaskNotFound,()=>mailbox.CancelTaskAsync(new() { Id = "none" },null));
+        await Expect(A2A.A2AErrorCode.TaskNotCancelable,()=>mailbox.CancelTaskAsync(new() { Id = open.TaskId! },null));
+        foreach (var invalid in new A2A.ListTasksRequest[] { new() {PageToken="-1"},new() {PageToken="x"},
+            new() {HistoryLength=-1},new() {PageSize=101},new() {PageSize=0,Status=A2A.TaskState.Working} })
+            await Expect(A2A.A2AErrorCode.InvalidParams,()=>mailbox.ListTasksAsync(invalid,null));
+
+        var command=new A2A.SendMessageRequest { Message=new A2A.Message { Role=A2A.Role.User, MessageId="hold", ContextId="pending",
+            Parts=[A2A.Part.FromText("abc"),A2A.Part.FromText("中文")] }};
+        using var stop = new CancellationTokenSource();
+        var waiting = mailbox.SendMessageAsync(command,null,stop.Token);
+        Check(!waiting.IsCompleted, "request omitted the wait for a reply");
+        stop.Cancel();
+        try { await waiting; throw new Exception("wait ignored cancellation"); }
+        catch(OperationCanceledException) { }
+        var saved=store.History().Single(m=>m.MessageId=="hold");
+        store.Reply(saved.TaskId!,"ack");
+        var replay=await mailbox.SendMessageAsync(command,null);
+        Check(replay.Task?.Id==saved.TaskId && saved.Body=="abc中文"
+            && replay.Task!.Artifacts!.Single().Parts.Single().Text=="ack","cancelled wait lost or duplicated committed request");
     }
 
     private static void CheckMailReplay(string root)
