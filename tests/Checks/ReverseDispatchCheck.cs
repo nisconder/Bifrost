@@ -91,12 +91,34 @@ internal static class ReverseDispatchCheck
                 string prompt=p.GetProperty("input")[0].GetProperty("text").GetString()!;
                 if (prompt=="fixture-observed-action")
                 {
+                    void Request(object key,string name,bool elicitation)
+                    {
+                        Write(new {id=key,method=name,@params=new {}});
+                        using var reply=JsonDocument.Parse(Console.ReadLine()??throw new EndOfStreamException());
+                        var root=reply.RootElement;
+                        Check(root.GetProperty("id").GetRawText()==JsonSerializer.Serialize(key),"server request id changed");
+                        if (elicitation)
+                            Check(root.GetProperty("result").GetProperty("action").GetString()=="decline","consent was not declined");
+                        else Check(root.GetProperty("error").GetProperty("code").GetInt32()==-32601 &&
+                            root.GetProperty("error").GetProperty("message").GetString()!.Contains(name),"unknown interactive request was answered");
+                    }
+                    Request("fixture-before","mcpServer/elicitation/request",true);
                     void Notify(string method,string threadId,object item)=>Write(new {method,@params=new {threadId,turnId,item}});
                     Notify("item/started",chat,new {type="commandExecution",command="private fixture output"});
                     Notify("item/completed",Guid.NewGuid().ToString(),new {type="commandExecution",exitCode=42});
                     Write(new {id,result=response});
+                    Request(903,"item/commandExecution/requestApproval",false);
+                    Request("fixture-after","mcpServer/elicitation/request",true);
                     Notify("item/completed",chat,new {type="commandExecution",exitCode=1});
                     Write(new {method="turn/completed",@params=new {threadId=chat,turn=new {id=turnId,status="completed"}}});
+                    continue;
+                }
+                if (prompt=="fixture-burst")
+                {
+                    for (int code=0;code<35;code++)
+                        Write(new {method="item/completed",@params=new {threadId=chat,turnId,item=new {type="commandExecution",exitCode=code}}});
+                    Write(new {method="turn/completed",@params=new {threadId=chat,turn=new {id=turnId,status="completed"}}});
+                    Write(new {id,result=response});
                     continue;
                 }
                 File.AppendAllText(Path.Combine(data,"turns"),prompt+Environment.NewLine);
@@ -141,6 +163,11 @@ internal static class ReverseDispatchCheck
         await first.WaitTurnAsync(chat,turn.GetProperty("turn").GetProperty("id").GetString()!,ct,actions.Add);
         Check(actions.SequenceEqual(["开始执行命令","命令结束，退出码 1"]),"early action dropped, wrong chat attributed or raw command leaked");
 
+        var burst=await first.RequestAsync("turn/start",new {threadId=chat,input=new[]{new {type="text",text="fixture-burst"}}},ct);
+        actions.Clear();
+        await first.WaitTurnAsync(chat,burst.GetProperty("turn").GetProperty("id").GetString()!,ct,actions.Add);
+        Check(actions.SequenceEqual(Enumerable.Range(3,32).Select(i=>"命令结束，退出码 "+i)),
+            "early completion lost the turn or bypassed the 32-entry action limit");
         string mode=Path.Combine(root,"page-mode");
         File.WriteAllText(mode,"two-pages");
         try
