@@ -11,19 +11,14 @@ public static class GrokHookInstall
         string config=Path.Combine(folder,".cursor","mcp.json");
         if (!File.Exists(config)) throw new IOException("请先在此工程的 .cursor/mcp.json 接入 Grok 的 Bifrost MCP。");
         var servers=JsonNode.Parse(File.ReadAllText(config),documentOptions:ParseOptions)?["mcpServers"]?.AsObject();
-        static string? Arg(string[] args,string flag)
-        { int at=Array.IndexOf(args,flag);return at>=0 && at+1<args.Length?args[at+1]:null; }
-        var matches=new List<string>();
-        foreach (var item in servers??new JsonObject())
-        {
-            if (item.Value?["args"] is not JsonArray args) continue;
-            var values=args.Select(node=>node?.ToString()??"").ToArray();
-            if (Arg(values,"--side")=="grok-build" && CodexAppServer.SameFolder(Arg(values,"--data")??ProjectCoordinator.DefaultRoot,root))
-                matches.Add(item.Key);
-        }
+        static string? Arg(JsonArray args,string flag) =>
+            args.Select(n=>n?.ToString()??"").SkipWhile(v=>v!=flag).ElementAtOrDefault(1);
+        var matches=(servers??new JsonObject()).Where(item=>item.Value?["args"] is JsonArray args &&
+            Arg(args,"--side")=="grok-build" && CodexAppServer.SameFolder(Arg(args,"--data")??ProjectCoordinator.DefaultRoot,root))
+            .Select(item=>item.Key).ToList();
         RejectStateIf(matches.Count!=1, "需要一个连接当前数据目录且使用 --side grok-build 的工程 MCP 服务。");
         string server=matches[0];
-        RejectStateIf(!System.Text.RegularExpressions.Regex.IsMatch(server,@"\A[A-Za-z0-9_.-]{1,100}\z"), "工程 MCP 服务名需使用字母、数字、点、横线或下划线。");
+        RejectStateIf(!Regex.IsMatch(server,@"\A[A-Za-z0-9_.-]{1,100}\z"), "工程 MCP 服务名需使用字母、数字、点、横线或下划线。");
         return server;
     }
 
