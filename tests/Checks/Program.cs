@@ -175,6 +175,22 @@ internal static class Program
         var loss = new LoseAck();
         await using var first = await Endpoint.OpenAsync(a, loss);
         Check((await first.InboxAsync()).PeerNotice is null, "空收件箱不应连接离线的对端");
+        try
+        {
+            await using var duplicate=await Endpoint.OpenAsync(a);
+            throw new InvalidOperationException("同一端口重复启动成功");
+        }
+        catch (IOException) { }
+        await using (var coordinator=new ProjectCoordinator(new("codex","default",root,null)))
+        {
+            using var stop=new CancellationTokenSource();
+            stop.Cancel();
+            try { await coordinator.JoinAsync("恢复","甲",stop.Token); throw new InvalidOperationException("启动忽略取消"); }
+            catch (OperationCanceledException) { }
+            var joins=await Task.WhenAll(Enumerable.Range(0,8).Select(i=>coordinator.JoinAsync("恢复","成员"+i,CancellationToken.None)));
+            var board=await coordinator.ContextAsync(joins[0].Member,CancellationToken.None);
+            Check(board.Members.Count==8,"取消后重启、并发加入丢失成员");
+        }
         using (var cancelled = new CancellationTokenSource())
         {
             cancelled.Cancel();
@@ -228,6 +244,7 @@ internal static class Program
             Check(denied.StatusCode == HttpStatusCode.Unauthorized, "配对验证缺失");
             Check(denied.Headers.WwwAuthenticate.Single().Scheme == "Bearer", "收件端应声明 Bearer 认证");
             using var card = JsonDocument.Parse(await http.GetStringAsync(new Uri(b.LocalUrl, ".well-known/agent-card.json")));
+            Check(!card.RootElement.GetRawText().Contains(b.GetKey(),StringComparison.OrdinalIgnoreCase),"公开卡片泄露配对密钥");
             Check(card.RootElement.GetProperty("version").GetString() == "1.0.0"
                 && card.RootElement.GetProperty("skills")[0].GetProperty("id").GetString() == "mail",
                 "公开的收件端能力或版本改变");
