@@ -13,8 +13,7 @@ public static class WorkDivision
         coordinator = ProjectStore.Name(coordinator);
         bool single=tasks is [{ } only] && only.Assignee!=coordinator;
         collaboration??=single?"delegated":"joint";
-        if (collaboration is not ("joint" or "delegated"))
-            throw new ArgumentException("collaboration 应为 joint（共同开发）或 delegated（委派）。");
+        RejectInputIf(collaboration is not ("joint" or "delegated"), "collaboration 应为 joint（共同开发）或 delegated（委派）。");
 
         var validated = ProjectStore.ValidateTasks(AsWorkItems(tasks));
         var rows = new PlannedTask[validated.Length];
@@ -33,8 +32,7 @@ public static class WorkDivision
             rows[i] = source with { Id = work.Id, Assignee = work.Assignee, DependsOn = work.DependsOn };
         }
 
-        if (!rows.Any(t => t.Assignee != coordinator))
-            throw new ArgumentException("请把远端成员实际负责的交付列为单独任务。");
+        RejectInputIf(!rows.Any(t => t.Assignee != coordinator), "请把远端成员实际负责的交付列为单独任务。");
         if (collaboration == "joint")
         {
             var owners = rows.Where(t => t.Kind is "produce" or "integrate").Select(t => t.Assignee).ToHashSet();
@@ -63,8 +61,7 @@ public static class WorkDivision
                 }
                 return false;
             }
-            if (!rows.Where(t=>t.Kind=="integrate").Any(IncludesPeer))
-                throw new ArgumentException("共同开发的集成任务缺少其他负责人的上游交付，请明确交接依赖。");
+            RejectInputIf(!rows.Where(t=>t.Kind=="integrate").Any(IncludesPeer), "共同开发的集成任务缺少其他负责人的上游交付，请明确交接依赖。");
         }
         return new(collaboration, coordinator, rows, rows.Where(t => t.DependsOn!.Length == 0).Select(t => t.Id).ToArray(), handoffs);
     }
@@ -82,10 +79,10 @@ public static class WorkDivision
 
     private static WorkItem[] AsWorkItems(PlannedTask[]? tasks)
     {
-        if (tasks is null || tasks.Length == 0) throw new ArgumentException("计划至少需要一项工作。");
+        RejectInputIf(tasks is null || tasks.Length == 0, "计划至少需要一项工作。");
         return tasks.Select(t =>
         {
-            if (t is null) throw new ArgumentException("任务不能为空。");
+            RejectInputIf(t is null, "任务不能为空。");
             var instruction = ProjectStore.Body(t.Instruction);
             if (t.Deliverable is not null) instruction += "\n\n交付物：" + t.Deliverable;
             return new WorkItem(t.Id, t.Assignee, instruction, t.Acceptance, t.DependsOn);

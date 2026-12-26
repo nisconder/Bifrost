@@ -38,21 +38,25 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         await startup.WaitAsync(ct);
         try
         {
-            transport ??= await ProjectTransport.OpenAsync(id =>
+            return transport ??= await ProjectTransport.OpenAsync(id =>
             {
                 if (boards.TryGetValue(id,out var board) && board.IsValueCreated) board.Value.Wake();
             },ct);
-            return transport;
         }
         finally { startup.Release(); }
     }
 
+    internal static Guid? ManagedProject(string name) =>
+        name.StartsWith("HB-",StringComparison.Ordinal) && Guid.TryParseExact(name[3..],"N",out var id) ? id : null;
+
+    internal static string[] RemoteOwners(WorkItem[] tasks,string lead) =>
+        tasks.Select(t=>t.Assignee).Where(name=>name!=lead).Distinct().ToArray();
+
     private string CheckProject(string project,string agent)
     {
-        if (!project.StartsWith("HB-",StringComparison.Ordinal) || !Guid.TryParseExact(project[3..],"N",out var managed)) return project;
+        if (ManagedProject(project) is not {} managed) return project;
         string id=managed.ToString("N");
-        if (options.Pi is {} pi && !PiSessions.Owns(dataRoot,pi))
-            throw new InvalidOperationException("当前 Pi 会话尚未连接或已经失去任务板连接。");
+        RejectStateIf(options.Pi is {} pi && !PiSessions.Owns(dataRoot,pi), "当前 Pi 会话尚未连接或已经失去任务板连接。");
         if (DispatchCatalog.Readers(dataRoot).Any(db => db.CheckManagedJoin(id,agent,options.Side!,options.Pi)))
             return "HB-"+id;
         throw new InvalidOperationException("当前适配器找不到这个已派工的工程。请在发出该派工的桥实例上按原票据接单。");
@@ -75,22 +79,21 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     {
         if (members.TryGetValue(key,out var existing))
         {
-            if (options.Pi is {} pi && !PiSessions.Owns(dataRoot,pi))
-                throw new InvalidOperationException("当前 Pi 会话已经失去任务板连接。");
+            RejectStateIf(options.Pi is {} pi && !PiSessions.Owns(dataRoot,pi), "当前 Pi 会话已经失去任务板连接。");
             return existing;
         }
-        if (key.Length != 81 || key[32] != '.' || !key[..32].All(Uri.IsHexDigit) || !key[33..].All(Uri.IsHexDigit))
-            throw new ArgumentException("请传入 project_join 返回的 member 句柄。");
+        RejectInputIf(key.Length != 81 || key[32] != '.' || !key[..32].All(Uri.IsHexDigit) || !key[33..].All(Uri.IsHexDigit),
+            "请传入 project_join 返回的 member 句柄。");
         string scope = key[..32];
-        if (!File.Exists(Path.Combine(dataRoot,"projects",scope,"project.sqlite"))) throw new ArgumentException("未找到该项目。");
+        RejectInputIf(!File.Exists(Path.Combine(dataRoot,"projects",scope,"project.sqlite")), "未找到该项目。");
         var board = OpenBoard(scope);
         string name = board.Store.Identify(key[33..],options.Side!);
-        if (board.Store.RegisteredName() is { } registered && ProjectScope(CheckProject(registered,name))!=scope)
-            throw new InvalidOperationException("旧成员句柄的工程编号不匹配。请在原桥实例重新领取已派工的任务。");
-        if (!attach) return new Participant(scope,name,board);
+        RejectStateIf(board.Store.RegisteredName() is { } registered && ProjectScope(CheckProject(registered,name))!=scope,
+            "旧成员句柄的工程编号不匹配。请在原桥实例重新领取已派工的任务。");
+        var participant = new Participant(scope,name,board);
+        if (!attach) return participant;
         var server = await TransportAsync(ct);
         board.Store.Attach(name,server.Route);
-        var participant = new Participant(scope,name,board);
         return members.GetOrAdd(key,participant);
     }
 
@@ -100,11 +103,13 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         return p.Board.Store.Snapshot(p.Name);
     }
 
-    private async Task<ProjectChange> ChangeAsync(string member, Func<ProjectStore,string,(string State,long? Seq)> write,CancellationToken ct,bool attach=true)
+    private async Task<ProjectChange> ChangeAsync(string member, Func<ProjectStore,string,(string State,long? Seq)> write,CancellationToken ct,
+        bool attach=true, bool assignment=false)
     {
         var p = await ResolveAsync(member,ct,attach);
         ct.ThrowIfCancellationRequested();
         var result = write(p.Board.Store,p.Name);
+        if (assignment) DispatchCatalog.AssignmentCommitted(dataRoot,p.Board.Store.RegisteredName());
         p.Board.Wake();
         DispatchSignal.BoardChanged(dataRoot);
         var server = await TransportAsync(ct);
@@ -116,16 +121,16 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     public async Task<ProjectChange> PublishAsync(string member,string plan,string context,WorkItem[] tasks,CancellationToken ct,string? workspace=null,string? reasoningEffort=null)
     {
         var p=await ResolveAsync(member,ct);
-        var remote=ProjectStore.ValidateTasks(tasks).Select(t=>t.Assignee).Where(a=>a!=p.Name).Distinct().ToArray();
+        var remote=RemoteOwners(ProjectStore.ValidateTasks(tasks),p.Name);
         bool dispatch=options.Side=="antigravity" && remote.Length==1 &&
             (workspace is not null || (remote[0]=="codex" && !p.Board.Store.HasMember("codex","codex")));
-        if (reasoningEffort is not null && DispatchCatalog.NormalizeEffort(reasoningEffort) is not null && !dispatch)
-            throw new ArgumentException("向 Codex 工程聊天派工时可指定思考深度。");
+        RejectInputIf(reasoningEffort is not null && DispatchCatalog.NormalizeEffort(reasoningEffort) is not null && !dispatch,
+            "向 Codex 工程聊天派工时可指定思考深度。");
         string? project=null;
         if (dispatch)
         {
-            if (workspace is null || !Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace))
-                throw new ArgumentException("Codex 尚未接单。请在本聊天用本工程的绝对目录 workspace 重试 project_plan，原确认即生效。");
+            RejectInputIf(workspace is null || !Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace),
+                "Codex 尚未接单。请在本聊天用本工程的绝对目录 workspace 重试 project_plan，原确认即生效。");
             project=p.Board.Store.BoardName();
         }
         var published=await ChangeAsync(member,(s,a)=>(s.Publish(a,plan,context,tasks),null),ct);
@@ -134,23 +139,13 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         return published with { Dispatch=queued.Progress };
     }
     public Task<ProjectChange> AssignAsync(string member,WorkItem task,CancellationToken ct) =>
-        ChangeAsync(member,(s,a) =>
-        {
-            string id=s.Assign(a,task);
-            DispatchCatalog.AssignmentCommitted(dataRoot,s.RegisteredName());
-            return (id,null);
-        },ct);
+        ChangeAsync(member,(s,a) => (s.Assign(a,task),null),ct,assignment:true);
     public Task<ProjectChange> SendAsync(string member,string key,string text,string? to,string? task,CancellationToken ct,TaskEvidence? evidence=null) =>
         ChangeAsync(member,(s,a) => ("sent",s.Send(a,key,text,to,task,evidence)),ct);
     public Task<ProjectChange> FinishAsync(string member,string task,string result,CancellationToken ct,TaskEvidence? evidence=null,long? reworkEvent=null) =>
         ChangeAsync(member,(s,a) => WithPiWake(s,s.Finish(a,task,result,evidence,reworkEvent)),ct);
     public Task<ProjectChange> ReworkAsync(string member,string task,long completion,string feedback,CancellationToken ct) =>
-        ChangeAsync(member,(s,a)=>
-        {
-            long seq=s.RequestRework(a,task,completion,feedback);
-            DispatchCatalog.AssignmentCommitted(dataRoot,s.RegisteredName());
-            return ("feedback_recorded",seq);
-        },ct,attach:false);
+        ChangeAsync(member,(s,a)=>("feedback_recorded",s.RequestRework(a,task,completion,feedback)),ct,attach:false,assignment:true);
     public Task<ProjectChange> BlockAsync(string member,string task,string questionId,string to,string question,CancellationToken ct) =>
         ChangeAsync(member,(s,a) => WithPiWake(s,s.Block(a,task,questionId,to,question)),ct);
     public Task<ProjectChange> AnswerAsync(string member,string questionId,string answer,CancellationToken ct,bool resolved=true) =>
@@ -159,7 +154,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
     private (string,long?) WithPiWake(ProjectStore board,string state,bool wake=true)
     {
         if (File.Exists(Path.Combine(dataRoot,"pi-sessions.sqlite")) && board.RegisteredName() is {} name &&
-            name.StartsWith("HB-",StringComparison.Ordinal) && Guid.TryParseExact(name[3..],"N",out _) &&
+            ManagedProject(name) is not null &&
             DispatchCatalog.Readers(dataRoot).FirstOrDefault(db => db.HasPiParticipant(name[3..])) is {} reader)
             new DispatchCatalog(dataRoot,origin:reader.Origin).PiChanged(name[3..],wake);
         return (state,null);
@@ -181,7 +176,7 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
 
     public async Task<WorkTurn> NextAsync(string member,long? after,int waitSeconds,CancellationToken ct)
     {
-        if (waitSeconds is < 0 or > 45) throw new ArgumentException("单次阻塞等待可设为 0 至 45 秒。");
+        RejectInputIf(waitSeconds is < 0 or > 45, "单次阻塞等待可设为 0 至 45 秒。");
         var p = await ResolveAsync(member,ct);
         var deadline = TimeSpan.FromSeconds(waitSeconds);
         var clock = Stopwatch.StartNew();

@@ -18,27 +18,23 @@ internal sealed partial class ProjectStore
     private static string? EvidenceJson(TaskEvidence? evidence,bool finish)
     {
         if (evidence is null) return null;
-        if (finish && evidence.FinishPermissionDenied)
-            throw new ArgumentException("成功提交结果与结项权限被拒不能同时登记。");
+        RejectInputIf(finish && evidence.FinishPermissionDenied, "成功提交结果与结项权限被拒不能同时登记。");
         var files=new List<ArtifactFile>();
         foreach (var file in evidence.Files ?? [])
         {
-            if (file is null || string.IsNullOrWhiteSpace(file.Path) || !Path.IsPathFullyQualified(file.Path) ||
-                file.Path.Any(char.IsControl) || file.Sha256 is not {Length:64} || !file.Sha256.All(Uri.IsHexDigit))
-                throw new ArgumentException("每份文件需要绝对路径及 64 位 SHA-256。");
+            RejectInputIf(file is null || string.IsNullOrWhiteSpace(file.Path) || !Path.IsPathFullyQualified(file.Path) ||
+                file.Path.Any(char.IsControl) || file.Sha256 is not {Length:64} || !file.Sha256.All(Uri.IsHexDigit),
+                "每份文件需要绝对路径及 64 位 SHA-256。");
             files.Add(new(file.Path,file.Sha256.ToLowerInvariant()));
         }
-        if (files.Count>0 && files.Select(f=>f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=files.Count)
-            throw new ArgumentException("同一次交付不能重复登记相同文件。");
+        RejectInputIf(files.Count>0 && files.Select(f=>f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=files.Count,
+            "同一次交付不能重复登记相同文件。");
         if (files.Count==0 && !evidence.FinishPermissionDenied) return null;
         return JsonSerializer.Serialize(new TaskEvidence(files.OrderBy(f=>f.Path,StringComparer.Ordinal).ToArray(),evidence.FinishPermissionDenied));
     }
 
-    private static void CheckEvidenceRetry(SqliteTransaction tx,long seq,string? data)
-    {
-        if ((string?)Scalar(tx,"SELECT data FROM delivery_evidence WHERE seq=$p0",seq)!=data)
-            throw new InvalidOperationException("原交付已有不同的文件或权限记录。新版本请使用新的消息编号。");
-    }
+    private static void CheckEvidenceRetry(SqliteTransaction tx,long seq,string? data) =>
+        RejectStateIf((string?)Scalar(tx,"SELECT data FROM delivery_evidence WHERE seq=$p0",seq)!=data, "原交付已有不同的文件或权限记录。新版本请使用新的消息编号。");
 
     private static RunActivity Activity(SqliteTransaction tx,string lead,List<WorkStatus> tasks)
     {

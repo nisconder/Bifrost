@@ -30,8 +30,8 @@ public sealed class MailStore
 
     public BridgeMessage Register(bool incoming, string messageId, string body, string? contextId = null)
     {
-        if (string.IsNullOrWhiteSpace(messageId) || messageId.Length > 160) throw new ArgumentException("消息编号无效。");
-        if (string.IsNullOrWhiteSpace(body)) throw new ArgumentException("请填写消息正文。");
+        RejectInputIf(string.IsNullOrWhiteSpace(messageId) || messageId.Length > 160, "消息编号无效。");
+        RejectInputIf(string.IsNullOrWhiteSpace(body), "请填写消息正文。");
         string now = NowUtc;
         return store.InTransaction(tx =>
         {
@@ -42,8 +42,7 @@ public sealed class MailStore
                 """, incoming, messageId, incoming ? Guid.NewGuid().ToString("N") : null, body,
                 incoming ? Delivery.Delivered : Delivery.Uncertain, now, contextId ?? (incoming ? Guid.NewGuid().ToString("N") : ""));
             var saved = Rows(tx, "WHERE incoming=$p0 AND message_id=$p1", incoming, messageId).Single();
-            if (saved.Body != body || contextId is not null && saved.ContextId != contextId)
-                throw new ArgumentException("相同 messageId 的内容或上下文不同。");
+            RejectInputIf(saved.Body != body || contextId is not null && saved.ContextId != contextId, "相同 messageId 的内容或上下文不同。");
             return saved;
         });
     }
@@ -67,12 +66,12 @@ public sealed class MailStore
 
     public BridgeMessage Reply(string taskId, string body)
     {
-        if (string.IsNullOrWhiteSpace(body)) throw new ArgumentException("回复不能为空。");
+        RejectInputIf(string.IsNullOrWhiteSpace(body), "回复不能为空。");
         return store.InTransaction(tx =>
         {
             RecordReply(tx, true, taskId, body);
             var saved = Incoming(tx, taskId) ?? throw new ArgumentException("未找到本端任务。");
-            if (saved.Reply != body) throw new InvalidOperationException("此任务已有另一条回复。");
+            RejectStateIf(saved.Reply != body, "此任务已有另一条回复。");
             return saved;
         });
     }

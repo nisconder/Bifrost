@@ -6,15 +6,13 @@ public static class GrokDesktopHook
 {
     private sealed class Registrations(string root,bool readOnly=false) : SqliteStore(root,"grok-listeners.sqlite",readOnly)
     {
-        internal void Register(string folder,string server,string agent,string chat)
-        {
+        internal void Register(string folder,string server,string agent,string chat) =>
             InTransaction(tx=>
             {
                 Execute(tx,"CREATE TABLE IF NOT EXISTS listener(folder TEXT,server TEXT,agent TEXT,chat TEXT,PRIMARY KEY(folder,server,agent))");
                 Execute(tx,"CREATE TABLE IF NOT EXISTS offered(folder TEXT,server TEXT,agent TEXT,chat TEXT,generation TEXT,signal TEXT,prompt TEXT,at INTEGER,PRIMARY KEY(folder,server,agent,signal),UNIQUE(chat,generation,folder,server,agent))");
                 return Execute(tx,"INSERT OR REPLACE INTO listener VALUES($p0,$p1,$p2,$p3)",folder,server,agent,chat);
             });
-        }
 
         internal bool Enter(string folder,string server,string agent,string chat,string generation) => InTransaction(tx=>
         {

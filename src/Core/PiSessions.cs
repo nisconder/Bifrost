@@ -112,13 +112,12 @@ internal sealed class PiSessions : SqliteStore
     internal static TargetChoice Target(string root, string folder, string agent, string? requested = null)
     {
         folder = DispatchCatalog.Folder(folder);
-        if (!Directory.Exists(folder)) throw new ArgumentException("Pi 需要发起方已打开且存在的工程目录。");
+        RejectInputIf(!Directory.Exists(folder), "Pi 需要发起方已打开且存在的工程目录。");
         string dedicated = DedicatedId(root, folder, agent);
         var sessions = InFolder(root, folder);
         var live = sessions.Where(s => s.Online).ToList();
         var selected = sessions.FirstOrDefault(s => s.Chat == (requested ?? dedicated));
-        if (requested is not null && requested != dedicated && selected is null)
-            throw new ArgumentException("Pi 会话未在此工作目录登记。");
+        RejectInputIf(requested is not null && requested != dedicated && selected is null, "Pi 会话未在此工作目录登记。");
         if (requested is null && selected?.Online!=true && live.Count==1) selected=live[0];
         var route = (selected ?? new PiRoute("offline", dedicated)) with {Workspace=folder,Preferences=Settings(root,folder)};
         var candidates = live.Select(s => new WorkspaceChat(s.Chat, s.LastSeen!.Value, "Pi · " + s.Chat, s.Model, s.Effort)).ToList();

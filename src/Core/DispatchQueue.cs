@@ -52,7 +52,7 @@ internal sealed partial class DispatchCatalog
 
     internal void MarkSend(WakeJob job,string state,string? detail)
     {
-        if (state is not ("queued" or "sent" or "uncertain" or "settings_blocked")) throw new ArgumentException("无效的投递状态。");
+        RejectInputIf(state is not ("queued" or "sent" or "uncertain" or "settings_blocked"), "无效的投递状态。");
         int changed=InTransaction(tx =>
         {
             if (job.Continuation && Execute(tx,"""
@@ -117,8 +117,8 @@ internal sealed partial class DispatchCatalog
     internal void Retry(string id,string agent) => InTransaction(tx =>
     {
         var draft = ReadDraft(tx,id);
-        if (Scalar(tx,"SELECT 1 FROM wakes WHERE draft=$p0 AND agent=$p1 AND chat LIKE 'new:%' AND state IN ('sent','uncertain')",draft.DraftId,agent) is not null)
-            throw new InvalidOperationException("正在等 Antigravity 确认新对话的编号；重复创建可能产生两个工作对话。");
+        RejectStateIf(Scalar(tx,"SELECT 1 FROM wakes WHERE draft=$p0 AND agent=$p1 AND chat LIKE 'new:%' AND state IN ('sent','uncertain')",draft.DraftId,agent) is not null,
+            "正在等 Antigravity 确认新对话的编号；重复创建可能产生两个工作对话。");
         if (draft.State!="running" || Execute(tx,"""
             UPDATE wakes SET state='queued',touched=$p2,detail=NULL WHERE draft=$p0 AND agent=$p1
               AND (state IN ('uncertain','settings_blocked') OR (state='sent' AND (touched<$p3 OR EXISTS

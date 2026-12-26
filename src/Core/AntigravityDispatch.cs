@@ -47,8 +47,7 @@ public static class AntigravitySidecar
     internal static string Prompt(WakeJob job,string? publishedProject=null,bool legacy=false,string? serverName=null)
     {
         string server=serverName ?? ConfiguredServerName;
-        if (!ValidServerName(server))
-            throw new ArgumentException("HARNESSBRIDGE_MCP_SERVER 需要使用宿主登记的服务器名（字母开头，最长 64 个字母、数字、下划线或连字符）。");
+        RejectInputIf(!ValidServerName(server), "HARNESSBRIDGE_MCP_SERVER 需要使用宿主登记的服务器名（字母开头，最长 64 个字母、数字、下划线或连字符）。");
         string safe = Guid.ParseExact(job.Ticket,"N").ToString("N");
         string run = publishedProject is null ? "HB-" + Guid.ParseExact(job.DraftId,"N").ToString("N") : Escape(publishedProject);
         // Encode all non-identifier characters as JSON UTF-16 escapes. Even the batch shim only sees shell-safe ASCII.
@@ -147,8 +146,8 @@ public static class AntigravitySidecar
 
     public static (int Bound, int Remaining) RecoverCreatedChat(string root,string draftId,string sidecarId,string profile)
     {
-        if (sidecarId.Length is <1 or >128 || !sidecarId.All(c=>char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
-            throw new ArgumentException("需要 Antigravity 登记的 sidecar 名称。");
+        RejectInputIf(sidecarId.Length is <1 or >128 || !sidecarId.All(c=>char.IsAsciiLetterOrDigit(c) || c is '-' or '_'),
+            "需要 Antigravity 登记的 sidecar 名称。");
         var read = new DispatchCatalog(root,readOnly:true);
         string id = read.ReadDraft(draftId).DraftId;
         var jobs = read.UnboundCreations(id);

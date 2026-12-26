@@ -12,12 +12,11 @@ public sealed record Pair(string Side, string Session, string DirectoryPath, int
 
     public static Pair Create(string side, string session, bool demo, string? root = null, int? port = null)
     {
-        if (side is not ("codex" or "antigravity")) throw new ArgumentException("端点必须是 codex 或 antigravity。");
+        RejectInputIf(side is not ("codex" or "antigravity"), "端点必须是 codex 或 antigravity。");
         session = session.Trim().Normalize();
-        if (session.Length is < 1 or > 100 || session.Any(char.IsControl))
-            throw new ArgumentException("配对名称需要 1 至 100 个可显示字符。");
+        RejectInputIf(session.Length is < 1 or > 100 || session.Any(char.IsControl), "配对名称需要 1 至 100 个可显示字符。");
         int basePort = port ?? (demo ? 46341 : 46351);
-        if (basePort is < 1024 or > 65534) throw new ArgumentException("起始端口应在 1024 到 65534 之间。");
+        RejectInputIf(basePort is < 1024 or > 65534, "起始端口应在 1024 到 65534 之间。");
         var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(session)))[..32];
         root ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HarnessBridge");
         var directory = Path.Combine(Path.GetFullPath(root), demo ? "demo" : "live", digest);

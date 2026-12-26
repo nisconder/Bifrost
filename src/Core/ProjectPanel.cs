@@ -8,8 +8,7 @@ public sealed record InferenceSettings(string? Model,string? Effort)
     {
         string model=value.Trim();
         if (model=="inherit") return null;
-        if (model.Length is 0 or >200 || model.Any(char.IsControl))
-            throw new ArgumentException("模型标识需为 1 至 200 个可显示字符。");
+        RejectInputIf(model.Length is 0 or >200 || model.Any(char.IsControl), "模型标识需为 1 至 200 个可显示字符。");
         return model;
     }
 }
@@ -90,16 +89,16 @@ public sealed class ProjectPanel(string dataRoot)
         .Select(m=>new CodexModelChoice(m.Id,m.Id,m.Id,m.Efforts,false)).ToList();
     public void SavePi(string workspace,InferenceSettings settings)
     {
-        if (settings!=InferenceSettings.Inherit && !PiModels(workspace).Any(m=>
-            (settings.Model is null || m.Model==settings.Model) && (settings.Effort is null || m.Efforts.Contains(settings.Effort))))
-            throw new ArgumentException("请从本工程最近一次 Pi 会话提供的模型和推理档位中选择。");
+        RejectInputIf(settings!=InferenceSettings.Inherit && !PiModels(workspace).Any(m=>
+            (settings.Model is null || m.Model==settings.Model) && (settings.Effort is null || m.Efforts.Contains(settings.Effort))),
+            "请从本工程最近一次 Pi 会话提供的模型和推理档位中选择。");
         new PiSessions(DataRoot).SaveSettings(workspace,settings);
     }
 
     public void Save(string workspace,InferenceSettings settings,PanelRun? pending=null)
     {
-        if (pending is not null && (pending.Origin!="antigravity" || !CodexAppServer.SameFolder(pending.Workspace,workspace)))
-            throw new ArgumentException("此草案不属于所选 Codex 工作工程。");
+        RejectInputIf(pending is not null && (pending.Origin!="antigravity" || !CodexAppServer.SameFolder(pending.Workspace,workspace)),
+            "此草案不属于所选 Codex 工作工程。");
         var clean=new InferenceSettings(settings.Model is null?null:InferenceSettings.NormalizeModel(settings.Model),
             settings.Effort is null?null:DispatchCatalog.NormalizeEffort(settings.Effort));
         new DispatchCatalog(DataRoot,origin:"antigravity").SaveSettings(workspace,clean,pending);
@@ -145,9 +144,8 @@ internal sealed partial class DispatchCatalog
         if (pending is not null)
         {
             var draft=ReadDraft(tx,pending.Id);
-            if (draft.State!="draft" || draft.Revision!=pending.Revision || !CodexAppServer.SameFolder(draft.Content.Workspace,folder)
-                || !draft.Content.Targets.Any(t=>t.Host=="codex"))
-                throw new InvalidOperationException("草案已变化。请重新选择本次运行，核对最新版本再保存。");
+            RejectStateIf(draft.State!="draft" || draft.Revision!=pending.Revision || !CodexAppServer.SameFolder(draft.Content.Workspace,folder)
+                || !draft.Content.Targets.Any(t=>t.Host=="codex"), "草案已变化。请重新选择本次运行，核对最新版本再保存。");
             if (draft.Content.Model!=settings.Model || draft.Content.ReasoningEffort!=settings.Effort)
                 Execute(tx,"UPDATE drafts SET spec=$p1,revision=revision+1 WHERE id=$p0",draft.DraftId,
                     JsonSerializer.Serialize(draft.Content with { Model=settings.Model,ReasoningEffort=settings.Effort }));

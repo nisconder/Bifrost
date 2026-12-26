@@ -47,7 +47,7 @@ public static class AntigravityWorkspaceHook
     {
         string logs=Path.Combine(profile,".gemini","antigravity","brain",DispatchCatalog.Conversation(chat),".system_generated","logs");
         string transcript=Path.Combine(logs,full && File.Exists(Path.Combine(logs,"transcript_full.jsonl"))?"transcript_full.jsonl":"transcript.jsonl");
-        if (!File.Exists(transcript)) throw new ArgumentException("找不到所指定原聊天的宿主记录。");
+        RejectInputIf(!File.Exists(transcript), "找不到所指定原聊天的宿主记录。");
         using var file=new FileStream(transcript,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
         using var reader=new StreamReader(file);
         while (reader.ReadLine() is { Length:>0 } line)
@@ -65,13 +65,13 @@ public static class AntigravityWorkspaceHook
         chat=DispatchCatalog.Conversation(chat);
         string scope=ProjectCoordinator.ProjectScope(project);
         string store=Path.Combine(dataRoot,"projects",scope);
-        if (!File.Exists(Path.Combine(store,"project.sqlite"))) throw new ArgumentException("找不到指定工程的原任务板。");
+        RejectInputIf(!File.Exists(Path.Combine(store,"project.sqlite")), "找不到指定工程的原任务板。");
         var (plan,tasks)=new ProjectStore(store,true).PublishedBy("antigravity");
         string folder=DispatchCatalog.Folder(workspace);
         JsonElement verified=default;
         string boundary="(?<![\\w/\\\\.-])"+System.Text.RegularExpressions.Regex.Escape(folder.Replace('/','\\'))+"(?=$|[\\s`'\"),，。;；])";
-        if (!System.Text.RegularExpressions.Regex.IsMatch(plan.Context.Replace('/','\\'),boundary,System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-            throw new InvalidOperationException("指定目录与原任务板中的工程目录不匹配。");
+        RejectStateIf(!System.Text.RegularExpressions.Regex.IsMatch(plan.Context.Replace('/','\\'),boundary,System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+            "指定目录与原任务板中的工程目录不匹配。");
         foreach (var call in RecordedCalls(profile,chat,true))
         {
             if (!DispatchCatalog.ReadBridgeCall(call,out var name,out var a) || name!="project_plan" ||
@@ -82,12 +82,12 @@ public static class AntigravityWorkspaceHook
             var actual=ProjectStore.ValidateTasks(items.Deserialize<WorkItem[]>(JsonSerializerOptions.Web)!);
             if (JsonSerializer.Serialize(actual)==JsonSerializer.Serialize(tasks)) { verified=call.Clone(); break; }
         }
-        if (verified.ValueKind==JsonValueKind.Undefined) throw new InvalidOperationException("原聊天的真实发布记录、工程目录和冻结分工未同时匹配。");
+        RejectStateIf(verified.ValueKind==JsonValueKind.Undefined, "原聊天的真实发布记录、工程目录和冻结分工未同时匹配。");
         var options=new LaunchOptions("antigravity","default",dataRoot,null);
         await using var coordinator=new ProjectCoordinator(options);
         var run=await new PlanDispatch(options,coordinator).ConfirmPublishedAsync(project,workspace,CancellationToken.None);
         var catalog=new DispatchCatalog(dataRoot,origin:"antigravity");
-        if (!catalog.ObserveExecution(verified,chat)) throw new InvalidOperationException("原工程已关联其他发起聊天。");
+        RejectStateIf(!catalog.ObserveExecution(verified,chat), "原工程已关联其他发起聊天。");
         catalog.IdleCoordinator(chat,true);
         return run.Progress;
     }

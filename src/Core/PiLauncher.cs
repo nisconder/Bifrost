@@ -39,8 +39,8 @@ internal static class PiLauncher
     {
         workspace=DispatchCatalog.Folder(workspace);
         if (!Directory.Exists(workspace)) throw new DirectoryNotFoundException("发起聊天的工程目录已不存在。");
-        if (workspace.Contains(';') || workspace.Contains('"') || workspace.Any(char.IsControl))
-            throw new ArgumentException("Windows Terminal 不支持该工程路径。请从工程目录启动 Pi。");
+        RejectInputIf(workspace.Contains(';') || workspace.Contains('"') || workspace.Any(char.IsControl),
+            "Windows Terminal 不支持该工程路径。请从工程目录启动 Pi。");
         // An existing Terminal process can ignore its caller's cwd. Pin the tab as well.
         var start=new ProcessStartInfo(terminal){UseShellExecute=false,WorkingDirectory=workspace};
         foreach (string argument in new[]{"-w","new","new-tab","-d",workspace,node,launcher,
@@ -68,7 +68,7 @@ internal static class PiLauncher
             if (!Directory.Exists(folder) || !File.Exists(cfg.Command))
                 throw new FileNotFoundException("请确认工程目录与 Pi 扩展配置的 Bifrost 适配器仍然存在。");
             using var process=Process.Start(Terminal(folder,chat));
-            if (process is null) throw new InvalidOperationException("Windows Terminal 未能启动。");
+            RejectStateIf(process is null, "Windows Terminal 未能启动。");
         }
         catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {

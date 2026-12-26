@@ -21,10 +21,9 @@ public static class GrokHookInstall
             if (Arg(values,"--side")=="grok-build" && CodexAppServer.SameFolder(Arg(values,"--data")??ProjectPanel.DefaultRoot,root))
                 matches.Add(item.Key);
         }
-        if (matches.Count!=1) throw new InvalidOperationException("需要一个连接当前数据目录且使用 --side grok-build 的工程 MCP 服务。");
+        RejectStateIf(matches.Count!=1, "需要一个连接当前数据目录且使用 --side grok-build 的工程 MCP 服务。");
         string server=matches[0];
-        if (!System.Text.RegularExpressions.Regex.IsMatch(server,@"\A[A-Za-z0-9_.-]{1,100}\z"))
-            throw new InvalidOperationException("工程 MCP 服务名需使用字母、数字、点、横线或下划线。");
+        RejectStateIf(!System.Text.RegularExpressions.Regex.IsMatch(server,@"\A[A-Za-z0-9_.-]{1,100}\z"), "工程 MCP 服务名需使用字母、数字、点、横线或下划线。");
         return server;
     }
 
@@ -40,7 +39,7 @@ public static class GrokHookInstall
         string path=Path.Combine(folder,".cursor","hooks.json");
         string? original=File.Exists(path)?File.ReadAllText(path):null;
         JsonObject document=original is null ? new(){["version"]=1} : JsonNode.Parse(original,documentOptions:ParseOptions)!.AsObject();
-        if (document["version"]?.GetValue<int>()!=1) throw new InvalidOperationException("此 hooks.json 的版本不受支持。");
+        RejectStateIf(document["version"]?.GetValue<int>()!=1, "此 hooks.json 的版本不受支持。");
         var hooks=(document["hooks"]??=new JsonObject()).AsObject();
         foreach (string name in new[]{"workspaceOpen","sessionStart","sessionEnd","afterMCPExecution","stop"})
         {

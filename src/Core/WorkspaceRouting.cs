@@ -34,8 +34,7 @@ internal sealed partial class DispatchCatalog
 {
     internal static string Folder(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
-            throw new ArgumentException("请让 Codex 传入当前工作目录的绝对路径。");
+        RejectInputIf(string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path), "请让 Codex 传入当前工作目录的绝对路径。");
         return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
     }
 
@@ -50,7 +49,7 @@ internal sealed partial class DispatchCatalog
     {
         if (!HarnessHost.Describe(target.Host).NativeChatWake) return "mcp:"+target.Host+":"+target.Agent;
         if (target.ConversationId is not null) return target.ConversationId;
-        if (!target.Dedicated || folder is null) throw new ArgumentException("自动派工需要 Codex 提供当前工程的绝对路径 workspace。");
+        RejectInputIf(!target.Dedicated || folder is null, "自动派工需要 Codex 提供当前工程的绝对路径 workspace。");
         string keyText=FolderKey(folder)+"\0"+target.Agent;
         if (target.Slot>0) keyText+="\0"+target.Slot.ToString(System.Globalization.CultureInfo.InvariantCulture);
         byte[] key=Encoding.UTF8.GetBytes(keyText);
@@ -122,7 +121,7 @@ internal sealed partial class DispatchCatalog
         if (folder is null)
         {
             string? legacy=(string?)Scalar(tx,"SELECT chat FROM bindings WHERE project=$p0 AND agent=$p1",project,agent);
-            if (legacy is null) throw new ArgumentException("请从当前 Codex 工程取得绝对路径并传入 workspace，即可自动匹配或新建 Antigravity 对话。");
+            RejectInputIf(legacy is null, "请从当前 Codex 工程取得绝对路径并传入 workspace，即可自动匹配或新建 Antigravity 对话。");
             return new(new(agent,legacy,Host:Peer),"project_binding",[]);
         }
         string key=FolderKey(folder);
@@ -209,7 +208,7 @@ internal sealed partial class DispatchCatalog
     {
         string previous=KnownDestination(tx,job.Chat);
         if (previous==chat) return true;
-        if (!IsDedicated(previous)) throw new InvalidOperationException("目标对话与已登记的创建回执不一致。");
+        RejectStateIf(!IsDedicated(previous), "目标对话与已登记的创建回执不一致。");
         Execute(tx,"INSERT INTO dedicated_chats(destination,chat) VALUES($p0,$p1)",job.Chat,chat);
         Execute(tx,"""
             INSERT INTO progress_events(draft,agent,state,detail,at)

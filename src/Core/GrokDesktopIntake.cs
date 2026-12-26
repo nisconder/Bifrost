@@ -41,7 +41,7 @@ public static class GrokDesktopIntake
             if (existing=="ended") return Execute(tx,"UPDATE intake SET stage='prepared',chat=NULL,generation=NULL,at=$p3 WHERE origin=$p0 AND draft=$p1 AND agent=$p2",origin,p.DraftId,agent,Now);
             if (existing is not null && !existing.StartsWith("retired/",StringComparison.Ordinal)) return 0;
             var active=Scalar(tx,"SELECT draft FROM intake WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND stage NOT LIKE 'retired%'",folder,server,agent) as string;
-            if (active!=previous) throw new InvalidOperationException("工程的接单目标刚刚发生变化，请刷新。");
+            RejectStateIf(active!=previous, "工程的接单目标刚刚发生变化，请刷新。");
             if (active is not null) Execute(tx,"UPDATE intake SET stage='retired/'||stage WHERE folder=$p0 AND server=$p1 AND agent=$p2 AND draft=$p3",folder,server,agent,active);
             return Execute(tx,"INSERT INTO intake(folder,server,agent,origin,draft,project,stage,at) VALUES($p0,$p1,$p2,$p3,$p4,$p5,'prepared',$p6) ON CONFLICT(origin,draft,agent) DO UPDATE SET stage='prepared',chat=NULL,generation=NULL,at=excluded.at",
                 folder,server,agent,origin,p.DraftId,p.RunProject,Now);
@@ -73,9 +73,8 @@ public static class GrokDesktopIntake
         string server=GrokHookInstall.ProjectServer(folder,root),key=Key(folder);
         var store=new Store(root);
         var prior=File.Exists(Path.Combine(root,FileName))?store.Current(key,server,agent):null;
-        if (prior is not null && (prior.Origin!=origin || prior.Draft!=draft) &&
-            Ready(new DispatchCatalog(root,true,prior.Origin).Status(prior.Draft,true),agent))
-            throw new InvalidOperationException("这个工程已有一张待桌面聊天领取的原票。");
+        RejectStateIf(prior is not null && (prior.Origin!=origin || prior.Draft!=draft) &&
+            Ready(new DispatchCatalog(root,true,prior.Origin).Status(prior.Draft,true),agent), "这个工程已有一张待桌面聊天领取的原票。");
         store.Arm(key,server,agent,origin,run,prior?.Draft);
     }
 

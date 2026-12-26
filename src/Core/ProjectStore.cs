@@ -41,15 +41,14 @@ internal sealed partial class ProjectStore : SqliteStore
 
     internal static string Name(string? value)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.Length > 120 || value.Trim() != value || value.Any(char.IsControl))
-            throw new ArgumentException("项目、成员和任务标识需要 1 至 120 个字符，首尾不能有空白。");
+        RejectInputIf(string.IsNullOrWhiteSpace(value) || value.Length > 120 || value.Trim() != value || value.Any(char.IsControl),
+            "项目、成员和任务标识需要 1 至 120 个字符，首尾不能有空白。");
         return value.Normalize();
     }
 
     internal static string Body(string? value)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.Length > 100_000)
-            throw new ArgumentException("请提供非空文本，每项最多十万个字符。");
+        RejectInputIf(string.IsNullOrWhiteSpace(value) || value.Length > 100_000, "请提供非空文本，每项最多十万个字符。");
         return value;
     }
 
@@ -65,8 +64,7 @@ internal sealed partial class ProjectStore : SqliteStore
 
     internal string Join(string name, string host, ProjectRoute route,string? project=null) => InTransaction(tx =>
     {
-        if (Scalar(tx,"SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1",name,host) is not null)
-            throw new InvalidOperationException("这个成员已在批准的分工中绑定到其他宿主。");
+        RejectStateIf(Scalar(tx,"SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1",name,host) is not null, "这个成员已在批准的分工中绑定到其他宿主。");
         Execute(tx, "INSERT INTO members(name,host,token) VALUES($p0,$p1,$p2) ON CONFLICT(name) DO NOTHING",
             name, host, Convert.ToHexString(RandomNumberGenerator.GetBytes(24)));
         string token = (string?)Scalar(tx, "SELECT token FROM members WHERE name=$p0 AND host=$p1", name, host)
@@ -109,15 +107,14 @@ internal sealed partial class ProjectStore : SqliteStore
     internal (ProjectPlan Plan,WorkItem[] Tasks) PublishedBy(string host) => InTransaction(tx=>
     {
         var plan=RequirePlan(tx);
-        if (Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 AND host=$p1",plan.Owner,host) is null)
-            throw new InvalidOperationException("只能从原计划负责人的宿主恢复已发布项目的派工。");
+        RejectStateIf(Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 AND host=$p1",plan.Owner,host) is null, "只能从原计划负责人的宿主恢复已发布项目的派工。");
         var original=(string)Scalar(tx,"SELECT original_tasks FROM plan WHERE id=1")!;
         return (plan,JsonSerializer.Deserialize<WorkItem[]>(original)!);
     },true);
 
     private static WorkItem Normalize(WorkItem? item)
     {
-        if (item is null) throw new ArgumentException("任务不能为空。");
+        RejectInputIf(item is null, "任务不能为空。");
         var deps = (item.DependsOn ?? []).Select(Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         return new(Name(item.Id),Name(item.Assignee),Body(item.Instruction),Body(item.Acceptance),deps);
     }
@@ -135,7 +132,7 @@ internal sealed partial class ProjectStore : SqliteStore
 
     internal static WorkItem[] ValidateTasks(WorkItem[] tasks)
     {
-        if (tasks is null || tasks.Length == 0) throw new ArgumentException("已定计划至少需要一项工作。");
+        RejectInputIf(tasks is null || tasks.Length == 0, "已定计划至少需要一项工作。");
         var normalized = tasks.Select(Normalize).ToArray();
         var byId = normalized.ToDictionary(x => x.Id, StringComparer.Ordinal);
         var remaining = byId.ToDictionary(p => p.Key, p => p.Value.DependsOn!.Length);
@@ -147,7 +144,7 @@ internal sealed partial class ProjectStore : SqliteStore
             visited++;
             foreach (var (_, child) in followers[id]) if (--remaining[child] == 0) ready.Enqueue(child);
         }
-        if (visited != normalized.Length) throw new ArgumentException("任务依赖不存在或形成了环。");
+        RejectInputIf(visited != normalized.Length, "任务依赖不存在或形成了环。");
         return normalized;
     }
 
@@ -160,15 +157,14 @@ internal sealed partial class ProjectStore : SqliteStore
         {
             if (hosts is not null) foreach (var (name,host) in hosts)
             {
-                if (Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 AND host!=$p1 UNION ALL SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1",name,host) is not null)
-                    throw new InvalidOperationException("已登记成员的宿主与获批分工不一致。");
+                RejectStateIf(Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 AND host!=$p1 UNION ALL SELECT 1 FROM planned_hosts WHERE name=$p0 AND host!=$p1",name,host) is not null,
+                    "已登记成员的宿主与获批分工不一致。");
                 Execute(tx,"INSERT OR IGNORE INTO planned_hosts(name,host) VALUES($p0,$p1)",name,host);
             }
             if (Plan(tx) is { } previous)
             {
-                if (previous != new ProjectPlan(actor,plan,context) ||
-                    (string?)Scalar(tx,"SELECT original_tasks FROM plan WHERE id=1") != original)
-                    throw new InvalidOperationException("该项目已有已定计划。可发布补充任务或共享变更说明。");
+                RejectStateIf(previous != new ProjectPlan(actor,plan,context) ||
+                    (string?)Scalar(tx,"SELECT original_tasks FROM plan WHERE id=1") != original, "该项目已有已定计划。可发布补充任务或共享变更说明。");
                 return "published";
             }
             Execute(tx,"INSERT INTO plan(id,owner,body,context,original_tasks) VALUES(1,$p0,$p1,$p2,$p3)",actor,plan,context,original);
@@ -189,15 +185,13 @@ internal sealed partial class ProjectStore : SqliteStore
             if (previous is not null)
             {
                 var existing = previous.Task;
-                if (previous.CreatedBy != actor || existing.Assignee != item.Assignee || existing.Instruction != item.Instruction ||
+                RejectStateIf(previous.CreatedBy != actor || existing.Assignee != item.Assignee || existing.Instruction != item.Instruction ||
                     existing.Acceptance != item.Acceptance || !Select(tx,"SELECT needs FROM deps WHERE task=$p0 AND initial=1 ORDER BY needs",
-                        r => r.GetString(0),item.Id).SequenceEqual(item.DependsOn!))
-                    throw new InvalidOperationException("此任务标识已用于另一条派工。");
+                        r => r.GetString(0),item.Id).SequenceEqual(item.DependsOn!), "此任务标识已用于另一条派工。");
                 return item.Id;
             }
             foreach (string need in item.DependsOn!)
-                if (Scalar(tx,"SELECT 1 FROM tasks WHERE id=$p0",need) is null)
-                    throw new ArgumentException("补充任务的依赖必须是已有任务。");
+                RejectInputIf(Scalar(tx,"SELECT 1 FROM tasks WHERE id=$p0",need) is null, "补充任务的依赖必须是已有任务。");
             InsertTask(tx,item,actor);
             LinkTask(tx,item,actor);
             return item.Id;

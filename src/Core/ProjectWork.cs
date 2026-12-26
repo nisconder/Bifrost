@@ -7,11 +7,9 @@ internal sealed partial class ProjectStore
     private static bool SourcePayload(string text) =>
         Regex.IsMatch(text,@"(?im)^\s*(?:```(?:tsx?|jsx?|css|html|csharp|python|diff|glsl|json|bash)\b|diff --git |@@ -\d|(?:export\s+(?:default\s+)?(?:function|class|const|interface|type)|import\s+(?:[\w*{]+).*?\s+from|using\s+System[.;]|#include\s*[<""]))") ||
         (text.Length>2048 && Regex.IsMatch(text,@"(?im)(?:base64[,;:]|源码.{0,12}分块|file chunk|part \d+/\d+|\n[ \t]*(?:const|function|return|export|import|class)\s)"));
-    private static void CheckFileHandoff(SqliteTransaction tx,string text)
-    {
-        if ((text.Length>4096 || SourcePayload(text)) && Scalar(tx,"SELECT 1 FROM planned_hosts LIMIT 1") is not null)
-            throw new InvalidOperationException("本工程的消息上限为 4096 个字符。源码或长正文请在获准目录保存文件，用 evidence.files 发送路径、SHA-256 和简短测试结果。写入受限时保留原任务阻塞。");
-    }
+    private static void CheckFileHandoff(SqliteTransaction tx,string text) =>
+        RejectStateIf((text.Length>4096 || SourcePayload(text)) && Scalar(tx,"SELECT 1 FROM planned_hosts LIMIT 1") is not null,
+            "本工程的消息上限为 4096 个字符。源码或长正文请在获准目录保存文件，用 evidence.files 发送路径、SHA-256 和简短测试结果。写入受限时保留原任务阻塞。");
     private const string EventFields = "seq,kind,actor,recipient,task,reference,body";
     private const string EventEvidence = "(SELECT data FROM delivery_evidence d WHERE d.seq=events.seq)";
     private static ProjectEvent ReadEvent(SqliteDataReader r) =>
@@ -77,7 +75,7 @@ internal sealed partial class ProjectStore
     private static WorkStatus Owned(SqliteTransaction tx, string id, string actor)
     {
         var row = Status(tx,id) ?? throw new ArgumentException("未找到任务。");
-        if (row.Task.Assignee != actor) throw new InvalidOperationException("只有这项任务的负责人能变更其状态。");
+        RejectStateIf(row.Task.Assignee != actor, "只有这项任务的负责人能变更其状态。");
         return row;
     }
 
@@ -138,11 +136,9 @@ internal sealed partial class ProjectStore
             activity.Questions.Select(q=>q.Question).ToList(),activity);
     },true);
 
-    private static void RequireRecipient(SqliteTransaction tx, string name)
-    {
-        if (Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 UNION ALL SELECT 1 FROM tasks WHERE assignee=$p0 LIMIT 1",name) is null)
-            throw new ArgumentException("收件人需要是已加入的成员或计划中已分工的负责人。");
-    }
+    private static void RequireRecipient(SqliteTransaction tx, string name) =>
+        RejectInputIf(Scalar(tx,"SELECT 1 FROM members WHERE name=$p0 UNION ALL SELECT 1 FROM tasks WHERE assignee=$p0 LIMIT 1",name) is null,
+            "收件人需要是已加入的成员或计划中已分工的负责人。");
 
     internal long Send(string actor, string key, string text, string? recipient, string? task,TaskEvidence? evidence=null)
     {
@@ -159,14 +155,14 @@ internal sealed partial class ProjectStore
                 ReadEvent,actor,key).SingleOrDefault();
             if (previous is not null)
             {
-                if (previous.Kind != kind || previous.Text != text || previous.To != recipient || previous.TaskId != task)
-                    throw new InvalidOperationException("相同消息编号已用于不同内容。");
+                RejectStateIf(previous.Kind != kind || previous.Text != text || previous.To != recipient || previous.TaskId != task,
+                    "相同消息编号已用于不同内容。");
                 CheckEvidenceRetry(tx,previous.Seq,data);
                 return previous.Seq;
             }
             if (recipient is not null) RequireRecipient(tx,recipient);
             CheckFileHandoff(tx,text);
-            if (task is not null && Scalar(tx,"SELECT 1 FROM tasks WHERE id=$p0",task) is null) throw new ArgumentException("未找到引用的任务。");
+            RejectInputIf(task is not null && Scalar(tx,"SELECT 1 FROM tasks WHERE id=$p0",task) is null, "未找到引用的任务。");
             return Event(tx,kind,actor,recipient,task,key,text,data);
         });
     }
@@ -176,19 +172,18 @@ internal sealed partial class ProjectStore
         Body(feedback);
         return InTransaction(tx=>
         {
-            if (RequirePlan(tx).Owner!=actor) throw new InvalidOperationException("请由原计划协调者退回任务。");
+            RejectStateIf(RequirePlan(tx).Owner!=actor, "请由原计划协调者退回任务。");
             CheckFileHandoff(tx,feedback);
             var old=Select(tx,"SELECT r.task,r.request,e.body FROM task_reviews r JOIN events e ON e.seq=r.request WHERE r.completion=$p0",
                 r=>(Task:r.GetString(0),Request:r.GetInt64(1),Feedback:r.GetString(2)),completionEvent).SingleOrDefault();
             if (old.Request!=0)
             {
-                if (old.Task!=task || old.Feedback!=feedback) throw new InvalidOperationException("这次交付已有不同反馈，请查看最近交付。");
+                RejectStateIf(old.Task!=task || old.Feedback!=feedback, "这次交付已有不同反馈，请查看最近交付。");
                 return old.Request;
             }
             var row=Status(tx,task)??throw new ArgumentException("未找到原任务。");
-            if (row.State!="done" || Scalar(tx,"SELECT 1 FROM events WHERE seq=$p0 AND task=$p1 AND kind='completed' AND actor=$p2",
-                completionEvent,task,row.Task.Assignee) is null)
-                throw new InvalidOperationException("请针对原负责人最近一次实际交付提交反馈。");
+            RejectStateIf(row.State!="done" || Scalar(tx,"SELECT 1 FROM events WHERE seq=$p0 AND task=$p1 AND kind='completed' AND actor=$p2",
+                completionEvent,task,row.Task.Assignee) is null, "请针对原负责人最近一次实际交付提交反馈。");
             // Keep the original sequence, author, timestamp, text and evidence. Older readers expect one current completion.
             Execute(tx,"UPDATE events SET kind='previous_delivery' WHERE seq=$p0",completionEvent);
             Execute(tx,"UPDATE tasks SET state='queued',result=NULL WHERE id=$p0",task);
@@ -205,15 +200,15 @@ internal sealed partial class ProjectStore
         return InTransaction(tx =>
         {
             var row = Owned(tx,task,actor);
-            if (LatestReview(tx,task)?.RequestEvent!=reworkEvent)
-                throw new InvalidOperationException("返工交付必须带当前 work_next.assignment.rework.requestEvent，原交付不会覆盖新一轮。");
+            RejectStateIf(LatestReview(tx,task)?.RequestEvent!=reworkEvent,
+                "返工交付必须带当前 work_next.assignment.rework.requestEvent，原交付不会覆盖新一轮。");
             if (row.State == "done" && row.Result == result)
             {
                 long seq=(long)Scalar(tx,"SELECT seq FROM events WHERE kind='completed' AND task=$p0",task)!;
                 CheckEvidenceRetry(tx,seq,data);
                 return "done";
             }
-            if (row.State != "running") throw new InvalidOperationException("只有已领取且仍在执行的任务可以提交结果。");
+            RejectStateIf(row.State != "running", "只有已领取且仍在执行的任务可以提交结果。");
             CheckFileHandoff(tx,result);
             Execute(tx,"UPDATE tasks SET state='done',result=$p1 WHERE id=$p0",task,result);
             Event(tx,"completed",actor,null,task,null,result,data);
@@ -224,18 +219,18 @@ internal sealed partial class ProjectStore
     internal string Block(string actor, string task, string id, string to, string question)
     {
         id = Name(id); to = Name(to); Body(question);
-        if (actor == to) throw new ArgumentException("请将问题交给另一位能回答的成员。");
+        RejectInputIf(actor == to, "请将问题交给另一位能回答的成员。");
         return InTransaction(tx =>
         {
             var row = Owned(tx,task,actor);
             var prior = Question(tx,id);
             if (prior is not null)
             {
-                if (prior.TaskId != task || prior.AskedBy != actor || prior.To != to || prior.Question != question)
-                    throw new InvalidOperationException("问题编号已用于另一条提问。");
+                RejectStateIf(prior.TaskId != task || prior.AskedBy != actor || prior.To != to || prior.Question != question,
+                    "问题编号已用于另一条提问。");
                 return prior.Answer is null ? "blocked" : "answered";
             }
-            if (row.State != "running") throw new InvalidOperationException("请先领取该任务，再报告阻塞。");
+            RejectStateIf(row.State != "running", "请先领取该任务，再报告阻塞。");
             CheckFileHandoff(tx,question);
             RequireRecipient(tx,to);
             Execute(tx,"INSERT INTO questions(id,task,asker,recipient,question) VALUES($p0,$p1,$p2,$p3,$p4)",id,task,actor,to,question);
@@ -251,19 +246,19 @@ internal sealed partial class ProjectStore
         return InTransaction(tx =>
         {
             var question = Question(tx,id) ?? throw new ArgumentException("未找到此问题。");
-            if (question.To != actor) throw new InvalidOperationException("此问题发给了另一位成员。");
+            RejectStateIf(question.To != actor, "此问题发给了另一位成员。");
             if (!resolved)
             {
                 if (Scalar(tx,"SELECT 1 FROM events WHERE task=$p0 AND reference=$p1 AND kind='block_update' AND body=$p2",question.TaskId,id,answer) is not null)
                     return question.Answer is null ? "blocked" : "answered";
-                if (question.Answer is not null) throw new InvalidOperationException("该问题已答复。新的阻塞应由负责人在原任务上登记。");
+                RejectStateIf(question.Answer is not null, "该问题已答复。新的阻塞应由负责人在原任务上登记。");
                 CheckFileHandoff(tx,answer);
                 Event(tx,"block_update",actor,question.AskedBy,question.TaskId,id,answer);
                 return "blocked";
             }
             if (question.Answer is not null)
             {
-                if (question.Answer != answer) throw new InvalidOperationException("此问题已有不同答复。");
+                RejectStateIf(question.Answer != answer, "此问题已有不同答复。");
                 return "answered";
             }
             CheckFileHandoff(tx,answer);
@@ -276,17 +271,17 @@ internal sealed partial class ProjectStore
 
     internal string Defer(string actor, string task, string[] needs)
     {
-        if (needs is not { Length: > 0 }) throw new ArgumentException("需要至少一个所等待的任务号。");
+        RejectInputIf(needs is not { Length: > 0 }, "需要至少一个所等待的任务号。");
         var ids = needs.Select(Name).Distinct(StringComparer.Ordinal).ToArray();
         return InTransaction(tx =>
         {
             var row = Owned(tx,task,actor);
             var additions = ids.Except(row.Task.DependsOn!,StringComparer.Ordinal).ToArray();
             if (additions.Length == 0) return row.State;
-            if (row.State != "running") throw new InvalidOperationException("请在执行任务时登记新增依赖。");
+            RejectStateIf(row.State != "running", "请在执行任务时登记新增依赖。");
             foreach (var id in additions)
             {
-                if (Scalar(tx,"SELECT 1 FROM tasks WHERE id=$p0",id) is null) throw new ArgumentException("依赖任务不存在。");
+                RejectInputIf(Scalar(tx,"SELECT 1 FROM tasks WHERE id=$p0",id) is null, "依赖任务不存在。");
                 if (Scalar(tx,"""
                     WITH RECURSIVE ancestors(id) AS (SELECT $p0 UNION SELECT d.needs FROM deps d JOIN ancestors a ON d.task=a.id)
                     SELECT 1 FROM ancestors WHERE id=$p1 LIMIT 1
@@ -306,7 +301,7 @@ internal sealed partial class ProjectStore
         Contact(tx,actor);
         long high = Revision(tx);
         long saved = (long)Scalar(tx,"SELECT ack FROM members WHERE name=$p0",actor)!;
-        if (after < 0 || after > high) throw new ArgumentException("游标超出项目事件范围。");
+        RejectInputIf(after < 0 || after > high, "游标超出项目事件范围。");
         long start = after ?? saved;
         if (start > saved) Execute(tx,"UPDATE members SET ack=$p1 WHERE name=$p0",actor,start);
 

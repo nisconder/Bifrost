@@ -13,9 +13,8 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
 
     private void RequirePlanner()
     {
-        if (!HarnessHost.For(options).PlanCoordinator) throw new InvalidOperationException("此宿主未提供原生派工入口。");
-        if (options.Pi is {} pi && !PiSessions.Owns(Root,pi))
-            throw new InvalidOperationException("当前 Pi 会话还没有连接此任务板。");
+        RejectStateIf(!HarnessHost.For(options).PlanCoordinator, "此宿主未提供原生派工入口。");
+        RejectStateIf(options.Pi is {} pi && !PiSessions.Owns(Root,pi), "当前 Pi 会话还没有连接此任务板。");
     }
 
     // The two native queues are indexed by destination. Pi's actual identity stays in the approved plan.
@@ -29,9 +28,8 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         var source=catalog;
         if (options.Pi is not null && !catalog.ContainsPlan(draftId)) source=ForPeer("antigravity");
         plan=source.ReadDraft(draftId);
-        if (plan.Content.CoordinatorHost!=options.Side ||
-            (options.Pi is {} pi && !DispatchCatalog.MatchesPi(plan,plan.Content.Coordinator,pi)))
-            throw new InvalidOperationException("请在原发起会话处理此计划。");
+        RejectStateIf(plan.Content.CoordinatorHost!=options.Side ||
+            (options.Pi is {} pi && !DispatchCatalog.MatchesPi(plan,plan.Content.Coordinator,pi)), "请在原发起会话处理此计划。");
         return source;
     }
 
@@ -43,27 +41,26 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         return draft.Content.Targets.Any(t=>t.Host=="pi") ? draft.Content.Workspace : null;
     }
 
-    private void CheckFolder(string workspace)
-    {
-        if (options.Pi is {} pi && !CodexAppServer.SameFolder(DispatchCatalog.Folder(workspace),pi.Workspace))
-            throw new ArgumentException("该目录与本 Pi 会话的工作区不一致。");
-    }
+    private void CheckFolder(string workspace) =>
+        RejectInputIf(options.Pi is {} pi && !CodexAppServer.SameFolder(DispatchCatalog.Folder(workspace),pi.Workspace),
+            "该目录与本 Pi 会话的工作区不一致。");
 
     // Operator entry point. A grant is for one already approved run and its original workspace.
     public void AllowWorkspace(string id,string workspace)
     {
         RequireHost("antigravity");
         var run=catalog.ReadDraft(id);
-        if (run.State!="running" || !Directory.Exists(workspace) || !CodexAppServer.SameFolder(run.Content.Workspace,workspace))
-            throw new ArgumentException("仅可授权正在运行的原计划所绑定的确切工程目录。");
+        RejectInputIf(run.State!="running" || !Directory.Exists(workspace) || !CodexAppServer.SameFolder(run.Content.Workspace,workspace),
+            "仅可授权正在运行的原计划所绑定的确切工程目录。");
         catalog.AllowWorkspace(id,DispatchCatalog.Folder(workspace));
         DispatchSignal.BoardChanged(Root);
     }
 
-    private void RequireHost(string host)
-    {
-        if (options.Side != host) throw new InvalidOperationException("应在 " + host + " 的原聊天中调用此工具。");
-    }
+    private void RequireHost(string host) =>
+        RejectStateIf(options.Side != host, "应在 " + host + " 的原聊天中调用此工具。");
+
+    private List<WorkspaceChat> Discover(string folder) =>
+        CodexAppServer.DiscoverAsync(folder,CancellationToken.None,projects.CodexDiscovery).GetAwaiter().GetResult();
 
     public PlanProposal Draft(string project,string plan,string context,WorkItem[] tasks,ChatTarget[]? targets,
         string coordinator,string? draftId,int? baseRevision,string? workspace=null,DivisionPreview? division=null,string? workspaceAccess=null,string? reasoningEffort=null,string? model=null)
@@ -79,9 +76,9 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         if (queue.Peer=="codex" && tasks.Any(t=>t.Assignee!=coordinator && targets?.Any(x=>x.Agent==t.Assignee && x.Host!="codex")!=true))
         {
             workspace ??= draftId is null?null:queue.ReadDraft(draftId).Content.Workspace;
-            if (workspace is null || !Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace))
-                throw new ArgumentException("派给 Codex 需要已选定且存在的工程绝对目录 workspace。");
-            live=CodexAppServer.DiscoverAsync(workspace,CancellationToken.None,projects.CodexDiscovery).GetAwaiter().GetResult();
+            RejectInputIf(workspace is null || !Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace),
+                "派给 Codex 需要已选定且存在的工程绝对目录 workspace。");
+            live=Discover(workspace);
         }
         return queue.SaveDraft(project,coordinator,plan,context,tasks,targets,draftId,baseRevision,workspace,division,live,workspaceAccess:workspaceAccess,reasoningEffort:reasoningEffort,model:model,pi:options.Pi);
     }
@@ -91,9 +88,9 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         RequirePlanner();
         CheckFolder(workspace);
         host ??= agent=="pi" && options.Side!="pi" ? "pi":catalog.Peer;
-        if (host==options.Side) throw new ArgumentException("请选择对端宿主。");
+        RejectInputIf(host==options.Side, "请选择对端宿主。");
         if (!HarnessHost.Describe(host).NativeChatWake) return JoinedTarget(Root,workspace,agent,host);
-        var live=host=="codex"?CodexAppServer.DiscoverAsync(workspace,CancellationToken.None,projects.CodexDiscovery).GetAwaiter().GetResult():null;
+        var live=host=="codex"?Discover(workspace):null;
         return ForPeer(host).Choices(workspace,agent,live);
     }
 
@@ -110,7 +107,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     {
         string folder=DispatchCatalog.Folder(workspace);
         if (agent is not null) agent=ProjectStore.Name(agent);
-        if (waitSeconds is <0 or >45) throw new ArgumentException("单次等候时间为 0 至 45 秒。");
+        RejectInputIf(waitSeconds is <0 or >45, "单次等候时间为 0 至 45 秒。");
         var elapsed=System.Diagnostics.Stopwatch.StartNew();
         while (true)
         {
@@ -152,13 +149,13 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         host ??= agent=="pi"?"pi":peer;
         if (action=="status")
         {
-            if (!File.Exists(dbPath)) throw new ArgumentException("找不到该发起方的计划数据库。");
+            RejectInputIf(!File.Exists(dbPath), "找不到该发起方的计划数据库。");
             return new DispatchCatalog(dataRoot,true,origin).Status(workspace,readOnly:true);
         }
         string folder=DispatchCatalog.Folder(workspace);
         agent=ProjectStore.Name(agent);
         if (action=="targets" && !HarnessHost.Describe(host).NativeChatWake) return JoinedTarget(dataRoot,folder,agent,host);
-        if (action=="targets" && host!=peer) throw new ArgumentException("请选择对端宿主。");
+        RejectInputIf(action=="targets" && host!=peer, "请选择对端宿主。");
         DispatchCatalog? read=File.Exists(dbPath)?new(dataRoot,true,origin):null;
         bool indexed=read?.HasWorkspaceIndex()==true;
         var live=action=="targets" && host=="codex"?CodexAppServer.DiscoverAsync(folder,CancellationToken.None).GetAwaiter().GetResult():null;
@@ -176,8 +173,8 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     {
         RequirePlanner();
         var queue=ForPlan(draftId);
-        if (reasoningEffort is not null && DispatchCatalog.NormalizeEffort(reasoningEffort)!=queue.ReadDraft(draftId).Content.ReasoningEffort)
-            throw new ArgumentException("请先在草案中修改思考深度，再确认对应版本。");
+        RejectInputIf(reasoningEffort is not null && DispatchCatalog.NormalizeEffort(reasoningEffort)!=queue.ReadDraft(draftId).Content.ReasoningEffort,
+            "请先在草案中修改思考深度，再确认对应版本。");
         var approved = queue.Approve(draftId,revision);
         queue.PublishApproved(approved);
         var progress = queue.Status(approved.DraftId);
@@ -190,16 +187,15 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     {
         RequireHost("antigravity");
         project=ProjectStore.Name(project);
-        if (!Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace))
-            throw new ArgumentException("请提供已发布工程的实际绝对目录 workspace。");
-        if (project.StartsWith("HB-",StringComparison.Ordinal) && Guid.TryParseExact(project[3..],"N",out _))
-            throw new ArgumentException("这个项目已有派工编号，请沿用原 draftId 和 revision。");
+        RejectInputIf(!Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace), "请提供已发布工程的实际绝对目录 workspace。");
+        RejectInputIf(ProjectCoordinator.ManagedProject(project) is not null,
+            "这个项目已有派工编号，请沿用原 draftId 和 revision。");
         var path=ProjectCoordinator.BoardPath(Root,project);
-        if (!File.Exists(Path.Combine(path,"project.sqlite"))) throw new ArgumentException("找不到已发布的原项目。");
+        RejectInputIf(!File.Exists(Path.Combine(path,"project.sqlite")), "找不到已发布的原项目。");
         var board=new ProjectStore(path,true);
         var (plan,tasks)=board.PublishedBy(options.Side!);
-        var remote=tasks.Select(t=>t.Assignee).Where(a=>a!=plan.Owner).Distinct().ToArray();
-        if (remote.Length!=1) throw new ArgumentException("旧任务板自动恢复需要唯一的对端角色，多宿主计划请先按原分工核对目标。");
+        var remote=ProjectCoordinator.RemoteOwners(tasks,plan.Owner);
+        RejectInputIf(remote.Length!=1, "旧任务板自动恢复需要唯一的对端角色，多宿主计划请先按原分工核对目标。");
         if (board.MemberHost(remote[0]) is {} registered && registered!="codex")
             throw new InvalidOperationException("该角色已经在 "+registered+" 加入，无法作为 Codex 的原工作者唤起。");
         var chats=await CodexAppServer.DiscoverAsync(workspace,ct,projects.CodexDiscovery);
@@ -212,8 +208,8 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
     {
         if (draftId is not null && revision is not null && project is null && workspace is null)
             return await ExecuteAsync(draftId,revision.Value,ct,reasoningEffort);
-        if (project is null || workspace is null || draftId is not null || revision is not null)
-            throw new ArgumentException("请传草案的 draftId、revision，或已发布原项目的 project、workspace。");
+        RejectInputIf(project is null || workspace is null || draftId is not null || revision is not null,
+            "请传草案的 draftId、revision，或已发布原项目的 project、workspace。");
         return await JoinConfirmed(await ConfirmPublishedAsync(project,workspace,ct,reasoningEffort),ct);
     }
 
@@ -253,9 +249,8 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         var sender=new DispatchCatalog(Root,origin:catalog.Peer);
         var (plan,job) = sender.ReadTicket(ticket);
         RequireHost(plan.Content.Targets.Single(t=>t.Agent==job.Agent).Host);
-        if (options.Side=="codex" && Environment.GetEnvironmentVariable("CODEX_THREAD_ID") is { Length:>0 } caller &&
-            !string.Equals(caller,job.Chat,StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("工作票据属于另一个 Codex 聊天。");
+        RejectStateIf(options.Side=="codex" && Environment.GetEnvironmentVariable("CODEX_THREAD_ID") is { Length:>0 } caller &&
+            !string.Equals(caller,job.Chat,StringComparison.OrdinalIgnoreCase), "工作票据属于另一个 Codex 聊天。");
         var member = await projects.JoinAsync(plan.RunProject,job.Agent,ct);
         sender.Started(job);
         return member;

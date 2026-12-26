@@ -62,8 +62,7 @@ internal static class CodexDispatch
             {
                 chat=job.Chat;
                 var candidates=await client.WorkspaceAsync(folder,ct);
-                if (!candidates.Any(c=>c.ConversationId==chat))
-                    throw new InvalidOperationException("批准的 Codex 聊天已归档、已移动或不属于此工程，请重新核对目标。");
+                RejectStateIf(!candidates.Any(c=>c.ConversationId==chat), "批准的 Codex 聊天已归档、已移动或不属于此工程，请重新核对目标。");
                 var recent=await client.RequestAsync("thread/turns/list",new {threadId=chat,limit=1,sortDirection="desc",itemsView="notLoaded"},ct);
                 if (recent.GetProperty("data").EnumerateArray().Any(t=>t.GetProperty("status").GetString()=="inProgress"))
                 {
@@ -83,7 +82,7 @@ internal static class CodexDispatch
                     {
                         var read=await client.RequestAsync("thread/read",new {threadId=chat,includeTurns=false},ct);
                         var owner=read.GetProperty("thread");
-                        if (VerifyThread(owner,folder)!=chat) throw new InvalidOperationException("工作聊天回执不匹配。");
+                        RejectStateIf(VerifyThread(owner,folder)!=chat, "工作聊天回执不匹配。");
                         ownerEffort=owner.Text("reasoningEffort");
                         ownerModel=owner.Text("model");
                     }
@@ -100,8 +99,7 @@ internal static class CodexDispatch
                     catalog.MarkSend(job,"sent",detail);
                     return;
                 }
-                if (VerifyThread(resumed.GetProperty("thread"),folder)!=chat)
-                    throw new InvalidOperationException("Codex 返回了不同的聊天。");
+                RejectStateIf(VerifyThread(resumed.GetProperty("thread"),folder)!=chat, "Codex 返回了不同的聊天。");
                 catalog.SandboxReceipt(job.DraftId,chat,resumed);
                 settings=resumed;
             }
@@ -177,8 +175,7 @@ internal static class CodexDispatch
 
     private static string VerifyThread(JsonElement thread,string folder)
     {
-        if (!CodexAppServer.SameFolder(thread.GetProperty("cwd").GetString(),folder))
-            throw new InvalidOperationException("Codex 聊天实际工作目录与批准的工程不一致。");
+        RejectStateIf(!CodexAppServer.SameFolder(thread.GetProperty("cwd").GetString(),folder), "Codex 聊天实际工作目录与批准的工程不一致。");
         return DispatchCatalog.Conversation(thread.GetProperty("id").GetString()!);
     }
 }
