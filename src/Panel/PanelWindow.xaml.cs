@@ -41,13 +41,22 @@ public partial class PanelWindow : Window
     private readonly DispatcherTimer searchDelay=new(){Interval=TimeSpan.FromMilliseconds(130)};
     private string Filter=>AttentionRuns.IsChecked==true?"attention":OpenRuns.IsChecked==true?"open":"all";
     private bool refreshing,again,binding,workBinding,modelBinding,closed,scopeOptionsDirty=true,modelLoaded;
-    private int selectionVersion,modelVersion;
+    private int selectionVersion;
     private PanelRun? editingDraft;
     private InferenceSettings saved=InferenceSettings.Inherit;
     private List<CodexModelChoice> choices=[];
     private CancellationTokenSource? modelRead;
     private PanelRun? Selected=>RunList.SelectedItem as PanelRun;
     private static Visibility Visible(bool yes)=>yes?Visibility.Visible:Visibility.Collapsed;
+    private static string[] Words(string text)=>text.Split(' ',StringSplitOptions.RemoveEmptyEntries);
+    private static bool Contains(string value,string term)=>value.Contains(term,StringComparison.OrdinalIgnoreCase);
+    private static string CountLabel(int count,int total)=>count==total?total.ToString():count+" / "+total;
+    private static bool SetItems<T>(ItemsControl control,IReadOnlyList<T> items)
+    {
+        if (control.ItemsSource is IReadOnlyList<T> old && old.SequenceEqual(items)) return false;
+        control.ItemsSource=items;
+        return true;
+    }
     private static string Clock(DateTimeOffset? time)=>time?.ToLocalTime().ToString("MM-dd HH:mm:ss")??"";
 
     public PanelWindow(string dataRoot,string? workspace=null)
@@ -118,10 +127,9 @@ public partial class PanelWindow : Window
                     if(closed || generation!=selectionVersion){scopeOptionsDirty|=fetchFolders;continue;}
                     binding=true;
                     if(folders is not null) ShowFolders(folders);
-                    if(RunList.ItemsSource is not List<PanelRun> old || !old.SequenceEqual(read.Runs))
-                        RunList.ItemsSource=read.Runs;
+                    SetItems(RunList,read.Runs);
                     RunList.SelectedItem=read.Current;
-                    RunCount.Text=read.Runs.Count==read.Total?read.Total.ToString():read.Runs.Count+" / "+read.Total;
+                    RunCount.Text=CountLabel(read.Runs.Count,read.Total);
                     AttentionRuns.Content=read.Attention==0?"需处理":"需处理 "+read.Attention;
                     NavEmpty.Visibility=Visible(read.Runs.Count==0 && read.Total!=0);
                     currentRun=read.Current;
@@ -165,7 +173,7 @@ public partial class PanelWindow : Window
     {
         SyncLabel.Text="同步失败";SyncDot.Fill=Ink.Tone("red");
         Notice.Text="未能同步，当前记录可能已过期。"+message;Notice.ToolTip=Notice.Text;
-        Alert.Visibility=Visibility.Visible;ProblemText.Text=Notice.Text;ProblemText.ToolTip=Notice.Text;
+        Alert.Visibility=Visibility.Visible;ProblemText.Text=Notice.Text;
         AlertAction.Visibility=Visibility.Collapsed;
         PrimaryAction.IsEnabled=false;
     }
@@ -177,7 +185,7 @@ public partial class PanelWindow : Window
         foreach(var group in folders.GroupBy(f=>Path.GetFileName(Path.TrimEndingDirectorySeparator(f)),StringComparer.OrdinalIgnoreCase).OrderBy(g=>g.Key))
             foreach(var path in group)
                 options.Add(new(path,group.Key.Length==0?path:group.Count()==1?group.Key:group.Key+" · "+Directory.GetParent(path)?.Name));
-        if(WorkspacePicker.ItemsSource is not List<FolderOption> old || !old.SequenceEqual(options))WorkspacePicker.ItemsSource=options;
+        SetItems(WorkspacePicker,options);
         WorkspacePicker.SelectedItem=options.First(o=>string.Equals(o.Path,scope,StringComparison.OrdinalIgnoreCase));
     }
 
@@ -197,7 +205,7 @@ public partial class PanelWindow : Window
         if(appliedSearch!=RunSearch.Text)
         {
             appliedSearch=RunSearch.Text;
-            var tokens=appliedSearch.Split(' ',StringSplitOptions.RemoveEmptyEntries);
+            var tokens=Words(appliedSearch);
             jump=tasks.FirstOrDefault(t=>tokens.Contains(t.Id,StringComparer.OrdinalIgnoreCase))?.Id;
             if(jump is not null && run is not null)
             {
@@ -220,7 +228,6 @@ public partial class PanelWindow : Window
         FolderText.Text=folderName;FolderText.ToolTip=folder;
         FolderButton.IsEnabled=folder is not null;
         TitleText.Text=run?.Project??(RunSearch.Text.Length>0||Filter!="all"?"没有匹配的运行":"还没有运行记录");
-        TitleText.ToolTip=TitleText.Text;
         DetailsButton.IsEnabled=p?.Display?.Page is not null;CopyRun.IsEnabled=p is not null;
         LayoutBanner();
         Alert.Visibility=Visibility.Collapsed;AlertAction.Visibility=Visibility.Visible;
@@ -235,14 +242,13 @@ public partial class PanelWindow : Window
     {
         int done=tasks.Count(t=>t.State=="已交付");
         var target=tasks.FirstOrDefault(t=>t.Label=="署名待核对")??RunView.Focus(tasks);
-        var peers=p.Deliveries.Select(d=>d.Host).Concat(p.Proposal?.Targets.Select(t=>t.Host)??[]).Distinct().ToList();
+        var peers=RunView.TargetHosts(p);
         peerHost=target is not null && peers.Contains(target.Host)?target.Host:peers.FirstOrDefault()??"";
         var peer=p.Deliveries.FirstOrDefault(d=>d.Host==peerHost);
         var route=RunView.Route(p,peerHost,tasks);
         OriginIcon.Host=run.CoordinatorHost;OriginName.Text=RunView.Host(run.CoordinatorHost);
-        OriginCaption.Text="发起方";
         PeerIcon.Host=peerHost;PeerName.Text=peerHost.Length==0?"待分工":RunView.Host(peerHost);
-        PeerCaption.Text=peers.Count>1?$"共 {peers.Count} 个协作端":"执行方";
+        PeerCaption.Text=peers.Length>1?$"共 {peers.Length} 个协作端":"执行方";
         PeerLink.ToolTip=string.Join("、",peers.Select(RunView.Host))+"  ·  定位工作项";
         PeerLink.IsEnabled=peerHost.Length>0;
         RouteWire.Tone=route.Tone;RouteWire.Sent=route.Out is "已领取" or "已投递";
@@ -254,12 +260,13 @@ public partial class PanelWindow : Window
         Dial.Value=tasks.Count==0?0:done/(double)tasks.Count;Dial.Tone=run.Tone;
         var stage=run.Stage;
         string headline=p.Display?.Headline??"计划待确认";
+        var question=p.Activity?.Questions.FirstOrDefault(q=>q.AnswerEvent is null)?.Question;
         bool complete=stage=="complete";
         if (complete)headline="全部任务已交付";
         else if(target?.Label=="署名待核对")headline=target.Id+" 交付署名待核对";
         else if (stage=="working" && target is {State:"已领取"})
             headline=target.Label=="返工中"?target.Owner+" 正在修订 "+target.Id:target.Owner+" 已领取 "+target.Id;
-        else if(stage=="question" && p.Activity?.Questions.FirstOrDefault(q=>q.AnswerEvent is null)?.Question is {} ask)
+        else if(stage=="question" && question is {} ask)
         {
             var to=ask.To==p.Coordinator?RunView.Host(run.CoordinatorHost):RunView.Host(p.Deliveries.FirstOrDefault(d=>d.Agent==ask.To)?.Host??ask.To);
             headline=ask.TaskId+" 等待 "+to+" 答复";
@@ -268,7 +275,7 @@ public partial class PanelWindow : Window
         else if(stage is "waiting" or "ready" or "queued" && target is {State:"待领取"})
             headline=target.Id+" 等待 "+target.Owner+(target.Label=="退回待修"?" 返工":" 领取");
         else if(stage=="ready" && target is {State:"待原负责人续办"})headline=target.Id+" 等待 "+target.Owner+" 续办";
-        Headline.Text=headline;Headline.ToolTip=headline;
+        Headline.Text=headline;
         var activeFiles=outputs.Where(o=>o.IsCurrent).SelectMany(o=>o.Files).Distinct().ToArray();
         quickFile=complete && activeFiles is [{CanOpen:true} single]?single:null;
         var latest=timelines.Select(item=>(Task:item.Key,Receipt:item.Value.FirstOrDefault()))
@@ -283,12 +290,11 @@ public partial class PanelWindow : Window
         ActionIcon.Kind=complete?(quickFile is null?"box":"file"):run.Attention?"alert":"tasks";
         ActionText.Text=quickFile is not null?"打开 "+quickFile.Name:complete?"查看交付":run.Attention?"定位问题":"查看任务";
         PrimaryAction.ToolTip=quickFile?.Location??ActionText.Text;
-        issueTask=target?.Label=="署名待核对"?target.Id:p.Activity?.Questions.FirstOrDefault(q=>q.AnswerEvent is null)?.Question.TaskId??target?.Id;
+        issueTask=target?.Label=="署名待核对"?target.Id:question?.TaskId??target?.Id;
         if (run.Attention)
         {
             string? reason=target?.OwnershipIssue??p.Display?.Problem??peer?.Detail;
             ProblemText.Text=reason??p.Display?.Next??headline;
-            ProblemText.ToolTip=ProblemText.Text;
             Alert.Visibility=Visibility.Visible;
         }
     }
@@ -312,8 +318,7 @@ public partial class PanelWindow : Window
         if(rows.Count==0 && QuestionsTab.IsSelected)TasksTab.IsSelected=true;
         QuestionsTab.Visibility=Visible(rows.Count>0);
         QuestionCount.Text="问答   "+rows.Count;
-        if(Conversations.ItemsSource is not List<Exchange> old || !old.SequenceEqual(rows))
-            Conversations.ItemsSource=rows;
+        SetItems(Conversations,rows);
         if(rows.FirstOrDefault() is {} top)
         {
             AskerMark.Host=top.Asker;AnswererMark.Host=top.Answerer;
@@ -337,11 +342,11 @@ public partial class PanelWindow : Window
         Unfinished.Visibility=Visible(Unfinished.IsEnabled);
         if(!Unfinished.IsEnabled)Unfinished.IsChecked=false;
         var visible=Unfinished.IsChecked==true?pending:tasks;
-        string[] terms=WorkSearch.Text.Split(' ',StringSplitOptions.RemoveEmptyEntries);
+        string[] terms=Words(WorkSearch.Text);
         if(terms.Length>0 && !compact)
-            visible=visible.Where(t=>terms.All(word=>(t.Name+" "+t.State+" "+t.Role).Contains(word,StringComparison.OrdinalIgnoreCase))).ToList();
+            visible=visible.Where(t=>terms.All(word=>Contains(t.Name+" "+t.State+" "+t.Role,word))).ToList();
         ClearWork.Visibility=Visible(WorkSearch.Text.Length>0);
-        TaskCount.Text="工作项   "+(visible.Count==tasks.Count?visible.Count.ToString():visible.Count+" / "+tasks.Count);
+        TaskCount.Text="工作项   "+CountLabel(visible.Count,tasks.Count);
         CompactCount.Text=tasks.Count(t=>t.State=="已交付")+" / "+tasks.Count+" 已交付";
         NoWork.Visibility=Visible(visible.Count==0);
         LayoutTaskTable();
@@ -352,8 +357,8 @@ public partial class PanelWindow : Window
         workBinding=true;
         try
         {
-            bool changed=WorkRows.ItemsSource is not List<TaskLine> old || !old.SequenceEqual(visible);
-            if (changed) WorkRows.ItemsSource=CompactPicker.ItemsSource=visible;
+            bool changed=SetItems(WorkRows,visible);
+            if (changed) CompactPicker.ItemsSource=visible;
             WorkRows.SelectedValue=CompactPicker.SelectedValue=picked?.Id;
             if (picked is not null && (changed || desired is not null))WorkRows.ScrollIntoView(picked);
         }
@@ -364,10 +369,10 @@ public partial class PanelWindow : Window
     private void ApplyOutputs()
     {
         var visible=FilesOnly.IsChecked==true?outputs.Where(o=>o.Files.Length>0).ToList():outputs;
-        var terms=OutputSearch.Text.Split(' ',StringSplitOptions.RemoveEmptyEntries);
+        var terms=Words(OutputSearch.Text);
         if(terms.Length>0)
-            visible=visible.Where(o=>terms.All(word=>(o.Heading+" "+o.Owner+" "+o.Reference+" "+o.Result+" "+o.Review)
-                .Contains(word,StringComparison.OrdinalIgnoreCase) || o.Files.Any(f=>f.Name.Contains(word,StringComparison.OrdinalIgnoreCase)))).ToList();
+            visible=visible.Where(o=>terms.All(word=>Contains(o.Heading+" "+o.Owner+" "+o.Reference+" "+o.Result+" "+o.Review,word)
+                || o.Files.Any(f=>Contains(f.Name,word)))).ToList();
         ClearOutput.Visibility=Visible(OutputSearch.Text.Length>0);
         OutputList.ItemsSource=visible;
         OutputMessage.Text=outputs.Count==0?"尚无交付回执":$"{visible.Count} 条交付回执   ·   {visible.SelectMany(o=>o.Files).Distinct().Count()} 份登记文件";
@@ -388,18 +393,17 @@ public partial class PanelWindow : Window
         var planned=p.Division?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
         var detail=p.Chat.Work.FirstOrDefault(w=>w.TaskId==row.Id);
         var peer=p.Deliveries.FirstOrDefault(d=>d.Agent==row.Role);
-        InspectId.Text=row.Id+"   /   "+row.Label;InspectTitle.Text=row.Title;InspectTitle.ToolTip=row.Title;
+        InspectId.Text=row.Id+"   /   "+row.Label;InspectTitle.Text=row.Title;
         InspectMark.Host=row.Host;
         string model=peer?.ReportedModel is {} name?"   ·   "+name+(peer.ReportedEffort is {} level?"  /  "+level:""):"";
         InspectOwner.Text=row.Owner+(row.Role==row.Host?"":"   ·   "+row.Role)+model;
-        InspectOwner.ToolTip=InspectOwner.Text;
-        DependencyText.Text="上游任务";DependencyText.Visibility=Visible(row.Dependencies.Length>0);
+        DependencyText.Visibility=Visible(row.Dependencies.Length>0);
         var upstream=(task?.DependsOn??[]).Select(id=>
         {
             var dep=tasks.FirstOrDefault(t=>t.Id==id);
             return new Dependency(id,dep is null?id:id+" · "+dep.Owner+" · "+dep.State+" ›");
         }).ToList();
-        if(DependencyLinks.ItemsSource is not List<Dependency> old || !old.SequenceEqual(upstream))DependencyLinks.ItemsSource=upstream;
+        SetItems(DependencyLinks,upstream);
         bool needsHelp=run.Attention && issueTask==row.Id;
         var prior=p.Activity?.Revisions.LastOrDefault(v=>v.TaskId==row.Id && v.Review is not null)?.Review;
         string? problem=row.OwnershipIssue??detail?.Blocker??(needsHelp?p.Display?.Problem??peer?.Detail??p.Display?.Headline:null);
@@ -411,8 +415,8 @@ public partial class PanelWindow : Window
             problem is not null?p.Display?.Next:feedback is not null?"由原负责人在当前任务上修订。":"已经答复，等待原负责人续办。";
         BriefText.Text=planned?.Instruction??task?.Instruction;AcceptanceText.Text=task?.Acceptance;
         var receipts=timelines[row.Id];
-        if(ReceiptList.ItemsSource is not List<TaskReceipt> previous || !previous.SequenceEqual(receipts))ReceiptList.ItemsSource=receipts;
-        LastSeen.Text=receipts.FirstOrDefault()?.Time?.ToLocalTime().ToString("MM-dd HH:mm:ss")??"";
+        SetItems(ReceiptList,receipts);
+        LastSeen.Text=Clock(receipts.FirstOrDefault()?.Time);
         NoReceipts.Visibility=Visible(receipts.Count==0);
         chatUrl=detail?.ChatUrl;chatId=detail?.TargetChat;
         if(chatUrl is null && row.Host=="codex" && Guid.TryParse(chatId,out var guid))chatUrl="codex://threads/"+guid.ToString("D");
@@ -431,9 +435,8 @@ public partial class PanelWindow : Window
         var latest=outputs.FirstOrDefault(o=>o.TaskId==row.Id);
         LatestResult.Visibility=Visible(latest is not null);
         ResultHeading.Text=latest?.IsCurrent==false?"上一次交付":"交付摘要";
-        ResultText.Text=latest?.Result;ResultText.ToolTip=latest?.Result;
-        if(TaskFiles.ItemsSource is not OutputFile[] shown || !shown.SequenceEqual(latest?.Files??[]))
-            TaskFiles.ItemsSource=latest?.Files??[];
+        ResultText.Text=latest?.Result;
+        SetItems(TaskFiles,latest?.Files??[]);
     }
 
     private void TaskChanged(object sender,SelectionChangedEventArgs e)
@@ -463,9 +466,10 @@ public partial class PanelWindow : Window
     {
         if(sender is Button{Tag:string id}) SelectTask(id);
     }
+    private void ShowOutputs() { OutputSearch.Clear(); FilesOnly.IsChecked=false; ApplyOutputs(); OutputsTab.IsSelected=true; }
     private void InspectOutput(object sender,RoutedEventArgs e)
     {
-        OutputSearch.Clear();FilesOnly.IsChecked=false;ApplyOutputs();OutputsTab.IsSelected=true;
+        ShowOutputs();
         if(WorkRows.SelectedItem is TaskLine row && OutputList.Items.OfType<DeliveredWork>().FirstOrDefault(o=>o.TaskId==row.Id) is {} deliverable)
         {
             OutputList.UpdateLayout();
@@ -517,10 +521,9 @@ public partial class PanelWindow : Window
         SummaryCol.Width=new GridLength(width<930?1.25:1,GridUnitType.Star);
         RunSummary.Padding=new Thickness(narrow?11:20,0,narrow?9:17,0);
         Gauge.Visibility=Visible(width>=702);
-        OriginCaption.Visibility=PeerCaption.Visibility=Visible(!shortScreen);
-        NextText.Visibility=Visible(!shortScreen);
+        OriginCaption.Visibility=PeerCaption.Visibility=NextText.Visibility=Visible(!shortScreen);
         Headline.FontSize=narrow?14:17;
-        Tabs.Padding=new Thickness(0,shortScreen?6:13,0,0);
+        Tabs.Padding=new Thickness(0,gap,0,0);
         TasksCol.Width=new GridLength(narrow?1:1.03,GridUnitType.Star);
         InspectorCol.Width=narrow?new GridLength(0):new GridLength(1,GridUnitType.Star);
         TasksHeight.Height=compact?new GridLength(49):new GridLength(narrow?4:1,GridUnitType.Star);
@@ -578,19 +581,24 @@ public partial class PanelWindow : Window
         ClearSearch.Visibility=Visible(RunSearch.Text.Length>0);
         searchDelay.Stop();searchDelay.Start();
     }
-    private void ClearRunSearch(object sender,RoutedEventArgs e){RunSearch.Clear();RunSearch.Focus();}
+    private void ClearField(object sender,RoutedEventArgs e)
+    {
+        var field=sender==ClearSearch?RunSearch:sender==ClearWork?WorkSearch:sender==ClearOutput?OutputSearch:ModelSearch;
+        field.Clear();
+        field.Focus();
+    }
     private async void FilterRuns(object sender,RoutedEventArgs e)
     {
-        if(!IsLoaded)return;
+        if(!IsLoaded || (sender==RunList && binding))return;
         selectionVersion++;actionNotice=null;await RefreshAsync();
     }
     private void ResetFilter(object sender,RoutedEventArgs e){RunSearch.Clear();AllRuns.IsChecked=true;}
-    private void ToggleTasks(object sender,RoutedEventArgs e)=>PopulateTasks();
-    private void FindWork(object sender,TextChangedEventArgs e){if(IsLoaded && !binding)PopulateTasks();}
-    private void FindOutput(object sender,TextChangedEventArgs e){if(IsLoaded && !binding)ApplyOutputs();}
-    private void ClearWorkSearch(object sender,RoutedEventArgs e){WorkSearch.Clear();WorkSearch.Focus();}
-    private void ClearOutputSearch(object sender,RoutedEventArgs e){OutputSearch.Clear();OutputSearch.Focus();}
-    private void FilterOutputs(object sender,RoutedEventArgs e)=>ApplyOutputs();
+    private void FilterItems(object sender,RoutedEventArgs e)
+    {
+        if (sender is TextBox && (!IsLoaded || binding)) return;
+        if (sender==WorkSearch || sender==Unfinished) PopulateTasks();
+        else ApplyOutputs();
+    }
     private void PeerSelected(object sender,RoutedEventArgs e)=>SelectTask(RunView.Focus(tasks.Where(t=>t.Host==peerHost))?.Id);
     private void FocusIssue(object sender,RoutedEventArgs e)
     {
@@ -600,7 +608,7 @@ public partial class PanelWindow : Window
     private void ActionClicked(object sender,RoutedEventArgs e)
     {
         if (quickFile is not null){OpenChecked(quickFile);return;}
-        if (currentRun?.Stage=="complete"){OutputSearch.Clear();FilesOnly.IsChecked=false;ApplyOutputs();OutputsTab.IsSelected=true;return;}
+        if (currentRun?.Stage=="complete"){ShowOutputs();return;}
         FocusIssue(sender,e);
     }
     private void OpenFolder(object sender,RoutedEventArgs e)
@@ -641,10 +649,13 @@ public partial class PanelWindow : Window
         scope=item.Path;selectionVersion++;await RefreshAsync();
     }
     private async void ManualRefresh(object sender,RoutedEventArgs e){actionNotice=null;scopeOptionsDirty=true;await RefreshAsync();}
-    private void ChooseWorkspace(object sender,RoutedEventArgs e)
-    {var d=new OpenFolderDialog{Title="选择工程目录"};if(d.ShowDialog(this)==true)ChangeScope(panel,d.FolderName);}
-    private void ChooseData(object sender,RoutedEventArgs e)
-    {var d=new OpenFolderDialog{Title="选择包含 Bifrost 任务板的数据目录"};if(d.ShowDialog(this)==true)ChangeScope(new(d.FolderName),null);}
+    private void ChooseFolder(object sender,RoutedEventArgs e)
+    {
+        bool data=sender==DataLocationItem;
+        var dialog=new OpenFolderDialog { Title=data?"选择包含 Bifrost 任务板的数据目录":"选择工程目录" };
+        if (dialog.ShowDialog(this)==true)
+            ChangeScope(data?new ProjectPanel(dialog.FolderName):panel,data?null:dialog.FolderName);
+    }
     private async void ChangeScope(ProjectPanel next,string? folder)
     {panel=next;scope=folder;scopeOptionsDirty=true;settingsBound=false;actionNotice=null;selectionVersion++;await RefreshAsync();}
     private void OpenArtifact(object sender,RoutedEventArgs e)

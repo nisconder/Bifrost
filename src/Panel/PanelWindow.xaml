@@ -45,7 +45,7 @@
                         <DockPanel>
                             <b:Symbol Kind="search" Foreground="{StaticResource NavText}" Margin="0,0,6,0"/>
                             <Button x:Name="ClearSearch" DockPanel.Dock="Right" Style="{StaticResource Ghost}" ToolTip="清除搜索" AutomationProperties.Name="清除搜索"
-                                    Click="ClearRunSearch" Visibility="Collapsed"><b:Symbol Kind="close"/></Button>
+                                    Click="ClearField" Visibility="Collapsed"><b:Symbol Kind="close"/></Button>
                             <TextBlock x:Name="KeyHint" DockPanel.Dock="Right" Text="Ctrl K" FontSize="11" Foreground="#9EACCA" Margin="4,0"/>
                             <TextBox x:Name="RunSearch" Tag="搜工程、任务号" ToolTip="工程、宿主、任务号或聊天编号   Ctrl+K" Foreground="#E6EBFA" CaretBrush="White" AutomationProperties.Name="搜索工程或任务号" TextChanged="SearchChanged"/>
                         </DockPanel>
@@ -65,15 +65,15 @@
                 <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
                     <Border Height="1" Background="#34405B" Margin="1,0,1,9"/>
                     <DockPanel>
-                        <Button x:Name="DataLocationItem" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="ChooseData"
+                        <Button x:Name="DataLocationItem" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Click="ChooseFolder"
                                 AutomationProperties.Name="切换任务板数据目录"><b:Symbol Kind="database"/></Button>
-                        <Button Click="ChooseWorkspace" Style="{StaticResource Ghost}" HorizontalContentAlignment="Left">
+                        <Button Click="ChooseFolder" Style="{StaticResource Ghost}" HorizontalContentAlignment="Left">
                             <StackPanel Orientation="Horizontal"><b:Symbol Kind="plus" Margin="0,0,8,0"/><TextBlock Text="打开其他工程"/></StackPanel>
                         </Button>
                     </DockPanel>
                 </StackPanel>
                 <Grid>
-                    <ListBox x:Name="RunList" AutomationProperties.Name="运行记录" ItemContainerStyle="{StaticResource NavRow}" SelectionChanged="RunChanged">
+                    <ListBox x:Name="RunList" AutomationProperties.Name="运行记录" ItemContainerStyle="{StaticResource NavRow}" SelectionChanged="FilterRuns">
                         <ListBox.ItemTemplate><DataTemplate>
                             <StackPanel ToolTip="{Binding Workspace}">
                                 <TextBlock Text="{Binding Project}" ToolTip="{Binding Project}" Style="{StaticResource Single}" FontWeight="SemiBold" FontSize="13.5"/>
@@ -126,7 +126,7 @@
                             <StackPanel Orientation="Horizontal"><TextBlock Text="详细进度" Margin="0,0,7,0"/><b:Symbol Kind="external" Width="14" Height="14"/></StackPanel>
                         </Button>
                     </StackPanel>
-                    <TextBlock x:Name="TitleText" FontSize="26" FontFamily="{StaticResource DisplayFace}" FontWeight="SemiBold" Style="{StaticResource Single}"/>
+                    <TextBlock x:Name="TitleText" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" FontSize="26" FontFamily="{StaticResource DisplayFace}" FontWeight="SemiBold" Style="{StaticResource Single}"/>
                 </DockPanel>
             </Grid>
             <!-- The two directions are independent facts. A dispatched turn has not yet been claimed. -->
@@ -164,7 +164,7 @@
                                            HorizontalAlignment="Center" TextWrapping="NoWrap" AutomationProperties.Name="已交付任务数"/>
                             </Grid>
                             <StackPanel VerticalAlignment="Center">
-                                <TextBlock x:Name="Headline" Style="{StaticResource Single}" FontWeight="SemiBold" FontSize="17"/>
+                                <TextBlock x:Name="Headline" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" Style="{StaticResource Single}" FontWeight="SemiBold" FontSize="17"/>
                                 <TextBlock x:Name="NextText" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
                                 <Button x:Name="PrimaryAction" HorizontalAlignment="Left" Style="{StaticResource Primary}" Click="ActionClicked"
                                         Margin="0,9,0,0" MinHeight="31" Padding="10,4" FontSize="12">
@@ -183,7 +183,7 @@
                     <Button x:Name="AlertAction" Style="{StaticResource Plain}" DockPanel.Dock="Right" Margin="10,0,0,0" Foreground="#963D3A" Click="FocusIssue">
                         <StackPanel Orientation="Horizontal"><TextBlock Text="查看详情"/><b:Symbol Kind="right" Margin="3,0,0,0" Width="13" Height="13"/></StackPanel>
                     </Button>
-                    <TextBlock x:Name="ProblemText" Foreground="#903D39" Style="{StaticResource Single}"/>
+                    <TextBlock x:Name="ProblemText" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" Foreground="#903D39" Style="{StaticResource Single}"/>
                 </DockPanel>
             </Border>
             <TabControl x:Name="Tabs" Grid.Row="3" SelectionChanged="TabChanged">
@@ -197,16 +197,16 @@
                                 <DockPanel>
                                     <DockPanel DockPanel.Dock="Top" Margin="17,13,14,11">
                                         <CheckBox x:Name="Unfinished" DockPanel.Dock="Right" Content="只看未交付" Foreground="#5F6C84" FontSize="12" VerticalContentAlignment="Center"
-                                                  Click="ToggleTasks" Cursor="Hand"/>
+                                                  Click="FilterItems" Cursor="Hand"/>
                                         <TextBlock x:Name="TaskCount" Style="{StaticResource Section}"/>
                                     </DockPanel>
                                     <Border x:Name="WorkSearchBox" Style="{StaticResource Search}" DockPanel.Dock="Top" Margin="16,0,16,10" Visibility="Collapsed">
                                         <DockPanel>
                                             <b:Symbol Kind="search" Foreground="{StaticResource MutedInk}" Margin="0,0,7,0"/>
-                                            <Button DockPanel.Dock="Right" x:Name="ClearWork" Style="{StaticResource Plain}" ToolTip="清空搜索" Visibility="Collapsed" Click="ClearWorkSearch" AutomationProperties.Name="清空任务搜索">
+                                            <Button DockPanel.Dock="Right" x:Name="ClearWork" Style="{StaticResource Plain}" ToolTip="清空搜索" Visibility="Collapsed" Click="ClearField" AutomationProperties.Name="清空任务搜索">
                                                 <b:Symbol Kind="close"/>
                                             </Button>
-                                            <TextBox x:Name="WorkSearch" Tag="搜索任务、负责人或状态" TextChanged="FindWork" AutomationProperties.Name="搜索工作项"/>
+                                            <TextBox x:Name="WorkSearch" Tag="搜索任务、负责人或状态" TextChanged="FilterItems" AutomationProperties.Name="搜索工作项"/>
                                         </DockPanel>
                                     </Border>
                                     <Border DockPanel.Dock="Top" Height="1" Background="{StaticResource Edge}" Margin="16,0,16,6"/>
@@ -291,10 +291,10 @@
                                 <Border DockPanel.Dock="Top" Height="1" Background="{StaticResource Edge}"/>
                                 <ScrollViewer x:Name="InspectorScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="17,12,14,16">
                                     <StackPanel>
-                                        <TextBlock x:Name="InspectTitle" FontSize="16" FontWeight="SemiBold" MaxHeight="66" LineHeight="22" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock x:Name="InspectTitle" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" FontSize="16" FontWeight="SemiBold" MaxHeight="66" LineHeight="22" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis"/>
                                         <DockPanel Margin="0,9,0,0">
                                             <b:AgentMark x:Name="InspectMark" Width="20" Height="20" Margin="0,0,7,0"/>
-                                            <TextBlock x:Name="InspectOwner" Style="{StaticResource Caption}" Foreground="#405071"/>
+                                            <TextBlock x:Name="InspectOwner" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" Style="{StaticResource Caption}" Foreground="#405071"/>
                                         </DockPanel>
                                         <DockPanel Margin="0,5,0,0" x:Name="ChatRow">
                                             <Button x:Name="ChatButton" DockPanel.Dock="Right" Style="{StaticResource LightAction}" Click="VisitChat" Margin="4,0,0,0">
@@ -312,7 +312,7 @@
                                             </DockPanel>
                                             <TextBlock x:Name="PiFolderPath" Margin="25,2,0,0" Style="{StaticResource Sub}" TextWrapping="Wrap" TextTrimming="None"/>
                                         </StackPanel>
-                                        <TextBlock x:Name="DependencyText" Style="{StaticResource Sub}" Margin="0,9,0,4"/>
+                                        <TextBlock x:Name="DependencyText" Text="上游任务" Style="{StaticResource Sub}" Margin="0,9,0,4"/>
                                         <ItemsControl x:Name="DependencyLinks" ItemsPanel="{StaticResource Choices}">
                                             <ItemsControl.ItemTemplate><DataTemplate>
                                                 <Button Content="{Binding Caption}" Tag="{Binding Id}" Click="VisitDependency" Style="{StaticResource LightAction}"
@@ -333,7 +333,7 @@
                                                 </Button>
                                                 <TextBlock x:Name="ResultHeading" FontWeight="SemiBold"/>
                                             </DockPanel>
-                                            <TextBlock x:Name="ResultText" Foreground="#42516B" MaxHeight="60" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" Margin="0,5,0,1"/>
+                                            <TextBlock x:Name="ResultText" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" Foreground="#42516B" MaxHeight="60" LineHeight="20" LineStackingStrategy="BlockLineHeight" TextTrimming="CharacterEllipsis" Margin="0,5,0,1"/>
                                             <ItemsControl x:Name="TaskFiles" ItemTemplate="{StaticResource FileRow}"/>
                                         </StackPanel>
                                         <Expander x:Name="Brief" Header="任务说明与验收" Style="{StaticResource OpenBrief}" Margin="0,10,0,0">
@@ -378,14 +378,14 @@
                     <Border Style="{StaticResource Surface}">
                         <DockPanel>
                             <DockPanel Margin="18,9,15,9" DockPanel.Dock="Top">
-                                <CheckBox x:Name="FilesOnly" Content="只看有文件的交付" VerticalContentAlignment="Center" Foreground="{StaticResource MutedInk}" FontSize="12" DockPanel.Dock="Right" Click="FilterOutputs" Cursor="Hand"/>
+                                <CheckBox x:Name="FilesOnly" Content="只看有文件的交付" VerticalContentAlignment="Center" Foreground="{StaticResource MutedInk}" FontSize="12" DockPanel.Dock="Right" Click="FilterItems" Cursor="Hand"/>
                                 <Border DockPanel.Dock="Right" Width="174" Style="{StaticResource Search}" Margin="9,0,15,0">
                                     <DockPanel>
                                         <b:Symbol Kind="search" Foreground="{StaticResource MutedInk}" Margin="0,0,6,0"/>
-                                        <Button DockPanel.Dock="Right" x:Name="ClearOutput" Style="{StaticResource Plain}" Visibility="Collapsed" Click="ClearOutputSearch" ToolTip="清空搜索" AutomationProperties.Name="清空交付搜索">
+                                        <Button DockPanel.Dock="Right" x:Name="ClearOutput" Style="{StaticResource Plain}" Visibility="Collapsed" Click="ClearField" ToolTip="清空搜索" AutomationProperties.Name="清空交付搜索">
                                             <b:Symbol Kind="close"/>
                                         </Button>
-                                        <TextBox x:Name="OutputSearch" Tag="搜任务号或文件" TextChanged="FindOutput" AutomationProperties.Name="搜索交付"/>
+                                        <TextBox x:Name="OutputSearch" Tag="搜任务号或文件" TextChanged="FilterItems" AutomationProperties.Name="搜索交付"/>
                                     </DockPanel>
                                 </Border>
                                 <TextBlock x:Name="OutputMessage" Style="{StaticResource Single}" FontWeight="SemiBold" FontSize="13"/>
@@ -500,7 +500,7 @@
                                                 <DockPanel>
                                                     <b:Symbol Kind="down" DockPanel.Dock="Right" Margin="12,0,0,0"/>
                                                     <TextBlock DockPanel.Dock="Right" Text="搜索或切换" FontSize="12" Margin="10,0,0,0"/>
-                                                    <TextBlock x:Name="ChosenModel" Style="{StaticResource Single}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
+                                                    <TextBlock x:Name="ChosenModel" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}" Style="{StaticResource Single}" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
                                                 </DockPanel>
                                             </Button>
                                             <Popup x:Name="ModelMenu" PlacementTarget="{Binding ElementName=ModelPicker}" Placement="Bottom" VerticalOffset="4"
@@ -512,7 +512,7 @@
                                                         <Border DockPanel.Dock="Top" Style="{StaticResource Search}" Margin="0,0,0,6">
                                                             <DockPanel>
                                                                 <b:Symbol Kind="search" Margin="0,0,7,0" Foreground="{StaticResource MutedInk}"/>
-                                                                <Button x:Name="ClearModels" DockPanel.Dock="Right" Style="{StaticResource Plain}" Click="ClearModelFilter" ToolTip="清空搜索" Visibility="Collapsed" AutomationProperties.Name="清空模型搜索">
+                                                                <Button x:Name="ClearModels" DockPanel.Dock="Right" Style="{StaticResource Plain}" Click="ClearField" ToolTip="清空搜索" Visibility="Collapsed" AutomationProperties.Name="清空模型搜索">
                                                                     <b:Symbol Kind="close"/>
                                                                 </Button>
                                                                 <TextBox x:Name="ModelSearch" Tag="搜索模型或提供商" TextChanged="SearchModels" AutomationProperties.Name="搜索模型或提供商"/>
@@ -566,10 +566,10 @@
                                         <TextBlock x:Name="NativeModel" Style="{StaticResource Section}" Margin="0,9,0,6"/>
                                         <TextBlock x:Name="DesktopInfo" Foreground="#485973" Margin="0,2,0,10"/>
                                         <StackPanel x:Name="GrokControls">
-                                            <Button x:Name="NextGrokButton" Content="下一条工程聊天接此任务" Click="PrepareNextGrok" Style="{StaticResource Primary}" HorizontalAlignment="Left"/>
+                                            <Button x:Name="NextGrokButton" Content="下一条工程聊天接此任务" Click="ConfigureGrok" Style="{StaticResource Primary}" HorizontalAlignment="Left"/>
                                             <Expander Header="原聊天续办" Style="{StaticResource OpenBrief}" Margin="0,12,0,0">
                                                 <StackPanel Margin="0,6,0,4"><TextBlock Text="已有工程聊天在回合结束时可待机 15 分钟。" Style="{StaticResource Sub}"/>
-                                                    <Button x:Name="GrokButton" Content="在此工程启用续办" Click="InstallGrokHook" HorizontalAlignment="Left" Margin="0,6,0,0"/>
+                                                    <Button x:Name="GrokButton" Content="在此工程启用续办" Click="ConfigureGrok" HorizontalAlignment="Left" Margin="0,6,0,0"/>
                                                 </StackPanel>
                                             </Expander>
                                             <TextBlock x:Name="GrokMessage" Style="{StaticResource Sub}" Margin="0,8,0,0"/>

@@ -9,15 +9,21 @@ public partial class PanelWindow
 {
     internal string? InitialSettingsHost { get; set; }
     private CodexModelChoice? stagedModel;
+    private void CancelModelRead()
+    {
+        modelRead?.Cancel();
+        modelRead=null;
+    }
+
     private void BindSettings(string? workspace,PanelRun? run,PlanProgress? state)
     {
         piSettings=false;
-        modelRead?.Cancel();modelVersion++;modelLoaded=false;settingsBound=true;settingsFolder=workspace;settingsRun=run?.Id;
+        CancelModelRead();modelLoaded=false;settingsBound=true;settingsFolder=workspace;settingsRun=run?.Id;
         editingDraft=state?.State=="draft" && state.Proposal?.Targets.Any(t=>t.Host=="codex")==true?run:null;
         ApplyDraft.IsEnabled=editingDraft is not null;ApplyDraft.Visibility=Visible(editingDraft is not null);ApplyDraft.IsChecked=false;
         saved=workspace is null?InferenceSettings.Inherit:panel.Settings(workspace);
         choices=[];ShowModels(saved);
-        var targets=state?.Deliveries.Select(t=>t.Host).Concat(state.Proposal?.Targets.Select(t=>t.Host)??[]).Distinct().ToList()??[];
+        var targets=RunView.TargetHosts(state);
         HostPicker.ItemsSource=Hosts.Concat(targets.Where(id=>!Hosts.Any(h=>h.Id==id)).Select(id=>new HostOption(id,RunView.Host(id)))).ToList();
         var selectedHost=(WorkRows.SelectedItem as TaskLine)?.Host;
         bool openSettings=InitialSettingsHost is not null &&
@@ -33,11 +39,12 @@ public partial class PanelWindow
         }
     }
 
+    private ChatDelivery? SelectedHost => snapshot?.Deliveries.FirstOrDefault(p=>p.Host==HostPicker.SelectedValue as string);
 
     private void UpdateSettingsReceipt()
     {
         if(HostPicker.SelectedValue is not string host)return;
-        var peer=snapshot?.Deliveries.FirstOrDefault(p=>p.Host==host);
+        var peer=SelectedHost;
         CopyReported.Visibility=Visible(peer?.ReportedModel is {} name && choices.Any(m=>m.Matches(name) &&
             (peer.ReportedEffort is null || m.Efforts.Contains(peer.ReportedEffort))));
         NativeDepth.Text=peer?.ReportedModel is {} model?"实际模型   "+model+"  /  "+(peer.ReportedEffort??"档位未报告"):
@@ -55,8 +62,7 @@ public partial class PanelWindow
 
     private void UseReported(object sender,RoutedEventArgs e)
     {
-        if (HostPicker.SelectedValue is not string host ||
-            snapshot?.Deliveries.FirstOrDefault(p=>p.Host==host) is not {ReportedModel:{} name} peer ||
+        if (SelectedHost is not {ReportedModel:{} name} peer ||
             choices.FirstOrDefault(m=>m.Matches(name)) is not {} choice ||
             (peer.ReportedEffort is {} depth && !choice.Efforts.Contains(depth)))return;
         ShowModels(new(choice.Model,peer.ReportedEffort));
@@ -74,15 +80,15 @@ public partial class PanelWindow
         GrokControls.Visibility=Visible(grok);
         ApplyDraft.IsEnabled=codex && editingDraft is not null;
         ApplyDraft.Visibility=Visible(ApplyDraft.IsEnabled);
-        if(!codex){ApplyDraft.IsChecked=false;modelVersion++;modelRead?.Cancel();modelRead=null;}
+        if (!codex) { ApplyDraft.IsChecked=false; CancelModelRead(); }
         if (piSettings!=piHost)
         {
-            modelRead?.Cancel();modelVersion++;modelLoaded=false;
+            CancelModelRead();modelLoaded=false;
             piSettings=piHost;choices=[];
             saved=settingsFolder is null ? InferenceSettings.Inherit : piHost?panel.PiSettings(settingsFolder):panel.Settings(settingsFolder);
             ShowModels(saved);
         }
-        var peer=snapshot?.Deliveries.FirstOrDefault(p=>p.Host==host);
+        var peer=SelectedHost;
         bool assigned=peer is not null || snapshot?.Proposal?.Targets.Any(t=>t.Host==host)==true;
         SettingsScope.ToolTip=settingsFolder;
         SettingsScope.Text=settingsFolder is null?"先选择工程。":
@@ -119,8 +125,6 @@ public partial class PanelWindow
     }
     private void HostChanged(object sender,SelectionChangedEventArgs e)
     {if(!binding && IsLoaded)SelectHost();}
-    private async void RunChanged(object sender,SelectionChangedEventArgs e)
-    {if(!binding && IsLoaded){actionNotice=null;selectionVersion++;await RefreshAsync();}}
     private async void TabChanged(object sender,SelectionChangedEventArgs e)
     {
         if (e.Source==Tabs && IsLoaded)
@@ -131,16 +135,20 @@ public partial class PanelWindow
         if(e.Source==Tabs && SettingsTab.IsSelected && HostPicker.SelectedValue as string=="codex" && !modelLoaded && modelRead is null)
             await LoadModelsAsync();
     }
-    private void ShowModels(InferenceSettings value,bool requireChoice=false)
+    // Rebuild the list without treating programmatic selection changes as a user's choice.
+    private void ShowModels(InferenceSettings? value=null,bool requireChoice=false,bool keepSearch=false)
     {
         modelBinding=true;
         try
         {
-            ModelSearch.Clear();
-            stagedModel=requireChoice?null:choices.FirstOrDefault(m=>m.Matches(value.Model))??Inherit;
-            if (value.Model is {} old && stagedModel==Inherit)
-                stagedModel=new(old,old,old+"（已保存）",[],false);
+            if (!keepSearch) ModelSearch.Clear();
+            if (value is not null)
+            {
+                stagedModel=requireChoice?null:choices.FirstOrDefault(m=>m.Matches(value.Model))??Inherit;
+                if (value.Model is {} old && stagedModel==Inherit) stagedModel=new(old,old,old+"（已保存）",[],false);
+            }
             UpdateModelList();
+            if (value is null) return;
             ShowDepths(stagedModel,value.Effort);
             UpdateSettingsReceipt();
         }
@@ -164,12 +172,10 @@ public partial class PanelWindow
         ModelSearch.SelectAll();
         if(Models.SelectedItem is {} selected)Models.ScrollIntoView(selected);
     }
-    private void ModelMenuClosed(object sender,EventArgs e)
+    private void ModelMenuClosed(object sender,EventArgs e) => ShowModels();
+    private void SearchModels(object sender,TextChangedEventArgs e)
     {
-        // Browsing or dismissing the menu must not change the selected model.
-        modelBinding=true;
-        try {ModelSearch.Clear();UpdateModelList();}
-        finally {modelBinding=false;}
+        if (!modelBinding && IsLoaded) ShowModels(keepSearch:true);
     }
     private void ModelMenuKey(object sender,KeyEventArgs e)
     {
@@ -203,46 +209,31 @@ public partial class PanelWindow
             ChooseModel(choice);
         }
     }
-    private void ChooseModel(CodexModelChoice choice)
+    private void ChooseModel(CodexModelChoice choice,bool close=true)
     {
-        StageModel(choice);
+        stagedModel=choice;
+        string? prior=(Efforts.SelectedItem as Depth)?.Value;
+        ShowDepths(choice,prior is not null && (choice==Inherit || choice.Efforts.Contains(prior))?prior:null);
+        if (!close) return;
         ModelMenu.IsOpen=false;
         ModelPicker.Focus();
     }
 
     private void UpdateModelList()
     {
-        string[] words=ModelSearch.Text.Split(' ',StringSplitOptions.RemoveEmptyEntries);
-        var items=new List<CodexModelChoice>{Inherit};
-        items.AddRange(choices);
+        var words=Words(ModelSearch.Text);
+        List<CodexModelChoice> items=[Inherit,..choices];
         if(stagedModel is not null && !items.Contains(stagedModel))items.Add(stagedModel);
         if(words.Length>0)
-            items=items.Where(m=>words.All(word=>
-                m.Name.Contains(word,StringComparison.OrdinalIgnoreCase)||m.Model.Contains(word,StringComparison.OrdinalIgnoreCase)||
-                m.Id.Contains(word,StringComparison.OrdinalIgnoreCase))).ToList();
+            items=items.Where(m=>words.All(w=>Contains(m.Name,w)||Contains(m.Model,w)||Contains(m.Id,w))).ToList();
         Models.ItemsSource=items;
-        if(stagedModel is not null && items.Contains(stagedModel))
-        {
-            Models.SelectedItem=stagedModel;
-            Models.ScrollIntoView(stagedModel);
-        }
-        else
-        {
-            Models.SelectedIndex=-1;
-            if(items.Count>0)Models.ScrollIntoView(items[0]);
-        }
+        Models.SelectedIndex=stagedModel is null ? -1 : items.IndexOf(stagedModel);
+        if (items.Count>0) Models.ScrollIntoView(Models.SelectedItem??items[0]);
         ModelLabel.Text=words.Length>0?"搜索结果   "+items.Count:"可用模型   "+choices.Count;
         ModelPicker.IsEnabled=choices.Count>0 || saved.Model is not null;
         ClearModels.Visibility=Visible(words.Length>0);
         NoModels.Visibility=Visible(items.Count==0);
     }
-    private void SearchModels(object sender,TextChangedEventArgs e)
-    {
-        if(modelBinding || !IsLoaded)return;
-        modelBinding=true;
-        try{UpdateModelList();}finally{modelBinding=false;}
-    }
-    private void ClearModelFilter(object sender,RoutedEventArgs e){ModelSearch.Clear();ModelSearch.Focus();}
     private void InheritClicked(object sender,RoutedEventArgs e)
     {
         ShowModels(InferenceSettings.Inherit);
@@ -260,21 +251,12 @@ public partial class PanelWindow
     {
         if(piSettings)SaveButton.IsEnabled=modelLoaded && model is not null;
         EffortHint.Visibility=Visible(model is null);
-        if(model is null)
-        {
-            ChosenModel.Text=choices.Count>0?"请选择模型":"未读取到模型";
-            ChosenModel.ToolTip=ChosenModel.Text;
-            System.Windows.Automation.AutomationProperties.SetName(ModelPicker,"选择模型");
-            Efforts.ItemsSource=null;
-            return;
-        }
-        ChosenModel.Text=model==Inherit?"沿用原聊天":model.Model;
-        ChosenModel.ToolTip=ChosenModel.Text;
-        System.Windows.Automation.AutomationProperties.SetName(ModelPicker,"选择模型，当前"+ChosenModel.Text);
+        ChosenModel.Text=model is null ? choices.Count>0?"请选择模型":"未读取到模型" : model==Inherit?"沿用原聊天":model.Model;
+        System.Windows.Automation.AutomationProperties.SetName(ModelPicker,model is null?"选择模型":"选择模型，当前"+ChosenModel.Text);
+        if (model is null) { Efforts.ItemsSource=null; return; }
         var available=model==Inherit?choices.SelectMany(x=>x.Efforts).Distinct().ToList():model.Efforts.ToList();
         if (selected is not null && !available.Contains(selected)) available.Add(selected);
-        var items=new List<Depth>{new(null,"沿用")};
-        items.AddRange(available.Select(e=>new Depth(e,e)));
+        List<Depth> items=[new(null,"沿用"),..available.Select(e=>new Depth(e,e))];
         Efforts.ItemsSource=items;Efforts.SelectedItem=items.FirstOrDefault(d=>d.Value==selected)??items[0];
     }
 
@@ -283,23 +265,26 @@ public partial class PanelWindow
         if (settingsFolder is not {} folder || closed || HostPicker.SelectedValue as string!="codex") return;
         modelRead?.Cancel();
         using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(18));
-        modelRead=cancel;int version=++modelVersion;modelLoaded=false;
+        modelRead=cancel;modelLoaded=false;
         ReadButton.IsEnabled=false;SaveButton.IsEnabled=false;SettingsMessage.Text="正在读取 Codex 模型和可用推理档位…";
         try
         {
             var options=await ProjectPanel.ModelsAsync(folder,cancel.Token);
-            if (closed || version!=modelVersion) return;
+            if (closed || modelRead!=cancel) return;
             choices=options;modelLoaded=true;ShowModels(saved);
             SettingsMessage.Text=$"Codex 返回 {options.Count} 个可用模型。";
         }
         catch (Exception ex)
         {
-            if (!closed && version==modelVersion) SettingsMessage.Text="读取模型失败。可检查 Codex 是否已安装后重新读取。"+ex.Message;
+            if (!closed && modelRead==cancel) SettingsMessage.Text="读取模型失败。可检查 Codex 是否已安装后重新读取。"+ex.Message;
         }
         finally
         {
-            if (ReferenceEquals(modelRead,cancel)) modelRead=null;
-            if (!closed && version==modelVersion) { ReadButton.IsEnabled=true;SaveButton.IsEnabled=modelLoaded; }
+            if (modelRead==cancel)
+            {
+                modelRead=null;
+                if (!closed) { ReadButton.IsEnabled=true;SaveButton.IsEnabled=modelLoaded; }
+            }
         }
     }
 
@@ -310,19 +295,17 @@ public partial class PanelWindow
         if (choice!=Inherit && depth.Value is {} requested && !choice.Efforts.Contains(requested))
         {SettingsMessage.Text="所选模型当前未返回这个推理档位，请重新选择。";return;}
         var setting=new InferenceSettings(choice==Inherit?null:choice.Model,depth.Value);
-        bool update=ApplyDraft.IsEnabled && ApplyDraft.IsChecked==true;
+        bool pi=piSettings,update=!pi && ApplyDraft.IsEnabled && ApplyDraft.IsChecked==true;
         try
         {
-            if (piSettings)
-            {
-                panel.SavePi(folder,setting);saved=setting;UpdateSettingsReceipt();
-                SettingsMessage.Text=setting==InferenceSettings.Inherit?"已清除本工程的 Pi 默认值。":
-                    "已保存本工程的 Pi 偏好。下次派工前可在发起聊天核对。";
-                return;
-            }
-            panel.Save(folder,setting,update?editingDraft:null);saved=setting;UpdateSettingsReceipt();
+            if (pi) panel.SavePi(folder,setting);
+            else panel.Save(folder,setting,update?editingDraft:null);
+            saved=setting;
+            UpdateSettingsReceipt();
             if (update) {editingDraft=panel.Runs(folder).First(r=>r.Id==editingDraft!.Id);await RefreshAsync();}
-            SettingsMessage.Text=update?"已保存，发起聊天需确认新修订的草案。":"已保存，下一个新建的 Codex 工作计划会使用此设置。";
+            SettingsMessage.Text=pi
+                ? setting==InferenceSettings.Inherit?"已清除本工程的 Pi 默认值。":"已保存本工程的 Pi 偏好。下次派工前可在发起聊天核对。"
+                : update?"已保存，发起聊天需确认新修订的草案。":"已保存，下一个新建的 Codex 工作计划会使用此设置。";
         }
         catch (Exception ex) {SettingsMessage.Text=ex.Message;}
     }
@@ -330,13 +313,7 @@ public partial class PanelWindow
     private void ModelChanged(object sender,SelectionChangedEventArgs e)
     {
         if (modelBinding || ModelMenu.IsOpen || Models.SelectedItem is not CodexModelChoice choice) return;
-        StageModel(choice);
-    }
-    private void StageModel(CodexModelChoice choice)
-    {
-        stagedModel=choice;
-        string? prior=(Efforts.SelectedItem as Depth)?.Value;
-        ShowDepths(choice,prior is not null && (choice==Inherit || choice.Efforts.Contains(prior))?prior:null);
+        ChooseModel(choice,close:false);
     }
     private async void ReloadModels(object sender,RoutedEventArgs e)
     {
@@ -356,28 +333,25 @@ public partial class PanelWindow
         }
         catch (Exception ex) {SettingsMessage.Text=ex.Message;}
     }
-    private void InstallGrokHook(object sender,RoutedEventArgs e)
+    private async void ConfigureGrok(object sender,RoutedEventArgs e)
     {
-        if (settingsFolder is not {} folder) {GrokMessage.Text="先选择已接入 Grok MCP 的工程目录。";return;}
-        try
+        bool next=sender==NextGrokButton;
+        var run=currentRun;
+        if (settingsFolder is not {} folder)
         {
-            var owners=currentRun is {} run ? panel.Status(run).Deliveries.Where(d=>d.Host=="grok-build").Select(d=>d.Agent).Distinct().ToArray() : [];
-            if (owners.Length>1) {GrokMessage.Text="本运行有多个 Grok 成员，请在各自的专用工程设置监听。";return;}
-            var exe=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","Mcp","HarnessBridge.Mcp.exe"));
-            GrokHookInstall.Install(folder,panel.DataRoot,exe,owners.FirstOrDefault()??"grok");
-            GrokMessage.Text="工程钩子已写入。Grok 下次成功接单后，宿主将在该聊天结束回合时进入待机。";
+            if (!next) GrokMessage.Text="先选择已接入 Grok MCP 的工程目录。";
+            return;
         }
-        catch (Exception ex) {GrokMessage.Text=ex.Message;}
-    }
-    private async void PrepareNextGrok(object sender,RoutedEventArgs e)
-    {
-        if (settingsFolder is not {} folder || currentRun is not {} run) return;
+        if (next && run is null) return;
         try
         {
-            var owner=panel.Status(run).Deliveries.Single(d=>d.Host=="grok-build").Agent;
+            var owners=run is null ? [] : panel.Status(run).Deliveries.Where(d=>d.Host=="grok-build").Select(d=>d.Agent).ToArray();
+            if (!next && owners.Distinct().Skip(1).Any()) {GrokMessage.Text="本运行有多个 Grok 成员，请在各自的专用工程设置监听。";return;}
+            var owner=next ? owners.Single() : owners.FirstOrDefault()??"grok";
             var exe=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"..","Mcp","HarnessBridge.Mcp.exe"));
             GrokHookInstall.Install(folder,panel.DataRoot,exe,owner);
-            GrokDesktopIntake.Prepare(panel.DataRoot,run.Origin,run.Id,owner);
+            if (!next) { GrokMessage.Text="工程钩子已写入。Grok 下次成功接单后，宿主将在该聊天结束回合时进入待机。"; return; }
+            GrokDesktopIntake.Prepare(panel.DataRoot,run!.Origin,run.Id,owner);
             GrokMessage.Text="原票已登记。Grok 桌面创建本工程的新聊天时，桥将把这张票交给它。";
             await RefreshAsync();
         }

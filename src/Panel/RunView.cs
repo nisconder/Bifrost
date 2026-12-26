@@ -48,6 +48,9 @@ public sealed record DeliveredWork(string TaskId,string Owner,long Event,string 
 
 internal static class RunView
 {
+    internal static string[] TargetHosts(PlanProgress? plan) =>
+        plan?.Deliveries.Select(d=>d.Host).Concat(plan.Proposal?.Targets.Select(t=>t.Host)??[]).Distinct().ToArray()??[];
+
     internal static string Host(string? id)=>id switch {"pi"=>"Pi Agent","grok-build"=>"Grok 桌面","codex"=>"Codex","antigravity"=>"Antigravity",null=>"",_=>id};
     private static Dictionary<string,OwnerSubmission> Submissions(PlanProgress p)=>p.OriginalHandoff is {} handoff
         ?handoff.Tasks.Concat(handoff.AdditionalSubmissions).ToDictionary(t=>t.TaskId):[];
@@ -64,7 +67,7 @@ internal static class RunView
         at.Value.LocalDateTime.Date==DateTime.Today?"HH:mm":"MM-dd")??"";
     internal static PanelRun Describe(PanelRun run,PlanProgress p)
     {
-        var hosts=p.Deliveries.Select(t=>t.Host).Concat(p.Proposal?.Targets.Select(t=>t.Host)??[]).Distinct().ToArray();
+        var hosts=TargetHosts(p);
         string route=Host(run.CoordinatorHost)+(hosts.Length==0?"":" → "+Host(hosts[0])+(hosts.Length>1?" +"+(hosts.Length-1):""));
         var stage=p.Display?.Stage??p.State;
         var work=p.Chat.Work;
