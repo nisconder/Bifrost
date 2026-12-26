@@ -90,6 +90,44 @@ internal static class PiCheck
         Console.WriteLine("PASS Pi exact leases, ambiguous and offline bindings, dedicated selection and preference reset.");
     }
 
+    private static void SessionRetries(string root,string folder)
+    {
+        var db=new PiSessions(root);
+        var lease=new PiConnection(folder,"busy",Guid.NewGuid());
+        var notice=new PiNotice("codex","draft","project","worker","task",12);
+        Check(db.Connect(lease,"provider/a","high",true) && !db.ReserveLaunch(folder,lease.Chat,true),
+            "a retry replaced a live busy session");
+        db.Accepted(notice,lease,"provider/a","high",folder);
+        db.Retry(notice,folder,lease.Chat);
+        Check(db.HasNotice(notice),"retry dropped an accepted turn that is still running");
+        db.Refused(notice,"manual");
+        db.Interrupted(notice,"interrupted");
+        using var con=new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+            {DataSource=Path.Combine(root,"pi-sessions.sqlite")}.ToString());
+        con.Open();
+        using var command=con.CreateCommand();
+        void Sql(string sql) { command.CommandText=sql; command.ExecuteNonQuery(); }
+        Sql("CREATE TRIGGER stop_retry BEFORE DELETE ON notices BEGIN SELECT RAISE(ABORT,'test'); END");
+        try { db.Retry(notice,folder,lease.Chat); throw new InvalidOperationException("retry ignored a failed delete"); }
+        catch (Microsoft.Data.Sqlite.SqliteException e) when (e.SqliteErrorCode==19) { }
+        command.CommandText="SELECT COUNT(*) FROM refusals";
+        Check((long)command.ExecuteScalar()! == 1,"a failed retry committed part of the cleanup");
+        Sql("DROP TRIGGER stop_retry");
+        db.Retry(notice,folder,lease.Chat);
+        Check(!db.HasNotice(notice),"an interrupted receipt or refusal survived an explicit retry");
+        Sql("UPDATE sessions SET seen=0");
+        Check(!PiSessions.Owns(root,lease) && db.ReserveLaunch(folder,lease.Chat,false)
+            && !db.ReserveLaunch(folder,lease.Chat,true),"stale worker or duplicate launch");
+        db.LaunchFailed(folder,lease.Chat,"test");
+        Check(!db.ReserveLaunch(folder,lease.Chat,false) && db.ReserveLaunch(folder,lease.Chat,true),"error retry policy");
+        Sql("UPDATE sessions SET seen=0");
+        Check(!db.ReserveLaunch(folder,lease.Chat,false) && db.ReserveLaunch(folder,lease.Chat,true)
+            && !db.Pulse(lease,true,"provider/stale","off"),"expired start or stale heartbeat acquired a new lease");
+        db.RememberModels(lease,[null!,new("bad",["off"]),new("valid/a",["high"]),new("valid/a",["low"]),new("other/a",["?"])]);
+        Check(PiSessions.Models(root,folder) is [{Id:"valid/a",Efforts:["high"]}],"invalid or duplicate model choices");
+        Console.WriteLine("PASS Pi busy/expired leases, rollback of interrupted retries, first valid model choice.");
+    }
+
     internal static async Task<int> Run(string root,string exe)
     {
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(75));
@@ -97,6 +135,7 @@ internal static class PiCheck
         string folder=Directory.CreateDirectory(Path.Combine(root,"Pi 工程")).FullName;
         string other=Directory.CreateDirectory(Path.Combine(root,"other","Pi 工程")).FullName;
         SessionChoices(Path.Combine(root,"leases"),folder,other);
+        SessionRetries(Path.Combine(root,"lease-retries"),folder);
         string chat=Guid.NewGuid().ToString(),dedicated=Guid.NewGuid().ToString();
         File.WriteAllText(Path.Combine(root,"fixture.json"),JsonSerializer.Serialize(new {folder,chat,dedicated}));
         Environment.SetEnvironmentVariable("HARNESSBRIDGE_CODEX_CLI",Environment.ProcessPath);
