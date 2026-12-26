@@ -126,6 +126,7 @@ internal static class HostCheck
         MixedJoins(Path.Combine(root,"joins"));
         InterruptedTurns(Path.Combine(root,"turn-errors"));
         LegacyRead(Path.Combine(root,"legacy"),workspace);
+        LegacyColumns(Path.Combine(root,"columns"),workspace);
         Console.WriteLine("PASS three stdio adapters, ID-free confirmed workspace dispatch, host and owner pinning, versioned files, permission gate, downstream evidence, question and answer consumption, final release.");
         return 0;
     }
@@ -348,6 +349,45 @@ internal static class HostCheck
             "permission state leaked, overrode an ack, or skipped the peer's unanswered work");
         count.CommandText="SELECT COUNT(*) FROM continuations WHERE state='permission_blocked'";
         Check((long)count.ExecuteScalar()! == 1,"denial affected another task or replaced a durable acknowledgement");
+    }
+
+    private static void LegacyColumns(string data,string folder)
+    {
+        var catalog=new DispatchCatalog(data);
+        var draft=catalog.SaveDraft("columns","lead","plan","context",[new("a","worker","do","check")],
+            [new("worker",Guid.NewGuid().ToString("D"))],null,null,folder);
+        using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=Path.Combine(data,"dispatch.sqlite")}.ToString());
+        db.Open();
+        object? Sql(string sql)
+        {
+            using var cmd=db.CreateCommand();
+            cmd.Parameters.AddWithValue("$id",draft.DraftId);
+            cmd.CommandText=sql;
+            return cmd.ExecuteScalar();
+        }
+        Sql("""
+            DROP INDEX drafts_workspace;
+            ALTER TABLE drafts DROP COLUMN workspace;
+            ALTER TABLE continuations DROP COLUMN attempts;
+            INSERT INTO wakes(ticket,draft,agent,chat,state,touched) VALUES('old',$id,'worker','chat','started',0);
+            INSERT INTO continuations(ticket,task,signal,due,state)
+                VALUES('old','a',1,0,'sent'),('old','a',2,0,'uncertain'),('old','a',3,0,'closed');
+            DROP TABLE progress_pages;
+            CREATE TABLE progress_pages(draft TEXT PRIMARY KEY,final INTEGER NOT NULL DEFAULT 0,generation INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO progress_pages(draft,generation) VALUES($id,7);
+            """);
+        var legacy=new DispatchCatalog(data,readOnly:true);
+        Check(!legacy.HasWorkspaceIndex() && legacy.Status(draft.DraftId,true).Continuations is {Count:3} &&
+            Sql("SELECT COUNT(*) FROM pragma_table_info('continuations') WHERE name='attempts'") is 0L &&
+            Sql("SELECT COUNT(*) FROM pragma_table_info('progress_pages')") is 3L,"legacy read changed the directory");
+        catalog=new DispatchCatalog(data);
+        Check(catalog.HasWorkspaceIndex() && Sql("SELECT group_concat(attempts,',' ORDER BY signal) FROM continuations") is "2,2,0",
+            "migration lost the retry limit or counted unsent records");
+        Check(catalog.TrySavePage(catalog.Status(draft.DraftId,true)) &&
+            Sql("SELECT generation FROM progress_pages WHERE draft=$id") is 8L,"page migration reset the existing generation");
+        Sql("UPDATE continuations SET attempts=1 WHERE signal=1");
+        _=new DispatchCatalog(data);
+        Check(Sql("SELECT attempts FROM continuations WHERE signal=1") is 1L,"reopening rewrote current retry counters");
     }
 
     private static void LegacyRead(string data,string folder)
