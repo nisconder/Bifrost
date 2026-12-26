@@ -70,31 +70,28 @@ internal sealed partial class DispatchCatalog
 
     internal CoordinatorNotice? ClaimReturn(IReadOnlyCollection<string>? busyChats=null)
     {
-        var waits=Read(tx=>Select(tx,"""
-            SELECT c.draft,c.chat,c.signal,f.due,c.idle FROM coordinator_returns c LEFT JOIN final_return_due f ON f.draft=c.draft
+        var waits=ReadRows($"""
+            SELECT c.draft,c.chat,c.signal,f.due,c.idle,{BoardProject},json_extract(d.spec,'$.Coordinator')
+            FROM coordinator_returns c JOIN drafts d ON d.id=c.draft LEFT JOIN final_return_due f ON f.draft=c.draft
             WHERE c.due<=$p0 AND (c.idle=1 OR f.due<=$p0) ORDER BY c.due,c.draft
-            """,r=>(Notice:new CoordinatorNotice(r.GetString(0),r.GetString(1),r.GetInt64(2)),FinalDue:r.IsDBNull(3)?(long?)null:r.GetInt64(3),Idle:r.GetBoolean(4)),Now));
-        foreach (var (item,finalDue,idle) in waits)
+            """,r=>(new CoordinatorNotice(r.GetString(0),r.GetString(1),r.GetInt64(2)),
+                r[3] as long?,r.GetBoolean(4),r.GetString(5),r.GetString(6)),Now);
+        foreach (var (item,finalDue,idle,project,owner) in waits)
         {
             if (busyChats?.Contains(item.Chat)==true) continue;
-            var draft=ReadDraft(item.Draft);
-            var board=Board(draft,true);
-            long signal=board.ReturnSignal(draft.Content.Coordinator);
+            var board=new ProjectStore(ProjectCoordinator.BoardPath(root,project),true);
+            long signal=board.ReturnSignal(owner);
             if (signal<=item.Signal)
             {
                 if (finalDue.HasValue) Write("DELETE FROM final_return_due WHERE draft=$p0 AND due=$p1",item.Draft,finalDue);
                 continue;
             }
-            if (!idle && finalDue.HasValue && board.HasLiveReader(draft.Content.Coordinator)) continue;
-            if (Write(tx=>
-            {
-                int claimed=Execute(tx,"""
-                    UPDATE coordinator_returns SET signal=$p1,idle=0,state='sending' WHERE draft=$p0 AND signal<$p1 AND
-                    (idle=1 OR EXISTS(SELECT 1 FROM final_return_due WHERE draft=$p0 AND due<=$p2))
-                    """,item.Draft,signal,Now);
-                if (claimed>0) Execute(tx,"DELETE FROM final_return_due WHERE draft=$p0",item.Draft);
-                return claimed;
-            })==1) return item with { Signal=signal };
+            if (!idle && board.HasLiveReader(owner)) continue;
+            if (Write(tx=>Execute(tx,"""
+                UPDATE coordinator_returns SET signal=$p1,idle=0,state='sending' WHERE draft=$p0 AND signal<$p1 AND
+                (idle=1 OR EXISTS(SELECT 1 FROM final_return_due WHERE draft=$p0 AND due<=$p2));
+                DELETE FROM final_return_due WHERE draft=$p0 AND changes()=1
+                """,item.Draft,signal,Now))>0) return item with { Signal=signal };
         }
         return null;
     }

@@ -267,16 +267,14 @@ internal sealed partial class DispatchCatalog
         if (Now < nextClosedPageAudit) return active;
         const int batchSize = 8;
         bool extended=HasColumn(tx,"progress_pages","board_rev");
-        string closedQuery=$"""
-            SELECT d.rowid,p.draft,{(extended ? "p.board_rev" : "0")},d.spec FROM progress_pages p
+        var batch=Select(tx,$"""
+            SELECT d.rowid,p.draft,{(extended ? "p.board_rev" : "0")},{BoardProject} FROM progress_pages p
             JOIN drafts d ON d.id=p.draft WHERE p.final=1 AND d.rowid>$p0 ORDER BY d.rowid LIMIT $p1
-            """;
-        var batch=Select(tx,closedQuery,r=>(Row:r.GetInt64(0),Draft:r.GetString(1),BoardRev:r.GetInt64(2),Spec:r.GetString(3)),closedPageCursor,batchSize);
+            """,r=>(Row:r.GetInt64(0),Draft:r.GetString(1),BoardRev:r.GetInt64(2),Project:r.GetString(3)),closedPageCursor,batchSize);
         foreach (var item in batch)
         {
-            if (active.Contains(item.Draft) || JsonSerializer.Deserialize<DraftContent>(item.Spec) is not {} content) continue;
-            string runProject=content.PublishedBoard ? content.Project : "HB-"+item.Draft;
-            var live=ReadBoardState(runProject);
+            if (active.Contains(item.Draft)) continue;
+            var live=ReadBoardState(item.Project);
             if (live.HasUnfinished || (extended && live.MaxSeq > item.BoardRev)) active.Add(item.Draft);
         }
         closedPageCursor = batch.Count == batchSize ? batch[^1].Row : 0;

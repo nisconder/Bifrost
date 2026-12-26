@@ -22,6 +22,7 @@ internal sealed partial class DispatchCatalog
     }
 
     // A published board keeps its original name. Managed drafts use the generated HB- identifier.
+    private const string BoardProject="CASE WHEN json_extract(d.spec,'$.PublishedBoard') THEN json_extract(d.spec,'$.Project') ELSE 'HB-'||d.id END";
     private const string AdoptedProject="json_extract(spec,'$.PublishedBoard')=1 AND json_extract(spec,'$.Project')=$p0";
     private const string ProjectMatch = $"""
         ((id=substr($p0,4) AND ('HB-'||id)=$p0 AND COALESCE(json_extract(spec,'$.PublishedBoard'),0)=0)
