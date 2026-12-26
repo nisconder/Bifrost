@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using ModelContextProtocol.Client;
 using static HarnessBridge.Checks.ProjectCheck;
 
@@ -19,8 +20,42 @@ internal static class WorkspaceRoutingCheck
         await AntigravityWorkspaceHook.ObserveAsync(input,data,user);
     }
 
+    private static async Task WorkspaceIdle(string data)
+    {
+        string chat=Id(),unknown=Id(),profile=Path.Combine(data,"profile"),folder=Path.Combine(data,"source");
+        async Task ObserveState(string id,bool idle,string[]? paths=null,string surface="antigravity")
+        {
+            var json=JsonSerializer.SerializeToUtf8Bytes(new {conversationId=id,terminationReason="model_stop",fullyIdle=idle,
+                transcriptPath=Path.Combine(profile,".gemini",surface,"brain",id,".system_generated","logs","transcript.jsonl"),workspacePaths=paths});
+            using var input=new MemoryStream(json);
+            await AntigravityWorkspaceHook.ObserveAsync(input,data,profile);
+        }
+        await ObserveState(unknown,true);
+        Check(!Directory.Exists(data),"empty idle observation created a catalog");
+        var catalog=new DispatchCatalog(data);
+        var draft=catalog.SaveDraft("idle","lead","plan","context",[new("step","worker","run","ok")],[new("worker",chat)],null,null);
+        catalog.PublishApproved(catalog.Approve(draft.DraftId,1));
+        await ObserveState(chat,true,[folder,folder]);
+        using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=Path.Combine(data,"dispatch.sqlite")}.ToString());
+        db.Open();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT group_concat(chat) FROM idle_chats";
+        Check(cmd.ExecuteScalar() is DBNull && catalog.ReportedFolders(chat)?.Single()==folder,"unattempted chat became idle or reported duplicate paths");
+        catalog.MarkSend(catalog.Claim()!,"sent",null);
+        await ObserveState(chat,true,[folder]);
+        await ObserveState(unknown,true);
+        await ObserveState(chat,false,[],"antigravity-cli");
+        Check(Equals(cmd.ExecuteScalar(),chat) && catalog.ReportedFolders(chat)?.Single()==folder,"idle receipt crossed chat or surface");
+        await ObserveState(chat,false,["relative",folder]);
+        Check(cmd.ExecuteScalar() is DBNull && catalog.ReportedFolders(chat)?.Single()==folder,"invalid path replaced a report or busy state was lost");
+        await ObserveState(chat,true,[]);
+        Check(Equals(cmd.ExecuteScalar(),chat) && catalog.ReportedFolders(chat) is [],"empty path receipt must replace prior paths");
+        Console.WriteLine("PASS native idle and workspace observations, app-only identity, chat isolation, missing/invalid/empty path reports.");
+    }
+
     internal static async Task Run(string root,string exe,CancellationToken ct)
     {
+        await WorkspaceIdle(Path.Combine(root,"workspace-idle"));
         string data=Path.Combine(root,"routing-data"),user=Path.Combine(root,"profile"),folder=Path.Combine(root,"Web 工程");
         string old=Path.Combine(root,"旧工程"),other=Path.Combine(root,"另一个工程"),created=Id();
         var fresh=(TargetChoice)PlanDispatch.ReadWorkspace(data,"targets",folder,"builder");
