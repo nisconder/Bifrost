@@ -36,12 +36,12 @@ internal sealed partial class ProjectStore
         """;
 
     private sealed record TaskRow(WorkItem Task,string CreatedBy,string State,string? Result,TaskEvidence? Evidence,bool Blocked);
-    private sealed record Milestone(string Task,string Kind,WorkMoment At);
+    private sealed record Milestone(string Task,string Kind,WorkMoment At,string? Author);
 
     // Mutations and claims read just the selected rows. Only board views and handoffs need the history.
-    private static List<TaskRow> TaskRows(SqliteTransaction tx,string filter,string? key=null,bool initial=false)
+    private static List<TaskRow> TaskRows(SqliteTransaction tx,string filter,string? key=null,bool initial=false,bool hasEvidence=true)
     {
-        string evidence = key is not null || HasSchema(tx,"delivery_evidence") ? """
+        string evidence = hasEvidence ? """
             (SELECT data FROM delivery_evidence d JOIN events e USING(seq) WHERE t.state='done' AND e.task=t.id AND e.kind='completed')
             """ : "NULL";
         return Select(tx,$"""
@@ -62,13 +62,29 @@ internal sealed partial class ProjectStore
         return row;
     }
 
-    private static List<WorkStatus> WorkResults(SqliteTransaction tx,TaskRow? current=null,Dictionary<string,long>? open=null)
+    private static (List<WorkStatus> Tasks,List<Milestone> Events) WorkResults(SqliteTransaction tx,
+        TaskRow? current=null,Dictionary<string,long>? open=null,Dictionary<string,bool>? schema=null)
     {
-        var tasks=current is null ? TaskRows(tx,"ORDER BY rowid") : [current with { State="running" }];
+        bool Has(string name)=>schema?.ContainsKey(name)??true;
+        var tasks=current is null ? TaskRows(tx,"ORDER BY rowid",hasEvidence:Has("delivery_evidence")) : [current with { State="running" }];
         if (current?.Task.DependsOn is { Length:>0 })
             tasks.AddRange(TaskRows(tx,"WHERE id IN (SELECT needs FROM deps WHERE task=$p0) ORDER BY id",current.Task.Id));
-        var history=Milestones(tx,current?.Task.Id,tasks);
-        return tasks.ConvertAll(t=>
+        var id=current?.Task.Id;
+        // The parents' own prerequisites can set their ready time, even though they are not part of this packet.
+        var deps=id is null || tasks.Count==1 ? [] : tasks.SelectMany(t=>t.Task.DependsOn!).Distinct().ToArray();
+        bool reviews=Has("task_reviews"),clock=schema?.GetValueOrDefault("event_clock")??true;
+        string filter=id is null?"e.task IS NOT NULL":deps.Length==0?"e.task=$p0":"e.task IN (SELECT value FROM json_each($p0))";
+        var milestones=Select(tx,$"""
+            SELECT e.task,{(reviews?"CASE WHEN r.request IS NOT NULL THEN 'review' ELSE e.kind END":"e.kind")},e.seq,{(clock?"c.at":"NULL")},
+                CASE WHEN e.kind='completed' THEN e.actor END
+            FROM events e {(reviews?"LEFT JOIN task_reviews r ON r.request=e.seq":"")} {(clock?"LEFT JOIN event_clock c ON c.seq=e.seq":"")}
+            WHERE {filter} AND (e.kind IN ('assigned','claimed','completed','previous_delivery') {(reviews?"OR r.request IS NOT NULL":"")})
+            ORDER BY e.seq
+            """,r=>new Milestone(r.GetString(0),r.GetString(1),new(r.GetInt64(2),r[3] is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms):null),Optional(r,4)),
+            id is null?[]:[deps.Length==0?id:JsonSerializer.Serialize(deps.Append(id))]);
+
+        var history=milestones.ToLookup(e=>e.Task);
+        WorkStatus Describe(TaskRow t)
         {
             var events=history[t.Task.Id];
             long since=events.LastOrDefault(e=>e.Kind=="review")?.At.Event??0;
@@ -79,24 +95,9 @@ internal sealed partial class ProjectStore
                 .Concat(t.Task.DependsOn!.SelectMany(parent=>history[parent]).Where(e=>e.Kind is "completed" or "previous_delivery"))
                 .Where(e=>claim is null || e.At.Event<claim.Event).MaxBy(e=>e.At.Event)?.At;
             var complete=events.LastOrDefault(e=>e.Kind=="completed")?.At;
-            return new WorkStatus(t.Task,t.CreatedBy,t.State,t.Result,t.Evidence,new(ready,claim,complete));
-        });
-    }
-
-    private static ILookup<string,Milestone> Milestones(SqliteTransaction tx,string? id,List<TaskRow> tasks)
-    {
-        // The parents' own prerequisites can set their ready time, even though they are not part of this packet.
-        var deps=id is null || tasks.Count==1 ? [] : tasks.SelectMany(t=>t.Task.DependsOn!).Distinct().ToArray();
-        bool reviews=id is not null || HasSchema(tx,"task_reviews");
-        bool clock=id is not null || HasRow(tx,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_clock'");
-        string filter=id is null?"e.task IS NOT NULL":deps.Length==0?"e.task=$p0":"e.task IN (SELECT value FROM json_each($p0))";
-        return Select(tx,$"""
-            SELECT e.task,{(reviews?"CASE WHEN r.request IS NOT NULL THEN 'review' ELSE e.kind END":"e.kind")},e.seq,{(clock?"c.at":"NULL")}
-            FROM events e {(reviews?"LEFT JOIN task_reviews r ON r.request=e.seq":"")} {(clock?"LEFT JOIN event_clock c ON c.seq=e.seq":"")}
-            WHERE {filter} AND (e.kind IN ('assigned','claimed','completed','previous_delivery') {(reviews?"OR r.request IS NOT NULL":"")})
-            ORDER BY e.seq
-            """,r=>new Milestone(r.GetString(0),r.GetString(1),new(r.GetInt64(2),r[3] is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms):null)),
-            id is null?[]:[deps.Length==0?id:JsonSerializer.Serialize(deps.Append(id))]).ToLookup(e=>e.Task);
+            return new(t.Task,t.CreatedBy,t.State,t.Result,t.Evidence,new(ready,claim,complete));
+        }
+        return (tasks.ConvertAll(Describe),milestones);
     }
 
     private static List<ProjectEvent> Notes(SqliteTransaction tx) =>
@@ -120,12 +121,11 @@ internal sealed partial class ProjectStore
         """,owner)!);
     internal (List<WorkStatus>,OriginalHandoff,RunActivity) DispatchWork(DraftContent approved) => Read(tx =>
     {
-        var (work,activity)=BoardView(tx,approved.Coordinator);
+        var (work,activity,events)=BoardView(tx,approved.Coordinator);
         var byId=work.ToDictionary(w=>w.Task.Id);
         var hosts=approved.Targets.ToLookup(t=>t.Agent,t=>t.Host);
         var members=activity.Members.ToDictionary(m=>m.Name,m=>m.Host);
-        var completed=Select(tx,"SELECT task,actor,seq FROM events WHERE kind='completed' ORDER BY seq",
-            r=>new { Task=r.GetString(0), Actor=r.GetString(1), Seq=r.GetInt64(2) }).ToDictionary(e=>e.Task);
+        var completed=events.Where(e=>e.Author is not null).ToDictionary(e=>e.Task);
         OwnerSubmission Submission(WorkItem item, bool original)
         {
             var delivery=completed.GetValueOrDefault(item.Id);
@@ -133,7 +133,7 @@ internal sealed partial class ProjectStore
             string host=owner==approved.Coordinator ? approved.CoordinatorHost : original ? hosts[owner].Single()
                 : hosts[owner].FirstOrDefault() ?? members.GetValueOrDefault(owner,"unbound");
             return new(item.Id,owner,host,byId.GetValueOrDefault(item.Id)?.State ?? "missing",
-                delivery?.Actor,delivery is null?null:members.GetValueOrDefault(delivery.Actor),delivery?.Seq);
+                delivery?.Author,delivery?.Author is {} author?members.GetValueOrDefault(author):null,delivery?.At.Event);
         }
         var extra = work.Select(w => w.Task.Id).Except(approved.Tasks.Select(t => t.Id)).ToArray();
         var handoff = new OriginalHandoff(approved.Tasks.Select(t => Submission(t,true)).ToList(), extra) {
@@ -144,7 +144,7 @@ internal sealed partial class ProjectStore
 
     internal ProjectView Snapshot(string actor) => Read(tx =>
     {
-        var (tasks,activity)=BoardView(tx,actor);
+        var (tasks,activity,_)=BoardView(tx,actor);
         return new ProjectView(Plan(tx),Revision(tx),activity.Members,tasks,Notes(tx),
             activity.Questions.Select(q=>q.Question).ToList(),activity);
     });
@@ -316,7 +316,7 @@ internal sealed partial class ProjectStore
                 Execute(tx,"UPDATE tasks SET state='running' WHERE id=$p0",id);
                 high=Event(tx,"claimed",actor,actor,id,null,"running");
             }
-            var work = WorkResults(tx,next);
+            var work=WorkResults(tx,next).Tasks;
             packet = new(work[0],RequirePlan(tx),Notes(tx),work[1..],
                 Select(tx,$"SELECT {QuestionFields} FROM questions WHERE task=$p0 ORDER BY rowid",ReadQuestion,id))
                 { Rework=LatestReview(tx,id) };

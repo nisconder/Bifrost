@@ -42,10 +42,12 @@ internal sealed partial class ProjectStore
     internal static List<AgentRole> Members(SqliteTransaction tx) =>
         Select(tx,"SELECT name,host FROM members ORDER BY name",r=>new AgentRole(r.GetString(0),r.GetString(1)));
 
-    private static (List<WorkStatus>,RunActivity) BoardView(SqliteTransaction tx,string lead)
+    private static (List<WorkStatus>,RunActivity,List<Milestone>) BoardView(SqliteTransaction tx,string lead)
     {
         var open=new Dictionary<string,long>();
-        var tasks=WorkResults(tx,open:open);
+        var schema=Select(tx,"SELECT name,MAX(type='table') FROM sqlite_master WHERE name IN ('task_reviews','delivery_evidence','event_clock') GROUP BY name",
+            r=>(r.GetString(0),r.GetBoolean(1))).ToDictionary();
+        var (tasks,events)=WorkResults(tx,schema:schema,open:open);
         var members=Members(tx);
         var questions=Select(tx,"""
             SELECT q.id,q.task,q.asker,q.recipient,q.question,q.answer,asked.seq,reply.seq,
@@ -62,20 +64,20 @@ internal sealed partial class ProjectStore
             ORDER BY seq DESC LIMIT 32
             """,ReadEvent,lead);
         messages.Reverse();
-        bool hasEvidence=HasSchema(tx,"delivery_evidence");
+        bool hasEvidence=schema.ContainsKey("delivery_evidence");
         var evidence=!hasEvidence ? [] : Select(tx,"""
                 SELECT e.seq,e.task,e.actor,m.host,e.kind,d.data FROM delivery_evidence d JOIN events e ON e.seq=d.seq
                 JOIN members m ON m.name=e.actor
                 WHERE e.recipient IS NULL OR e.recipient=$p0 OR e.actor=$p0 ORDER BY e.seq
                 """,r=>new HandoffEvent(r.GetInt64(0),r.GetString(1),r.GetString(2),r.GetString(3),
                     r.GetString(4) is "completed" or "previous_delivery"?"work_finish":"project_send",ReadEvidence(r,5)!),lead);
-        string stamp=HasSchema(tx,"event_clock")?"(SELECT at FROM event_clock WHERE seq=e.seq)":"NULL";
+        string stamp=schema.ContainsKey("event_clock")?"(SELECT at FROM event_clock WHERE seq=e.seq)":"NULL";
         var actions=Select(tx,$"""
             SELECT e.task,e.actor,e.kind,e.seq,{stamp},substr(e.body,1,220) FROM events e JOIN
               (SELECT task,MAX(seq) AS seq FROM events WHERE task IS NOT NULL AND (recipient IS NULL OR recipient=$p0 OR actor=$p0
                 OR kind IN ('assigned','claimed','completed')) GROUP BY task) last ON e.seq=last.seq
             """,ReadAction,lead);
-        var history=!HasSchema(tx,"task_reviews") ? [] : Select(tx,$"""
+        var history=!schema.ContainsKey("task_reviews") ? [] : Select(tx,$"""
                 SELECT e.task,e.seq,e.actor,e.body,{(hasEvidence?"(SELECT data FROM delivery_evidence WHERE seq=e.seq)":"NULL")},r.request,msg.body FROM events e
                 LEFT JOIN task_reviews r ON r.completion=e.seq
                 LEFT JOIN events msg ON msg.seq=r.request WHERE e.kind IN ('completed','previous_delivery')
@@ -85,6 +87,6 @@ internal sealed partial class ProjectStore
                     r.IsDBNull(5)?null:new(r.GetInt64(1),r.GetInt64(5),r.GetString(6))));
         var pending=evidence.Where(e=>e.Evidence.FinishPermissionDenied &&
             open.TryGetValue(e.TaskId,out long since) && e.Sequence>since).Select(e=>e.TaskId).Distinct().ToArray();
-        return (tasks,new(members,questions,messages,evidence,pending) {LastActions=actions,Revisions=history});
+        return (tasks,new(members,questions,messages,evidence,pending) {LastActions=actions,Revisions=history},events);
     }
 }
