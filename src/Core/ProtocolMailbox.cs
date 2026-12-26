@@ -27,11 +27,9 @@ internal sealed class ProtocolMailbox(MailStore store, Action<BridgeMessage> cha
         return new SendMessageResponse { Task = ToTask(saved, request.Configuration?.HistoryLength) };
     }
 
-    public Task<AgentTask> GetTaskAsync(GetTaskRequest request, A2ARequestContext? unused, CancellationToken cancellationToken = default)
-    {
-        var row = store.IncomingTask(request.Id) ?? throw new A2AException("找不到该任务。", A2AErrorCode.TaskNotFound);
-        return Task.FromResult(ToTask(row, request.HistoryLength));
-    }
+    public Task<AgentTask> GetTaskAsync(GetTaskRequest request, A2ARequestContext? unused, CancellationToken cancellationToken = default) =>
+        Task.FromResult(ToTask(store.IncomingTask(request.Id) ?? throw new A2AException("找不到该任务。", A2AErrorCode.TaskNotFound),
+            request.HistoryLength));
 
     public Task<ListTasksResponse> ListTasksAsync(ListTasksRequest request, A2ARequestContext? unused, CancellationToken cancellationToken = default)
     {
@@ -40,31 +38,26 @@ internal sealed class ProtocolMailbox(MailStore store, Action<BridgeMessage> cha
         if (size is < 1 or > 100 || request.HistoryLength < 0 ||
             (!string.IsNullOrEmpty(request.PageToken) && (!int.TryParse(request.PageToken, out offset) || offset < 0)))
             throw new A2AException("分页参数无效。", A2AErrorCode.InvalidParams);
-        if (request.Status is not (null or TaskState.Submitted or TaskState.Completed))
-            return Task.FromResult(new ListTasksResponse { Tasks = [], PageSize = size, TotalSize = 0, NextPageToken = "" });
-        bool? replied = request.Status is null ? null : request.Status == TaskState.Completed;
-        var (rows, total) = store.IncomingPage(request.ContextId, replied, request.StatusTimestampAfter, offset, size);
-        var page = rows.Select(row => ToTask(row, request.HistoryLength, request.IncludeArtifacts == true)).ToList();
-        var next = offset + (long)page.Count;
-        return Task.FromResult(new ListTasksResponse { Tasks = page, PageSize = size, TotalSize = total,
-            NextPageToken = next < total ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : "" });
+        var (rows, total) = request.Status is null or TaskState.Submitted or TaskState.Completed
+            ? store.IncomingPage(request.ContextId, request.Status is null ? null : request.Status == TaskState.Completed,
+                request.StatusTimestampAfter, offset, size) : ([], 0);
+        long next = (long)offset + rows.Count;
+        return Task.FromResult(new ListTasksResponse {
+            Tasks = rows.ConvertAll(row => ToTask(row, request.HistoryLength, request.IncludeArtifacts == true)),
+            PageSize = size, TotalSize = total, NextPageToken = next < total ? next.ToString(System.Globalization.CultureInfo.InvariantCulture) : ""
+        });
     }
 
-    private static AgentTask ToTask(BridgeMessage record, int? historyLength, bool includeArtifacts = true)
+    private static AgentTask ToTask(BridgeMessage row, int? historyLength, bool includeArtifacts = true) => new()
     {
-        var task = new AgentTask
-        {
-            Id = record.TaskId!, ContextId = record.ContextId,
-            Status = new A2A.TaskStatus { State = record.Reply is null ? TaskState.Submitted : TaskState.Completed,
-                Timestamp = DateTimeOffset.Parse(record.Updated, System.Globalization.CultureInfo.InvariantCulture) }
-        };
-        if (historyLength != 0)
-            task.History = [new Message { MessageId = record.MessageId, TaskId = task.Id, ContextId = task.ContextId,
-                Role = Role.User, Parts = [Part.FromText(record.Body)] }];
-        if (includeArtifacts && record.Reply is not null)
-            task.Artifacts = [new Artifact { ArtifactId = task.Id + "-reply", Name = "reply", Parts = [Part.FromText(record.Reply)] }];
-        return task;
-    }
+        Id = row.TaskId!, ContextId = row.ContextId,
+        Status = new A2A.TaskStatus { State = row.Reply is null ? TaskState.Submitted : TaskState.Completed,
+            Timestamp = DateTimeOffset.Parse(row.Updated, System.Globalization.CultureInfo.InvariantCulture) },
+        History = historyLength == 0 ? null : [new Message { MessageId = row.MessageId, TaskId = row.TaskId,
+            ContextId = row.ContextId, Role = Role.User, Parts = [Part.FromText(row.Body)] }],
+        Artifacts = includeArtifacts && row.Reply is not null
+            ? [new Artifact { ArtifactId = row.TaskId + "-reply", Name = "reply", Parts = [Part.FromText(row.Reply)] }] : null
+    };
 
     public Task<AgentTask> CancelTaskAsync(CancelTaskRequest r, A2ARequestContext? ctx, CancellationToken ct = default)
         => throw new A2AException("已投递的信件无法撤回。", store.IncomingTask(r.Id) is null ? A2AErrorCode.TaskNotFound : A2AErrorCode.TaskNotCancelable);
