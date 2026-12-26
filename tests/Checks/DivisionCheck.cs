@@ -14,6 +14,18 @@ internal static class DivisionCheck
 
     private static void CheckIntegrationPaths()
     {
+        var single=new PlannedTask("e\u0301","owner","do","checked");
+        var legacy=WorkDivision.ForDraft([single],null,"lead",out var early);
+        Check(early is null && legacy is [{ Id:"e\u0301",Instruction:"do",DependsOn:null }],
+            "legacy drafts must keep raw work until publication");
+        var delegated=WorkDivision.ForDraft([single],"delegated","lead",out var previewOne);
+        Check(previewOne?.Tasks is [{ Id:"é",Kind:"produce",Deliverable:"checked",Instruction:"do",DependsOn:[] }] &&
+            delegated is [{ Id:"é",Instruction:"do\n\n交付物：checked",DependsOn:[] }] && single.Deliverable is null,
+            "single-task defaults or the normalized work instruction changed");
+        var explicitTask=single with { Deliverable="file",Kind="verify" };
+        Check(WorkDivision.ForDraft([explicitTask],null,"lead") is [{ Instruction:"do\n\n交付物：file" }],
+            "explicit delivery was dropped or added twice");
+
         PlannedTask Row(string id,string owner,string kind,params string[] needs) =>
             new(id,owner,"work","check",needs,"artifact",kind);
         // A dependency can precede its producer in the input. Only the last hop crosses ownership.
@@ -29,6 +41,11 @@ internal static class DivisionCheck
         Check(preview.Handoffs is [{FromTask:"peer",ToTask:"build"}] &&
             preview.ReadyAtStart.SequenceEqual(["peer","own"]) && preview.Tasks[1].DependsOn is ["build"],
             "transitive ownership, task order or duplicate dependencies changed");
+        var published=WorkDivision.ForDraft(rows,null,"lead",out var joint);
+        Check(joint?.Collaboration=="joint" && published[1].DependsOn is ["build"] &&
+            published.Select(t=>t.Id).SequenceEqual(rows.Select(t=>t.Id)) &&
+            published.All(t=>t.Instruction=="work\n\n交付物：artifact") && rows[1].DependsOn is ["build","build"],
+            "preview and draft disagree or caller input changed");
         rows[2]=rows[2] with {DependsOn=[]};
         try { WorkDivision.Preview(rows); throw new InvalidOperationException("unrelated peer accepted as an integration input"); }
         catch (ArgumentException e) when (e.Message.Contains("上游交付")) { }
