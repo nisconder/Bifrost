@@ -21,7 +21,7 @@ public partial class PanelWindow : Window
     {
         public string Caption=>Task+"   ·   "+Asked;
     }
-    private static readonly HostOption[] Hosts=[new("codex","Codex"),new("antigravity","Antigravity"),new("pi","Pi Agent"),new("grok-build","Grok 桌面")];
+    private static readonly HostOption[] Hosts=RunView.Hosts.Select(h=>new HostOption(h.Key,h.Value.Name)).ToArray();
     private readonly Dictionary<(string,string),string> inspected=[];
     private ProjectPanel panel;
     private RunView? view;

@@ -9,10 +9,8 @@ public sealed class AgentMark : FrameworkElement
     public static readonly DependencyProperty HostProperty = Ink.Property<AgentMark>(nameof(Host),"");
     public string Host { get => (string)GetValue(HostProperty); set => SetValue(HostProperty, value); }
 
-    private static readonly ImageSource Codex = Load("codex.png");
-    private static readonly ImageSource Antigravity = Load("antigravity.png");
-    private static readonly ImageSource Pi = Load("pi.svg");
-    private static readonly ImageSource Grok = Load("grok.svg");
+    private static readonly Dictionary<string,(ImageSource Image,double Scale)> Marks=
+        RunView.Hosts.ToDictionary(h=>h.Key,h=>(Load(h.Value.Asset),h.Value.Scale));
     private static readonly Pen Rim;
     static AgentMark() => Rim=Ink.Frozen(new Pen(Ink.Brush("#DFE4ED"),1));
 
@@ -31,15 +29,10 @@ public sealed class AgentMark : FrameworkElement
 
         // Pi and Grok contain only filled paths. Keep their original geometry and colors.
         var svg = XElement.Load(stream);
-        var group = new DrawingGroup();
-        foreach (var element in svg.Elements(svg.Name.Namespace + "path"))
-        {
-            var fill = element.Attribute("fill")!.Value;
-            var brush = fill == "currentColor" ? Brushes.Black : Ink.Brush(fill);
-            var shape = Geometry.Parse("F1 " + element.Attribute("d")!.Value);
-            group.Children.Add(new GeometryDrawing(brush, null, shape));
-        }
-        return Ink.Frozen(new DrawingImage(group));
+        var shapes=from path in svg.Elements(svg.Name.Namespace+"path")
+                   let fill=path.Attribute("fill")!.Value
+                   select new GeometryDrawing(fill=="currentColor"?Brushes.Black:Ink.Brush(fill),null,Geometry.Parse("F1 "+path.Attribute("d")!.Value));
+        return Ink.Frozen(new DrawingImage(new DrawingGroup {Children=new(shapes)}));
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -51,14 +44,7 @@ public sealed class AgentMark : FrameworkElement
         dc.DrawRoundedRectangle(Brushes.White, null, plate, size * .24, size * .24);
 
         // The two PNGs include their own margins. DrawingImage uses the ink bounds.
-        var (logo, scale) = Host switch
-        {
-            "codex" => (Codex, 1d),
-            "antigravity" => (Antigravity, 1d),
-            "pi" => (Pi, .67),
-            "grok-build" => (Grok, .72),
-            _ => (null, 0d)
-        };
+        var (logo, scale) = Marks.GetValueOrDefault(Host??"");
         if (logo is null)
         {
             // Unassigned or unrecognized host.

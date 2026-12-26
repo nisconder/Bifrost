@@ -60,7 +60,15 @@ internal sealed class RunView(PlanProgress p)
     internal static string[] TargetHosts(PlanProgress? plan) =>
         plan?.Deliveries.Select(d=>d.Host).Concat(plan.Proposal?.Targets.Select(t=>t.Host)??[]).Distinct().ToArray()??[];
 
-    internal static string Host(string? id)=>id switch {"pi"=>"Pi Agent","grok-build"=>"Grok 桌面","codex"=>"Codex","antigravity"=>"Antigravity",null=>"",_=>id};
+    // Picker order, captions and artwork all refer to the same bundled hosts.
+    internal static readonly Dictionary<string,(string Name,string Asset,double Scale)> Hosts=new()
+    {
+        ["codex"]=("Codex","codex.png",1),
+        ["antigravity"]=("Antigravity","antigravity.png",1),
+        ["pi"]=("Pi Agent","pi.svg",.67),
+        ["grok-build"]=("Grok 桌面","grok.svg",.72)
+    };
+    internal static string Host(string? id)=>Hosts.TryGetValue(id??"",out var host)?host.Name:id??"";
     private readonly Dictionary<string,OwnerSubmission> owners=p.OriginalHandoff is {} handoff
         ?handoff.Tasks.Concat(handoff.AdditionalSubmissions).ToDictionary(t=>t.TaskId):[];
     private static bool Verified(OwnerSubmission receipt,long? submitted)=>receipt.State=="done" &&
