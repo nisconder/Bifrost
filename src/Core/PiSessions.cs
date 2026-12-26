@@ -45,7 +45,6 @@ internal sealed class PiSessions : SqliteStore
     private const string FileName = "pi-sessions.sqlite";
     private const int LiveMs = 15000;
     private const int LaunchMs = 45000;
-    private const string Columns = "chat,state,seen,model,effort,issue";
 
     internal PiSessions(string root, bool readOnly = false) : base(root, FileName, readOnly)
     {
@@ -91,28 +90,28 @@ internal sealed class PiSessions : SqliteStore
             Optional(row,3),Optional(row,4),Optional(row,5));
     }
 
-    private static List<PiRoute> InFolder(SqliteTransaction tx,string folder) => !HasSchema(tx,"sessions") ? [] :
-        Select(tx,"SELECT "+Columns+" FROM sessions WHERE folder=$p0 ORDER BY seen DESC",Decode,Folder(folder));
+    private static List<PiRoute> Sessions(SqliteTransaction tx,string folder,string? chat=null) =>
+        !HasSchema(tx,"sessions") ? [] : Select(tx,"SELECT chat,state,seen,model,effort,issue FROM sessions WHERE folder=$p0 "+
+            (chat is null ? "ORDER BY seen DESC" : "AND chat=$p1"),Decode,chat is null ? [Folder(folder)] : [Folder(folder),chat]);
 
     internal static TargetChoice Target(string root, string folder, string agent, string? requested = null)
     {
         folder = DispatchCatalog.Folder(folder);
         RejectInputIf(!Directory.Exists(folder), "Pi 需要发起方已打开且存在的工程目录。");
         string dedicated = DedicatedId(root, folder, agent);
-        var sessions = Reader(root)?.Read(tx=>InFolder(tx,folder)) ?? [];
-        var live = sessions.Where(s => s.Online).ToList();
+        var (sessions,settings)=Reader(root)?.Read(tx=>(Sessions(tx,folder),Preferences.Load(tx,folder))) ?? ([],InferenceSettings.Inherit);
         var selected = sessions.FirstOrDefault(s => s.Chat == (requested ?? dedicated));
         RejectInputIf(requested is not null && requested != dedicated && selected is null, "Pi 会话未在此工作目录登记。");
-        if (requested is null && selected?.Online!=true && live.Count==1) selected=live[0];
-        var route = (selected ?? new PiRoute("offline", dedicated)) with {Workspace=folder,Preferences=Settings(root,folder)};
-        var candidates = live.Select(s => new WorkspaceChat(s.Chat, s.LastSeen!.Value, "Pi · " + s.Chat, s.Model, s.Effort)).ToList();
-        string reason = route.Online ? "pi_active_session" : selected is null ? "pi_dedicated_session" : "pi_bound_session";
-        return new TargetChoice(new ChatTarget(agent, route.Chat, Host: "pi"), reason, candidates,
-            route.Chat == dedicated ? Path.GetFileName(folder) + " · Pi" : null) { Pi = route };
+        var candidates=sessions.Where(s=>s.Online).Select(s=>new WorkspaceChat(s.Chat,s.LastSeen!.Value,"Pi · "+s.Chat,s.Model,s.Effort)).ToList();
+        if (requested is null && selected?.Online!=true && candidates.Count==1) selected=sessions.First(s=>s.Online);
+        string reason = selected?.Online==true ? "pi_active_session" : selected is null ? "pi_dedicated_session" : "pi_bound_session";
+        selected??=new("offline",dedicated);
+        return new(new(agent,selected.Chat,Host:"pi"),reason,candidates,selected.Chat==dedicated?Path.GetFileName(folder)+" · Pi":null)
+            { Pi=selected with {Workspace=folder,Preferences=settings} };
     }
 
     internal static bool Online(string root,string folder,string chat) =>
-        Reader(root)?.Read(tx=>InFolder(tx,folder).Any(s=>s.Chat==chat && s.Online))==true;
+        Reader(root)?.Read(tx=>Sessions(tx,folder,chat).SingleOrDefault()?.Online)==true;
 
     internal static bool Owns(string root,PiConnection link) => Reader(root)?.Read(tx=>HasRow(tx,"""
             SELECT 1 FROM sessions WHERE folder=$p0 AND chat=$p1 AND instance=$p2 AND seen>=$p3
@@ -163,13 +162,10 @@ internal sealed class PiSessions : SqliteStore
         Scalar(tx,"SELECT choices FROM model_lists WHERE folder=$p0 ORDER BY at DESC LIMIT 1",Folder(workspace)) is string json
             ? JsonSerializer.Deserialize<List<PiModel>>(json) : null) ?? [];
 
-    internal static InferenceSettings Settings(string root,string workspace) => Reader(root)?.Read(tx=>
-        !HasSchema(tx,"preferences") ? null : Select(tx,"SELECT model,effort FROM preferences WHERE folder=$p0",
-            InferenceSettings.Read,Folder(workspace)).SingleOrDefault()) ?? InferenceSettings.Inherit;
-
-    internal void SaveSettings(string folder,InferenceSettings value) => Write(tx=>
-        value==InferenceSettings.Inherit ? Execute(tx,"DELETE FROM preferences WHERE folder=$p0",Folder(folder)) :
-        Execute(tx,"INSERT OR REPLACE INTO preferences VALUES($p0,$p1,$p2)",Folder(folder),value.Model,value.Effort));
+    private static readonly InferenceTable Preferences=new("preferences","folder");
+    internal static InferenceSettings Settings(string root,string workspace) =>
+        Reader(root)?.Read(tx=>Preferences.Load(tx,workspace)) ?? InferenceSettings.Inherit;
+    internal void SaveSettings(string folder,InferenceSettings value) => Write(tx=>Preferences.Save(tx,Folder(folder),value));
 
     private const string NoticeKey="origin=$p0 AND draft=$p1 AND agent=$p2 AND signal=$p3 AND task=$p4";
     internal void Refused(PiNotice notice,string? reason) => Write(
@@ -223,7 +219,7 @@ internal sealed class PiSessions : SqliteStore
         // The lease, acceptance and any refusal must come from a single read-only snapshot.
         return db.Read(tx=>
         {
-            var route=InFolder(tx,folder).FirstOrDefault(s=>s.Chat==chat) ?? new PiRoute("offline",chat);
+            var route=Sessions(tx,folder,chat).SingleOrDefault() ?? new PiRoute("offline",chat);
             string column=HasColumn(tx,"notices","workspace")?"workspace":"NULL";
             var receipts=!HasSchema(tx,"notices") ? [] : Select(tx,$"""
                 SELECT task,signal,at,model,effort,issue,{column} FROM notices
@@ -238,7 +234,7 @@ internal sealed class PiSessions : SqliteStore
             var ready=own.ToDictionary(t=>t.Task.Id,t=>t.Timing?.Ready?.Event??long.MaxValue);
             var latest=receipts.Where(r=>ready.TryGetValue(r.Task,out var seq) && seq<=r.Signal)
                 .GroupBy(r=>r.Task).Where(g=>g.Key!=active?.Task.Id || g.First().Signal>=boundary)
-                .ToDictionary(g=>g.Key,g=>g.First() with { FirstAt=g.Skip(1).LastOrDefault()?.At });
+                .ToDictionary(g=>g.Key,g=>g.First() with { FirstAt=g.Count()>1?g.Last().At:null });
             var receipt=active is null?receipts.FirstOrDefault():latest.GetValueOrDefault(active.Task.Id);
             string? refusal=active is null || !HasSchema(tx,"refusals") ? null : Scalar(tx,"""
                     SELECT reason FROM refusals WHERE origin=$p0 AND draft=$p1 AND agent=$p2 AND task=$p3

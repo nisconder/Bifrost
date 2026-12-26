@@ -4,8 +4,6 @@ public sealed record InferenceSettings(string? Model,string? Effort)
 {
     public static readonly InferenceSettings Inherit = new(null,null);
 
-    internal static InferenceSettings Read(SqliteDataReader r) => new(SqliteStore.Optional(r,0),SqliteStore.Optional(r,1));
-
     internal static string? NormalizeModel(string value)
     {
         string model=value.Trim();
@@ -13,6 +11,19 @@ public sealed record InferenceSettings(string? Model,string? Effort)
         RejectInputIf(model.Length is 0 or >200 || model.Any(char.IsControl), "模型标识需为 1 至 200 个可显示字符。");
         return model;
     }
+}
+
+// The two databases keep their original table and key names. Only a panel choice persists.
+internal sealed class InferenceTable(string table,string key)
+{
+    internal InferenceSettings Load(SqliteTransaction tx,string folder) => !SqliteStore.HasSchema(tx,table)
+        ? InferenceSettings.Inherit : SqliteStore.Select(tx,$"SELECT model,effort FROM {table} WHERE {key}=$p0",
+            r=>new InferenceSettings(SqliteStore.Optional(r,0),SqliteStore.Optional(r,1)),
+            DispatchCatalog.FolderKey(DispatchCatalog.Folder(folder))).SingleOrDefault(InferenceSettings.Inherit);
+
+    internal int Save(SqliteTransaction tx,string folderKey,InferenceSettings value) => value==InferenceSettings.Inherit
+        ? SqliteStore.Execute(tx,$"DELETE FROM {table} WHERE {key}=$p0",folderKey)
+        : SqliteStore.Execute(tx,$"INSERT OR REPLACE INTO {table}({key},model,effort) VALUES($p0,$p1,$p2)",folderKey,value.Model,value.Effort);
 }
 
 public sealed record CodexModelChoice(string Id,string Model,string Name,string[] Efforts,bool IsDefault)
@@ -128,12 +139,8 @@ internal sealed partial class DispatchCatalog
             workspace is null?[]:[indexed?FolderKey(Folder(workspace)):Folder(workspace)]);
     });
 
-    private static InferenceSettings WorkspaceSettings(SqliteTransaction tx,string folder) =>
-        !HasSchema(tx,"workspace_inference") ? InferenceSettings.Inherit :
-        Select(tx,"SELECT model,effort FROM workspace_inference WHERE workspace=$p0",InferenceSettings.Read,FolderKey(Folder(folder)))
-            .SingleOrDefault() ?? InferenceSettings.Inherit;
-
-    internal InferenceSettings WorkspaceSettings(string folder) => Read(tx=>WorkspaceSettings(tx,folder));
+    private static readonly InferenceTable CodexPreferences=new("workspace_inference","workspace");
+    internal InferenceSettings WorkspaceSettings(string folder) => Read(tx=>CodexPreferences.Load(tx,folder));
 
     internal void SaveSettings(string workspace,InferenceSettings settings,PanelRun? pending) => Write(tx=>
     {
@@ -147,10 +154,7 @@ internal sealed partial class DispatchCatalog
                 Execute(tx,"UPDATE drafts SET spec=$p1,revision=revision+1 WHERE id=$p0",draft.DraftId,
                     JsonSerializer.Serialize(draft.Content with { Model=settings.Model,ReasoningEffort=settings.Effort }));
         }
-        if (settings==InferenceSettings.Inherit)
-            return Execute(tx,"DELETE FROM workspace_inference WHERE workspace=$p0",FolderKey(folder));
-        return Execute(tx,"INSERT OR REPLACE INTO workspace_inference(workspace,model,effort) VALUES($p0,$p1,$p2)",
-            FolderKey(folder),settings.Model,settings.Effort);
+        return CodexPreferences.Save(tx,FolderKey(folder),settings);
     });
 }
 

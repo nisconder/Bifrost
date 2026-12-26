@@ -45,7 +45,7 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
         return result;
     }
 
-    protected static bool HasSchema(SqliteTransaction tx, string name) =>
+    internal static bool HasSchema(SqliteTransaction tx, string name) =>
         HasRow(tx, "SELECT 1 FROM sqlite_master WHERE name=$p0", name);
 
     protected static bool HasColumn(SqliteTransaction tx, string table, string column) =>

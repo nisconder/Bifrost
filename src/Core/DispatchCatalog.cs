@@ -286,7 +286,7 @@ internal sealed partial class DispatchCatalog : SqliteStore
                 "workspaceAccess 可取 host-default，或给明确指定工程目录的 Codex 分工使用 workspace-write。");
             bool piOnly=pinned.All(t=>t.Host=="pi");
             var defaults=prior is not null ? new InferenceSettings(prior.Content.Model,prior.Content.ReasoningEffort)
-                : targetsCodex && folder is not null ? WorkspaceSettings(tx,folder)
+                : targetsCodex && folder is not null ? CodexPreferences.Load(tx,folder)
                 : piOnly && folder is not null ? PiSessions.Settings(root,folder) : InferenceSettings.Inherit;
             string? effort=reasoningEffort is null?defaults.Effort:NormalizeEffort(reasoningEffort);
             string? chosenModel=model is null?defaults.Model:InferenceSettings.NormalizeModel(model);
