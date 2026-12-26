@@ -49,7 +49,7 @@ internal sealed class PiSessions(string root,bool readOnly=false)
     private const int LiveMs = 15000;
     private const int LaunchMs = 45000;
 
-    private const string Schema = """
+    private const string Schema = Wal + """
         CREATE TABLE IF NOT EXISTS sessions(
             folder TEXT NOT NULL, chat TEXT NOT NULL, instance TEXT, state TEXT NOT NULL, seen INTEGER NOT NULL,
             model TEXT, effort TEXT, issue TEXT, PRIMARY KEY(folder,chat));

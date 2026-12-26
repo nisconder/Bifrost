@@ -80,7 +80,7 @@ internal sealed partial class DispatchCatalog(string dataRoot,bool readOnly=fals
     internal string Origin { get; }=origin;
     internal static string PeerFor(string origin) => origin=="codex" ? "antigravity" : "codex";
     internal string Peer => PeerFor(Origin);
-    private const string Schema = """
+    private const string Schema = Wal + """
         CREATE TABLE IF NOT EXISTS drafts(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, state TEXT NOT NULL,
             spec TEXT NOT NULL, created INTEGER NOT NULL);
         CREATE UNIQUE INDEX IF NOT EXISTS adopted_project ON drafts(json_extract(spec,'$.Project'))

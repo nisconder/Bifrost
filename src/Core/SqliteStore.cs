@@ -6,6 +6,7 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
         DataSource = path, DefaultTimeout = timeout,
         Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate
     }.ToString();
+    internal const string Wal="PRAGMA journal_mode=WAL; ";
     protected static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     // Let SQLite handle brief WAL writer contention before the provider's longer retry.
@@ -39,10 +40,12 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
     {
         using var db = new SqliteConnection(connectionString);
         db.Open();
-        using var cmd = db.CreateCommand();
-        ReadOnlySpan<string> setup=schema is null ? [pragmas] : [pragmas,"PRAGMA journal_mode=WAL",schema];
+        ReadOnlySpan<string> setup=schema is null ? [pragmas] : [pragmas,schema];
         foreach (string sql in setup)
         {
+            // Fast path for connection settings only. Let the provider retry locks and run each schema batch once.
+            if (sql==pragmas && SQLitePCL.raw.sqlite3_exec(db.Handle,sql)==0) continue;
+            using var cmd=db.CreateCommand();
             cmd.CommandText=sql;
             cmd.ExecuteNonQuery();
         }

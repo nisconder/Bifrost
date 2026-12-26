@@ -6,7 +6,7 @@ public sealed class MailStore(string path)
 {
     private const string Fields = "incoming, message_id, task_id, body, reply, state, created, context_id, updated";
     private static string NowUtc => DateTimeOffset.UtcNow.ToString("O");
-    private readonly SqliteStore store = new SqliteStore(path).Initialize("""
+    private readonly SqliteStore store = new SqliteStore(path).Initialize(Wal + """
             CREATE TABLE IF NOT EXISTS mail (
                 incoming INTEGER NOT NULL, message_id TEXT NOT NULL, task_id TEXT, body TEXT NOT NULL,
                 reply TEXT, state TEXT NOT NULL, created TEXT NOT NULL, context_id TEXT NOT NULL,

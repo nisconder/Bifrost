@@ -7,7 +7,7 @@ internal sealed partial class ProjectStore(string directory,bool readOnly=false)
     internal static ProjectStore OpenPublished(string directory,string missing) =>
         File.Exists(Path.Combine(directory,FileName)) ? new(directory,true) : throw new ArgumentException(missing);
 
-    private const string Schema = """
+    private const string Schema = Wal + """
         CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY, host TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
             ack INTEGER NOT NULL DEFAULT 0, port INTEGER, instance TEXT, wake_token TEXT);
         CREATE TABLE IF NOT EXISTS planned_hosts(name TEXT PRIMARY KEY,host TEXT NOT NULL);
