@@ -102,7 +102,7 @@ internal sealed partial class ProjectStore
 
     private static List<ProjectEvent> Notes(SqliteTransaction tx) =>
         Select(tx,$"SELECT {EventFields},{EventEvidence} FROM events WHERE kind='note' ORDER BY seq",ReadEvent);
-    private static long Revision(SqliteTransaction tx) => (long)Scalar(tx,"SELECT COALESCE(MAX(seq),0) FROM events")!;
+    private const string Revision="SELECT COALESCE(MAX(seq),0) FROM events";
     internal bool RecordNativeAction(string actor,string lead,string action)=>Write("""
         INSERT INTO events(kind,actor,recipient,task,body)
         SELECT 'native_action',$p0,$p1,id,$p2 FROM (SELECT MIN(id) AS id FROM tasks
@@ -145,7 +145,7 @@ internal sealed partial class ProjectStore
     internal ProjectView Snapshot(string actor) => Read(tx =>
     {
         var (tasks,activity,_)=BoardView(tx,actor);
-        return new ProjectView(Plan(tx),Revision(tx),activity.Members,tasks,Notes(tx),
+        return new ProjectView(Plan(tx),(long)Scalar(tx,Revision)!,activity.Members,tasks,Notes(tx),
             activity.Questions.Select(q=>q.Question).ToList(),activity);
     });
 
@@ -153,20 +153,15 @@ internal sealed partial class ProjectStore
         RejectInputIf(!HasRow(tx,"SELECT 1 FROM members WHERE name=$p0 UNION ALL SELECT 1 FROM tasks WHERE assignee=$p0 LIMIT 1",name),
             "收件人需要是已加入的成员或计划中已分工的负责人。");
 
-    internal long Send(string actor, string key, string text, string? recipient, string? task,TaskEvidence? evidence=null)
-    {
-        key = Name(key); Body(text);
-        if (recipient is not null) recipient = Name(recipient);
-        if (task is not null) task = Name(task);
-        var data=EvidenceJson(evidence,false);
-        return Write(tx =>
+    internal long Send(string actor, string key, string text, string? recipient, string? task,TaskEvidence? evidence=null) =>
+        WriteValidated((Name(key),Body(text),OptionalName(recipient),OptionalName(task),EvidenceJson(evidence,false)),(tx,message)=>
         {
+            var (key,text,recipient,task,data)=message;
             RequirePlan(tx);
             if (data is not null) CurrentTask(tx,task ?? throw new ArgumentException("原作者的交付记录需指定 taskId。"),actor);
             string kind = recipient is null ? "note" : "message";
-            var previous = Select(tx,$"SELECT {EventFields} FROM events WHERE actor=$p0 AND reference=$p1 AND kind IN ('note','message')",
-                ReadEvent,actor,key).SingleOrDefault();
-            if (previous is not null)
+            if (Select(tx,$"SELECT {EventFields} FROM events WHERE actor=$p0 AND reference=$p1 AND kind IN ('note','message')",
+                ReadEvent,actor,key).SingleOrDefault() is {} previous)
             {
                 RejectStateIf(previous.Kind != kind || previous.Text != text || previous.To != recipient || previous.TaskId != task,
                     "相同消息编号已用于不同内容。");
@@ -178,7 +173,6 @@ internal sealed partial class ProjectStore
             RejectInputIf(task is not null && !HasRow(tx,"SELECT 1 FROM tasks WHERE id=$p0",task), "未找到引用的任务。");
             return Event(tx,kind,actor,recipient,task,key,text,data);
         });
-    }
 
     internal long RequestRework(string actor,string task,long completionEvent,string feedback) =>
         WriteValidated(Body(feedback),(tx,feedback) =>
@@ -268,11 +262,9 @@ internal sealed partial class ProjectStore
             return resolved ? "answered" : "blocked";
         });
 
-    internal string Defer(string actor, string task, string[] needs)
-    {
-        RejectInputIf(needs is not { Length: > 0 }, "需要至少一个所等待的任务号。");
-        var ids = needs.Select(Name).Distinct(StringComparer.Ordinal).ToArray();
-        return Write(tx =>
+    internal string Defer(string actor, string task, string[] needs) =>
+        WriteValidated(needs is {Length:>0} ? needs.Select(Name).Distinct().ToArray()
+            : throw new ArgumentException("需要至少一个所等待的任务号。"),(tx,ids) =>
         {
             var row = CurrentTask(tx,task,actor);
             var additions=Select(tx,"SELECT value FROM json_each($p1) WHERE value NOT IN (SELECT needs FROM deps WHERE task=$p0)",
@@ -294,13 +286,12 @@ internal sealed partial class ProjectStore
             Event(tx,"waiting",actor,actor,task,null,string.Join(", ",ids));
             return "queued";
         });
-    }
 
     internal WorkTurn Next(string actor, long? after) => Write(tx =>
     {
         Contact(tx,actor);
-        long high = Revision(tx);
-        long saved = (long)Scalar(tx,"SELECT ack FROM members WHERE name=$p0",actor)!;
+        var (high,saved)=Select(tx,$"SELECT ({Revision}),ack FROM members WHERE name=$p0",
+            r=>(r.GetInt64(0),r.GetInt64(1)),actor).Single();
         RejectInputIf(after < 0 || after > high, "游标超出项目事件范围。");
         long start = after ?? saved;
         if (start > saved) Execute(tx,"UPDATE members SET ack=$p1 WHERE name=$p0",actor,start);
@@ -308,9 +299,8 @@ internal sealed partial class ProjectStore
         // Resume before claiming. Read the selected task and its dependencies together in dependency order.
         var next=TaskRows(tx,$"WHERE id=({NextTask})",actor).SingleOrDefault();
         WorkPacket? packet = null;
-        if (next is not null)
+        if (next is { Task.Id:var id })
         {
-            string id=next.Task.Id;
             if (next.State=="queued")
             {
                 Execute(tx,"UPDATE tasks SET state='running' WHERE id=$p0",id);

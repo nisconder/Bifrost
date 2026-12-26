@@ -19,18 +19,18 @@ internal sealed partial class ProjectStore
     {
         if (evidence is null) return null;
         RejectInputIf(finish && evidence.FinishPermissionDenied, "成功提交结果与结项权限被拒不能同时登记。");
-        var files=new List<ArtifactFile>();
-        foreach (var file in evidence.Files ?? [])
+        if (evidence.Files is not {Length:>0} && !evidence.FinishPermissionDenied) return null;
+        var files=Array.ConvertAll(evidence.Files??[],file=>
         {
             RejectInputIf(file is null || string.IsNullOrWhiteSpace(file.Path) || !Path.IsPathFullyQualified(file.Path) ||
                 file.Path.Any(char.IsControl) || file.Sha256 is not {Length:64} || !file.Sha256.All(Uri.IsHexDigit),
                 "每份文件需要绝对路径及 64 位 SHA-256。");
-            files.Add(new(file.Path,file.Sha256.ToLowerInvariant()));
-        }
-        RejectInputIf(files.Count>0 && files.Select(f=>f.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=files.Count,
+            return file with {Sha256=file.Sha256.ToLowerInvariant()};
+        });
+        RejectInputIf(files.Length>1 && files.DistinctBy(f=>f.Path,StringComparer.OrdinalIgnoreCase).Count()!=files.Length,
             "同一次交付不能重复登记相同文件。");
-        if (files.Count==0 && !evidence.FinishPermissionDenied) return null;
-        return JsonSerializer.Serialize(new TaskEvidence(files.OrderBy(f=>f.Path,StringComparer.Ordinal).ToArray(),evidence.FinishPermissionDenied));
+        Array.Sort(files,(a,b)=>string.CompareOrdinal(a.Path,b.Path));
+        return JsonSerializer.Serialize(evidence with {Files=files});
     }
 
     private static void CheckEvidenceRetry(SqliteTransaction tx,long seq,string? data) =>

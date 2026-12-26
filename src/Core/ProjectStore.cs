@@ -43,6 +43,8 @@ internal sealed partial class ProjectStore : SqliteStore
         value is {Length: >0 and <=120} && value.Trim()==value && !value.Any(char.IsControl)
             ? value.Normalize() : throw new ArgumentException("项目、成员和任务标识需要 1 至 120 个字符，首尾不能有空白。");
 
+    private static string? OptionalName(string? name) => name is null ? null : Name(name);
+
     internal static string Body(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length<=100_000
         ? value : throw new ArgumentException("请提供非空文本，每项最多十万个字符。");
 
@@ -130,7 +132,7 @@ internal sealed partial class ProjectStore : SqliteStore
     internal static WorkItem[] ValidateTasks(WorkItem[] tasks,HashSet<string>? peerInputs=null)
     {
         RejectInputIf(tasks is null || tasks.Length == 0, "已定计划至少需要一项工作。");
-        var normalized = tasks.Select(Normalize).ToArray();
+        var normalized = Array.ConvertAll(tasks,Normalize);
         var remaining=normalized.ToDictionary(t=>t.Id,t=>t.DependsOn!.Length);
         var followers=normalized.SelectMany(t=>t.DependsOn!.Select(id=>(id,t))).ToLookup(edge=>edge.id,edge=>edge.t);
         var ready=new Queue<WorkItem>(normalized.Where(t=>remaining[t.Id]==0));
