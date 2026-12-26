@@ -66,9 +66,43 @@ internal static class ProjectCheck
             "replay conflated planned and deferred dependencies");
     }
 
+    private static void CheckDependencyErrors(string root)
+    {
+        var board=new ProjectStore(Path.Combine(root,"dependency-check"));
+        board.Join("worker","codex",new(39002,"peer","test"));
+        WorkItem[] items=[new("start","worker","do","ok"),new("middle","worker","then","ok",["start"]),
+            new("end","worker","verify","ok",["middle"]),new("safe","other","ready","ok")];
+        var hosts=new Dictionary<string,string>{{"worker","codex"},{"other","pi"}};
+        void MustFail<T>(Action call,string message) where T:Exception
+        {
+            try { call(); }
+            catch (T e) when (e.Message.Contains(message)) { return; }
+            throw new InvalidOperationException("expected rejection: "+message);
+        }
+        MustFail<InvalidOperationException>(()=>board.Publish("worker","plan","ctx",items,
+            new Dictionary<string,string>{{"other","codex"},{"worker","pi"}}),"已登记成员");
+        Verify(board.Snapshot("worker").Plan is null,"conflicting host left a plan");
+        board.Publish("worker","plan","ctx",items,hosts);
+        MustFail<InvalidOperationException>(()=>board.Publish("worker","other","ctx",items,
+            new Dictionary<string,string>{{"other","codex"}}),"已登记成员");
+        board.Next("worker",null);
+        var before=board.Snapshot("worker").Revision;
+        MustFail<ArgumentException>(()=>board.Assign("worker",new("append","worker","do","ok",["safe","absent"])),"补充任务");
+        MustFail<ArgumentException>(()=>board.Defer("worker","start",["safe","absent","end"]),"依赖任务不存在");
+        MustFail<InvalidOperationException>(()=>board.Defer("worker","start",["safe","end","absent"]),"形成环");
+        MustFail<InvalidOperationException>(()=>board.Defer("worker","start",["start"]),"形成环");
+        var view=board.Snapshot("worker");
+        Verify(view.Revision==before && view.Tasks.Count==4 && view.Tasks[0].Task.DependsOn!.Length==0,
+            "failed dependency validation changed the board");
+        Verify(board.Defer("worker","start",["safe","safe"])=="queued" &&
+            board.Defer("worker","start",["safe"])=="queued" && board.Snapshot("worker").Revision==before+1,
+            "replayed dependency created multiple waiting events");
+    }
+
     internal static async Task<int> RunAsync(string root,string exe)
     {
         CheckPublication(root);
+        CheckDependencyErrors(root);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(100));
         var ct = limit.Token;
         Task<McpClient> Start(string host) => McpClient.CreateAsync(new StdioClientTransport(new()
