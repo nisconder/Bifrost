@@ -54,8 +54,7 @@ internal sealed class ProjectTransport : IAsyncDisposable
         try
         {
             var remote = await new A2ACardResolver(origin,client).GetAgentCardAsync(ct.Token);
-            if (remote.Name != CardName(peer.Instance) || !remote.SupportedInterfaces.Any(x =>
-                x.Url == rpc.AbsoluteUri && x.ProtocolBinding == "JSONRPC" && x.ProtocolVersion == "1.0")) return false;
+            if (!LoopbackAgent.Supports(remote,CardName(peer.Instance),rpc,exactUrl:true)) return false;
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",peer.Token);
             var reply = await new A2AClient(rpc,client).SendMessageAsync(new SendMessageRequest
             {

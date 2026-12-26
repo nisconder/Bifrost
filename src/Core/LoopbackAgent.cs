@@ -44,6 +44,10 @@ internal sealed class LoopbackAgent : IAsyncDisposable
         app.MapA2A(handler,"/a2a");
     }
 
+    internal static bool Supports(AgentCard card,string name,Uri rpc,bool exactUrl) =>
+        card.Name==name && card.SupportedInterfaces.Any(i=>i.ProtocolVersion=="1.0" && i.ProtocolBinding=="JSONRPC" &&
+            (exactUrl ? i.Url==rpc.AbsoluteUri : Uri.TryCreate(i.Url,UriKind.Absolute,out var url) && url==rpc));
+
     internal async Task<int> StartAsync(CancellationToken ct)
     {
         await app.StartAsync(ct);

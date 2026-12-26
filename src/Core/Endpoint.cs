@@ -1,4 +1,3 @@
-using System.Net.Http.Headers;
 using System.Net.Sockets;
 using A2A;
 
@@ -23,9 +22,7 @@ public sealed class Endpoint : IAsyncDisposable
         this.rpcFilter = rpcFilter;
         key = pair.GetKey();
         Store = new MailStore(pair.DatabasePath);
-        http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false,
-            ConnectTimeout = TimeSpan.FromSeconds(4), PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2) })
-            { Timeout = TimeSpan.FromSeconds(6) };
+        http = CreateClient();
         // Discovery is public. Only the separate, fixed-origin RPC client gets a bearer token.
         resolver = new A2ACardResolver(pair.PeerUrl, http);
         server = new(pair.LocalUrl.Port, key, pair.CardName(pair.Side),
@@ -51,41 +48,34 @@ public sealed class Endpoint : IAsyncDisposable
             if (client is not null) return client;
             var card = await resolver.GetAgentCardAsync(ct);
             var expected = new Uri(Pair.PeerUrl, "a2a");
-            if (card.Name != Pair.CardName(Pair.Peer) || !card.SupportedInterfaces.Any(i =>
-                    i.ProtocolVersion == "1.0" && i.ProtocolBinding == "JSONRPC" && Uri.TryCreate(i.Url, UriKind.Absolute, out var url) && url == expected))
+            if (!LoopbackAgent.Supports(card,Pair.CardName(Pair.Peer),expected,exactUrl:false))
                 throw new InvalidDataException("对端端口上的 Agent Card 与当前配对不符。");
-            client = new A2AClient(expected, rpcHttp ??= CreateRpcClient(expected));
-            return client;
+            return client = new A2AClient(expected, rpcHttp ??= CreateClient(expected));
         }
         finally { discovery.Release(); }
     }
 
     private HttpClient? rpcHttp;
-    private HttpClient CreateRpcClient(Uri expected)
+    private HttpClient CreateClient(Uri? rpc = null)
     {
-        var transport = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(4) };
-        if (rpcFilter is not null) rpcFilter.InnerHandler = transport;
-        var rpc = new HttpClient((HttpMessageHandler?)rpcFilter ?? transport) { BaseAddress = expected, Timeout = TimeSpan.FromSeconds(6) };
-        rpc.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        return rpc;
+        var handler = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, ConnectTimeout = TimeSpan.FromSeconds(4) };
+        var filter = rpc is null ? null : rpcFilter;
+        if (rpc is null) handler.PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2);
+        if (filter is not null) filter.InnerHandler = handler;
+        var http = new HttpClient((HttpMessageHandler?)filter ?? handler) { BaseAddress = rpc, Timeout = TimeSpan.FromSeconds(6) };
+        if (rpc is not null) http.DefaultRequestHeaders.Authorization = new("Bearer", key);
+        return http;
     }
 
-    public async Task<string?> ProbeAsync(CancellationToken ct = default)
-    {
-        try { await ResolveAsync(ct); return null; }
-        catch (Exception ex) when (!ct.IsCancellationRequested && IsPeerFailure(ex)) { client = null; return Explain(ex).Detail; }
-    }
+    public async Task<string?> ProbeAsync(CancellationToken ct = default) => (await ContactAsync(ct))?.Detail;
 
     public async Task<Receipt> SendAsync(string body, string? messageId = null, CancellationToken ct = default)
     {
         var row = Store.Register(false, messageId ?? Guid.NewGuid().ToString("N"), body);
         if (row.TaskId is not null) return new(row.MessageId, row.TaskId, row.State, Delivery.Label(row.State));
-        Receipt receipt;
-        bool submitted = false;
-        try
+        string? taskId = null;
+        var failure = await ContactAsync(ct, async peer =>
         {
-            var peer = await ResolveAsync(ct);
-            submitted = true;
             var result = await peer.SendMessageAsync(new SendMessageRequest
             {
                 Message = new Message { MessageId = row.MessageId, Role = Role.User, Parts = [Part.FromText(body)] },
@@ -94,20 +84,12 @@ public sealed class Endpoint : IAsyncDisposable
             var task = result.Task;
             if (task is null || string.IsNullOrEmpty(task.Id)) throw new InvalidDataException("对端未返回任务号。");
             Store.SetDelivery(row.MessageId, Delivery.Delivered, task.Id, task.ContextId);
-            receipt = new(row.MessageId, task.Id, Delivery.Delivered, "已送达");
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested && IsPeerFailure(ex))
-        {
-            client = null;
-            var failure = Explain(ex);
-            // Discovery failed before SendMessage was issued. There is no ambiguous delivery.
-            if (!submitted && failure.State == Delivery.Uncertain)
-                failure = (Delivery.Offline, "对端离线");
-            Store.SetDelivery(row.MessageId, failure.State);
-            receipt = new(row.MessageId, null, failure.State, failure.Detail);
-        }
-        Changed?.Invoke(row with { State = receipt.State, TaskId = receipt.TaskId });
-        return receipt;
+            taskId = task.Id;
+        }, sending:true);
+        if (failure is {} error) Store.SetDelivery(row.MessageId,error.State);
+        var (state,detail) = failure ?? (Delivery.Delivered, "已送达");
+        Changed?.Invoke(row with { State = state, TaskId = taskId });
+        return new(row.MessageId,taskId,state,detail);
     }
 
     public BridgeMessage Reply(string taskId, string body)
@@ -119,27 +101,40 @@ public sealed class Endpoint : IAsyncDisposable
 
     public async Task<Mailbox> InboxAsync(CancellationToken ct = default)
     {
-        string? notice = null;
         var pending = Store.PendingOutgoing();
-        if (pending.Count > 0)
+        if (pending.Count == 0) return Store.ReadInbox(null);
+        var failure = await ContactAsync(ct, async peer =>
         {
-            try
+            foreach (var item in pending)
             {
-                var peer = await ResolveAsync(ct);
-                foreach (var item in pending)
-                {
-                    var task = await peer.GetTaskAsync(new GetTaskRequest { Id = item.TaskId!, HistoryLength = 0 }, ct);
-                    if (task.Id != item.TaskId) throw new InvalidDataException("任务号不匹配。");
-                    if (task.Status.State == TaskState.Completed && task.Artifacts is { Count: > 0 })
-                        Store.SaveResult(task.Id, string.Concat(task.Artifacts.SelectMany(a => a.Parts).Select(p => p.Text)));
-                }
+                var task = await peer.GetTaskAsync(new GetTaskRequest { Id = item.TaskId!, HistoryLength = 0 }, ct);
+                if (task.Id != item.TaskId) throw new InvalidDataException("任务号不匹配。");
+                if (task.Status.State == TaskState.Completed && task.Artifacts is { Count: > 0 })
+                    Store.SaveResult(task.Id, string.Concat(task.Artifacts.SelectMany(a => a.Parts).Select(p => p.Text)));
             }
-            catch (Exception ex) when (!ct.IsCancellationRequested && IsPeerFailure(ex)) { client = null; notice = Explain(ex).Detail; }
-        }
-        return Store.ReadInbox(notice);
+        });
+        return Store.ReadInbox(failure?.Detail);
     }
 
-    private static bool IsPeerFailure(Exception ex) => ex is HttpRequestException or A2AException or IOException or InvalidDataException or OperationCanceledException;
+    private async Task<(string State,string Detail)?> ContactAsync(CancellationToken ct,
+        Func<A2AClient,Task>? request = null, bool sending = false)
+    {
+        A2AClient? peer = null;
+        try
+        {
+            peer = await ResolveAsync(ct);
+            if (request is not null) await request(peer);
+            return null;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested &&
+            ex is HttpRequestException or A2AException or IOException or InvalidDataException or OperationCanceledException)
+        {
+            client = null;
+            var failure = Explain(ex);
+            // Failure during discovery cannot mean that the message was delivered.
+            return sending && peer is null && failure.State == Delivery.Uncertain ? (Delivery.Offline, "对端离线") : failure;
+        }
+    }
 
     private static (string State, string Detail) Explain(Exception ex)
     {
