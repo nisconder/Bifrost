@@ -5,9 +5,8 @@ import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, type Socket, type Server } from "node:net";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 
 const serverName = "bifrost_pi";
 const prefix = "mcp__" + serverName + "__";
@@ -57,14 +56,14 @@ function prompt(n: Notice) {
 }
 
 export default function bifrost(pi: ExtensionAPI) {
-    const configPath = join(dirname(fileURLToPath(import.meta.url)), "bridge.json");
+    const configPath = new URL("./bridge.json", import.meta.url);
     const config = (): Config => JSON.parse(readFileSync(configPath,"utf8").replace(/^\uFEFF/, ""));
     let socket: Socket | undefined;
     let server: Server | undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
     let current: Notice | undefined;
     let restore: (() => Promise<void>) | undefined;
-    let active = false, ready = false, online = false;
+    let online = false;
     let status = "offline";
 
     function send(type: string, extra: Record<string, unknown> = {}) {
@@ -76,8 +75,8 @@ export default function bifrost(pi: ExtensionAPI) {
     }
     const model = (ctx: ExtensionContext) => ({ model: ctx.model ? modelId(ctx.model) : "", effort: pi.getThinkingLevel() });
     function enabled() {
-        const tools = new Set(pi.getActiveTools());
-        return required.every(t => tools.has(prefix + t));
+        const tools = pi.getActiveTools();
+        return required.every(t => tools.includes(prefix + t));
     }
     function models(ctx: ExtensionContext) {
         // Do not copy model definitions, provider URLs, headers, settings or credentials to the bridge.
@@ -110,39 +109,39 @@ export default function bifrost(pi: ExtensionAPI) {
         };
         if (level) pi.setThinkingLevel(level);
         if (n.model && model(ctx).model !== n.model) return "model";
-        if (n.effort && pi.getThinkingLevel() !== n.effort) return "effort";
+        return n.effort && pi.getThinkingLevel() !== n.effort ? "effort" : undefined;
     }
     function close() {
-        active = ready = online = false;
-        if (timer) clearInterval(timer);
-        timer = undefined;
+        online = false;
+        clearInterval(timer);
         socket?.destroy();
         if (server?.listening) server.close();
         server = socket = current = undefined;
     }
 
     async function connect(ctx: ExtensionContext, cfg = config()) {
-        if (active) return;
+        if (server) return;
         if (!isAbsolute(cfg.command) || !existsSync(cfg.command) || !isAbsolute(cfg.data)) return show(ctx, "check bridge.json");
         if (typeof pi.registerMcpServer !== "function") return show(ctx, "Pi MCP support required");
         const chat = ctx.sessionManager.getSessionId();
         const nonce = randomUUID().replaceAll("-", "");
         const pipe = "\\\\.\\pipe\\Bifrost-Pi-" + nonce;
-        active = true;
+        let lastState = "", lastHeartbeat = 0, attempts = 0;
         show(ctx, "connecting");
         server = createServer(client => {
-            if (socket || !active) { client.destroy(); return; }
+            if (socket || !server) { client.destroy(); return; }
             socket = client;
             client.unref();
             client.on("error", () => client.destroy());
             client.once("close", () => {
                 if (socket !== client) return;
                 socket = undefined;
-                online = ready = false;
-                if (active) show(ctx, "disconnected · /reload");
+                online = false;
+                lastState = ""; // The replacement adapter must get a ready frame, even for the same model.
+                show(ctx, "disconnected · /reload");
             });
             createInterface({ input: client, crlfDelay: Infinity }).on("line", async line => {
-                if (!active || line.length > 8192) return;
+                if (socket !== client || line.length > 8192) return;
                 let msg: { type: string; notice?: Notice };
                 try { msg = JSON.parse(line); } catch { return; }
                 if (msg.type === "conflict") return show(ctx, "already connected in another window");
@@ -163,7 +162,7 @@ export default function bifrost(pi: ExtensionAPI) {
                 current = n;
                 show(ctx, n.return ? "project reply" : "dispatch " + n.task);
                 const reason = await selectModel(n,ctx).catch(() => "model");
-                if (!active || current !== n) return;
+                if (current !== n) return;
                 let failed = false;
                 try {
                     if (!reason && !occupied(ctx)) {
@@ -192,23 +191,18 @@ export default function bifrost(pi: ExtensionAPI) {
                 "plan_draft","plan_execute","plan_status"].map(t => [t,"direct"])),
             description: "Bifrost local project collaboration: receive tasks, coordinate with other agents and submit results.",
         });
-        let lastState = "", lastHeartbeat = 0, attempts = 0;
         timer = setInterval(() => {
-            if (!active) return;
-            if (!ready && ++attempts === 60) show(ctx, "waiting for Pi MCP tools · /mcp");
+            if (!lastState && ++attempts === 60) show(ctx, "waiting for Pi MCP tools · /mcp");
             if (!socket?.writable) return;
             const available = enabled() && !!ctx.model;
-            if (!ready && !available) return;
+            if (!lastState && !available) return;
             const state = { ...model(ctx), busy: occupied(ctx) || !!current || !available };
             const signature = JSON.stringify(state);
-            if (!ready || signature !== lastState || Date.now() - lastHeartbeat >= 4000) {
-                send(ready ? "state" : "ready", state);
-                ready = true;
-                lastHeartbeat = Date.now();
-                lastState = signature;
-            }
-        }, 300);
-        timer.unref();
+            if (signature === lastState && Date.now() - lastHeartbeat < 4000) return;
+            send(lastState ? "state" : "ready", state);
+            lastHeartbeat = Date.now();
+            lastState = signature;
+        }, 300).unref();
     }
 
     pi.on("session_start", async (_,ctx) => {
@@ -219,7 +213,7 @@ export default function bifrost(pi: ExtensionAPI) {
     pi.registerCommand("bifrost", {
         description: "Connect this Pi chat to Bifrost, or show its project and session ID",
         handler: async (_,ctx) => {
-            if (!active && process.platform === "win32") await connect(ctx);
+            if (!server && process.platform === "win32") await connect(ctx);
             ctx.ui.notify("Bifrost · " + status + "\n" + ctx.cwd + "\n" + ctx.sessionManager.getSessionId(),"info");
         },
     });
@@ -235,7 +229,7 @@ export default function bifrost(pi: ExtensionAPI) {
         if (!current || event.messageType !== "custom" || event.message.customType !== "bifrost" ||
             (event.message.details as {key?:string})?.key !== current.key) return;
         send("accepted",{ ...model(ctx), workspace: workspacePath(ctx.cwd) });
-        show(ctx,"received " + current.task);
+        return show(ctx,"received " + current.task);
     });
     pi.on("agent_start",() => { if (online) send("state",{busy:true}); });
     pi.on("tool_execution_start",(event,ctx) => {
