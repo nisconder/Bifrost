@@ -157,6 +157,13 @@ internal static class PiCheck
         await Send("state");
         var blocked=(await Read("offer")).GetProperty("notice").Deserialize<PiNotice>(Json)!;
         Check(blocked is {Model:"fixture/pi",Effort:"high"},"panel preferences were not sent to Pi");
+        await Send("accepted",blocked.Key+"-other");
+        await Send("refused",blocked.Key+"-other");
+        await Send("deferred",blocked.Key);
+        await Send("state");
+        var deferred=(await Read("offer")).GetProperty("notice").Deserialize<PiNotice>(Json)!;
+        Check(deferred==blocked && cat.Status(id).Chat.Work.Single().DeliveryAt is null,
+            "stale or deferred Pi response consumed an offer");
         await Send("refused",blocked.Key);
         while (cat.Status(id).Deliveries.Single().State!="settings_blocked") await Task.Delay(20,ct);
         Check(cat.Status(id).Chat.Work.Single() is {State:"阻塞",DeliveryAt:null,DeliveryState:"settings_blocked"},"refused model counted as delivered");
@@ -169,6 +176,9 @@ internal static class PiCheck
         await Lead("plan_resume",new {draftId=id,agent="pi"});
         var one=await Offer("T1");
         Check(one.Key==blocked.Key,"model retry changed ticket");
+        await Send("refused",one.Key);
+        await Send("deferred",one.Key);
+        await Send("settled",one.Key+"-other");
         string member=(await Pi("project_join",new {project,agent="pi"})).GetProperty("member").GetString()!;
         Check((await Pi("work_next",new {member,waitSeconds=0})).GetProperty("status").GetString()=="work","claim failed");
         var claimed=cat.Status(id);
