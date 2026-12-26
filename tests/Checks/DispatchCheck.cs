@@ -304,6 +304,23 @@ internal static class DispatchCheck
             && after.Tasks[1].CompletionEvent>after.Tasks[0].CompletionEvent,"original completion source is missing");
         var wrong=after.Tasks[0] with { SubmittedFrom="codex" };
         Assert(!(new OriginalHandoff([wrong],[])).AllSubmittedByOwners,"wrong host credited for a remote delivery");
+        board.Assign("lead",new("extra-b","builder","补交","包"));
+        board.Assign("lead",new("late","reviewer","复查","记录"));
+        board.Assign("lead",new("unknown","guest","整理","清单"));
+        board.Join("reviewer","vscode",new(12343,"local-C","test"));
+        board.Next("reviewer",null);
+        board.Finish("reviewer","late","已复查");
+        var extended=board.DispatchWork(draft.Content).Item2;
+        Assert(!extended.AllSubmittedByOwners && extended.Tasks.SequenceEqual(after.Tasks)
+            && extended.AdditionalTaskIds.SequenceEqual(["local-release","extra-b","late","unknown"])
+            && extended.AdditionalSubmissions is [{ExpectedHost:"codex"},{ExpectedHost:"antigravity"},
+                {ExpectedHost:"vscode",SubmittedBy:"reviewer",SubmittedFrom:"vscode"},{ExpectedHost:"unbound",SubmittedBy:null}],
+            "new owners changed approval, host fallback or task order");
+        var incomplete=draft.Content with { Tasks=[..draft.Content.Tasks,new("lost","builder","已批","原产物")] };
+        Assert(board.DispatchWork(incomplete).Item2.Tasks.Last() is { State:"missing",ExpectedHost:"antigravity",CompletionEvent:null },
+            "a missing approved task was credited");
+        try { board.DispatchWork(draft.Content with {Targets=[]}); throw new Exception("missing approved host accepted"); }
+        catch(InvalidOperationException) { }
         Console.WriteLine("PASS original work receipts follow the approved IDs, producer host and actual finish events; a completed Codex substitute cannot satisfy them.");
     }
 
