@@ -10,6 +10,29 @@ namespace HarnessBridge.Checks;
 internal static class PanelCheck
 {
     private static void Check(bool ok,string reason) { if (!ok) throw new InvalidOperationException(reason); }
+    private static void CheckTaskSelection(DispatchCatalog catalog)
+    {
+        WorkStatus Row(string id,string owner,string state,params string[] dependencies) =>
+            new(new(id,owner,"work","pass",dependencies),"lead",state,null);
+        var pi=new ChatDelivery("writer",null,"queued",0,null,Host:"pi"){Pi=new("offline","old")};
+        var ready=Row("ready","writer","queued","done") with {Timing=new(new(2,null),null,null)};
+        var running=Row("active","writer","running");
+        var progress=new PlanProgress("priority",1,"fixture","running",true,[pi],Tasks:[
+            Row("await","writer","queued","missing"),ready,Row("done","lead","done"),running,
+            Row("later","writer","queued","active","done"),Row("free","writer","queued"),Row("other","reader","queued")
+        ]);
+        var display=catalog.DescribeProgress(progress);
+        Check(display.Stage=="offline" && display.Headline.StartsWith("active · Pi "),"stale queue took precedence over a claim");
+        var waiting=new ChatDelivery("reader",null,"queued",0,null,Host:"codex");
+        display=catalog.DescribeProgress(progress with {Deliveries=[pi,waiting]});
+        Check(display.Stage=="queued" && display.Headline.Contains("reader"),"one claim hid a different owner's queued wake");
+        var settled=progress with {Tasks=[ready],Deliveries=[pi with {State="awaiting_join"}]};
+        display=catalog.DescribeProgress(settled);
+        Check(display.Stage=="offline" && display.Headline.StartsWith("ready · Pi "),"ready Pi task lost route status");
+        Check(catalog.DescribeProgress(progress with {Deliveries=[]}).Headline.Contains("active"),
+            "a ready row outranked an already running task");
+    }
+
     internal static async Task<int> VerifyAsync(string root)
     {
         string folder=Directory.CreateDirectory(Path.Combine(root,"project")).FullName;
@@ -20,6 +43,7 @@ internal static class PanelCheck
         panel.Save(folder,pref);
         Check(panel.Settings(other)==InferenceSettings.Inherit,"settings leaked to another workspace");
         var catalog=new DispatchCatalog(root,origin:"antigravity");
+        CheckTaskSelection(catalog);
         var draft=catalog.SaveDraft("panel-codex","lead","sample","sample",[new("C1","worker","run","pass")],
             [new("worker",Dedicated:true,Host:"codex")],null,null,folder);
         Check(draft.Content.Model==pref.Model && draft.Content.ReasoningEffort==pref.Effort,"draft defaults");
