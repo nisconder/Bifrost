@@ -11,10 +11,9 @@ internal sealed partial class DispatchCatalog
 
     internal static bool ReadMcpCall(JsonElement call,string server,out string? name,out JsonElement args)
     {
-        name=null; args=default;
-        if (Field(call,"name")!="call_mcp_tool" || !call.TryGetProperty("args",out var tool) || Field(tool,"ServerName")!=server) return false;
-        name=Field(tool,"ToolName");
-        if (name is null || !tool.TryGetProperty("Arguments",out args)) return false;
+        var tool=call.Child("args");
+        name=Field(call,"name")=="call_mcp_tool" && Field(tool,"ServerName")==server ? Field(tool,"ToolName") : null;
+        args=name is null ? default : tool.Child("Arguments");
         if (args.ValueKind==JsonValueKind.String) args=HostJson.ParseOptional(args.GetString()!);
         return args.ValueKind==JsonValueKind.Object;
     }

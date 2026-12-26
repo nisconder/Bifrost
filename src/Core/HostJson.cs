@@ -18,6 +18,10 @@ internal static class HostJson
     internal static JsonElement Child(this JsonElement value, string name) =>
         value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) ? field : default;
 
+    // Some fields are optional, but a present value of the wrong type is a protocol error.
+    internal static string? OptionalString(this JsonElement value,string name) =>
+        value.TryGetProperty(name,out var field) ? field.GetString() : null;
+
     internal static string? Text(this JsonElement value, string name) =>
         value.Child(name) is { ValueKind: JsonValueKind.String } field ? field.GetString() : null;
 }

@@ -186,8 +186,7 @@ internal sealed class CodexAppServer(Process process) : IDisposable
             var page=await RequestAsync(method,args(cursor),ct);
             foreach (var row in page.GetProperty("data").EnumerateArray()) add(row);
             // Model catalogs tolerate unknown cursor shapes. Thread discovery requires a string.
-            cursor = method=="model/list" ? page.Text("nextCursor") :
-                page.TryGetProperty("nextCursor",out var next) ? next.GetString() : null;
+            cursor = method=="model/list" ? page.Text("nextCursor") : page.OptionalString("nextCursor");
             if (cursor is not null && !seen.Add(cursor))
                 throw new IOException(method=="model/list" ? "Codex 模型清单返回了重复游标。" : "Codex 对话列表返回了重复游标。");
         } while (cursor is not null);
@@ -216,7 +215,7 @@ internal sealed class CodexAppServer(Process process) : IDisposable
             sourceKinds=new[]{"vscode","appServer"},limit=100,cursor}, t =>
         {
             if (!SameFolder(t.GetProperty("cwd").GetString(),folder) || t.Child("canAcceptDirectInput").ValueKind==JsonValueKind.False) return;
-            if (!t.TryGetProperty("originator",out var origin) || origin.GetString() is not ("Codex Desktop" or "ChatGPT Desktop" or "harness_bridge")) return;
+            if (t.OptionalString("originator") is not ("Codex Desktop" or "ChatGPT Desktop" or "harness_bridge")) return;
             string id=DispatchCatalog.Conversation(t.GetProperty("id").GetString()!);
             found[id]=new(id,DateTimeOffset.FromUnixTimeSeconds(t.GetProperty("updatedAt").GetInt64()),
                 t.Text("name"),t.Text("model"),t.Text("reasoningEffort"));

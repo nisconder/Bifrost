@@ -200,15 +200,11 @@ internal sealed partial class DispatchCatalog
         WHERE attempts>0 AND chat GLOB 'new:*' AND state!='abandoned' AND ($p0 IS NULL OR draft=$p0)
         """,ReadJob,draft);
 
-    internal bool BindCreationReceipt(WakeJob job,string chat) => Write(tx=>
-    {
-        // A workspace hook, stdout or a second sidecar can bind this route while the host files are being read.
-        if (!IsDedicated(job.Chat) || !HasRow(tx,"""
-            SELECT 1 FROM wakes WHERE ticket=$p0 AND draft=$p1 AND agent=$p2 AND chat=$p3 AND attempts>0 AND state!='abandoned'
-            """,job.Ticket,job.DraftId,job.Agent,job.Chat) ||
-            HasRow(tx,"SELECT 1 FROM dedicated_chats WHERE destination=$p0 OR chat=$p1",job.Chat,chat)) return false;
-        return LearnCreated(tx,job,Conversation(chat));
-    });
+    // A workspace hook or a second sidecar may have bound either side while we read the host files.
+    internal bool BindCreationReceipt(WakeJob job,string chat) => Write(tx=>IsDedicated(job.Chat) && HasRow(tx,"""
+        SELECT 1 FROM wakes WHERE ticket=$p0 AND draft=$p1 AND agent=$p2 AND chat=$p3 AND attempts>0 AND state!='abandoned'
+        AND NOT EXISTS (SELECT 1 FROM dedicated_chats WHERE destination=$p3 OR chat=$p4)
+        """,job.Ticket,job.DraftId,job.Agent,job.Chat,chat) && LearnCreated(tx,job,Conversation(chat)));
 
     private static bool LearnCreated(SqliteTransaction tx,WakeJob job,string chat)
     {

@@ -18,9 +18,8 @@ public static class AntigravityWorkspaceHook
             folders=paths.EnumerateArray().Select(p=>p.GetString()!).ToList();
         bool stopped=root.Text("terminationReason")=="model_stop" && root.Child("fullyIdle").ValueKind==JsonValueKind.True;
         var prompt=root.Text("lastUserInput");
-        if (folders is not null || prompt is not null) new DispatchCatalog(dataRoot).ObserveChat(chat,folders,prompt,stopped);
-        else if (File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("codex"))))
-            new DispatchCatalog(dataRoot).ObserveWorkerIdle(chat,stopped);
+        if (folders is not null || prompt is not null || File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("codex"))))
+            new DispatchCatalog(dataRoot).ObserveChat(chat,folders,prompt,stopped);
         if (!File.Exists(Path.Combine(dataRoot,DispatchCatalog.FileName("antigravity")))) return;
         if (!root.TryGetProperty("toolCall",out var call))
             new DispatchCatalog(dataRoot,origin:"antigravity").IdleCoordinator(chat,stopped);
@@ -54,34 +53,29 @@ public static class AntigravityWorkspaceHook
         {
             using var doc=JsonDocument.Parse(line);
             var e=doc.RootElement;
-            if (!e.TryGetProperty("source",out var source) || source.GetString()!="MODEL" ||
-                !e.TryGetProperty("tool_calls",out var calls) || calls.ValueKind!=JsonValueKind.Array) continue;
-            foreach (var call in calls.EnumerateArray()) yield return call;
+            if (e.OptionalString("source")=="MODEL" && e.Child("tool_calls") is {ValueKind:JsonValueKind.Array} calls)
+                foreach (var call in calls.EnumerateArray()) yield return call;
         }
     }
 
     public static async Task<PlanProgress> RestorePublishedAsync(string project,string workspace,string chat,string dataRoot,string profile)
     {
         chat=DispatchCatalog.Conversation(chat);
-        string scope=ProjectCoordinator.ProjectScope(project);
-        string store=Path.Combine(dataRoot,"projects",scope);
+        string store=ProjectCoordinator.BoardPath(dataRoot,project);
         RejectInputIf(!File.Exists(Path.Combine(store,"project.sqlite")), "找不到指定工程的原任务板。");
         var (plan,tasks)=new ProjectStore(store,true).PublishedBy("antigravity");
         string folder=DispatchCatalog.Folder(workspace);
-        JsonElement verified=default;
+        string scope=Path.GetFileName(store);
         string boundary="(?<![\\w/\\\\.-])"+Regex.Escape(folder.Replace('/','\\'))+"(?=$|[\\s`'\"),，。;；])";
         RejectStateIf(!Regex.IsMatch(plan.Context.Replace('/','\\'),boundary,RegexOptions.IgnoreCase),
             "指定目录与原任务板中的工程目录不匹配。");
-        foreach (var call in RecordedCalls(profile,chat,true))
-        {
-            if (!DispatchCatalog.ReadBridgeCall(call,out var name,out var a) || name!="project_plan" ||
-                !a.TryGetProperty("member",out var member) || member.GetString()?.Split('.',2)[0]!=scope ||
-                !a.TryGetProperty("plan",out var body) || body.GetString()!=plan.Plan ||
-                !a.TryGetProperty("context",out var context) || context.GetString()!=plan.Context ||
-                !a.TryGetProperty("tasks",out var items)) continue;
-            var actual=ProjectStore.ValidateTasks(items.Deserialize<WorkItem[]>(JsonSerializerOptions.Web)!);
-            if (JsonSerializer.Serialize(actual)==JsonSerializer.Serialize(tasks)) { verified=call.Clone(); break; }
-        }
+        string frozen=JsonSerializer.Serialize(tasks);
+        bool Matches(JsonElement call) => DispatchCatalog.ReadBridgeCall(call,out var name,out var a) && name=="project_plan" &&
+            a.OptionalString("member")?.Split('.',2)[0]==scope && a.OptionalString("plan")==plan.Plan &&
+            a.OptionalString("context")==plan.Context && a.TryGetProperty("tasks",out var items) &&
+            JsonSerializer.Serialize(ProjectStore.ValidateTasks(items.Deserialize<WorkItem[]>(JsonSerializerOptions.Web)!))==frozen;
+        // The transcript reader owns its documents. Retain only the matching call.
+        var verified=RecordedCalls(profile,chat,true).Where(Matches).Select(c=>c.Clone()).FirstOrDefault();
         RejectStateIf(verified.ValueKind==JsonValueKind.Undefined, "原聊天的真实发布记录、工程目录和冻结分工未同时匹配。");
         var options=new LaunchOptions("antigravity","default",dataRoot,null);
         await using var coordinator=new ProjectCoordinator(options);
