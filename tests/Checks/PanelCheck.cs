@@ -129,6 +129,22 @@ internal static class PanelCheck
             catch(OperationCanceledException) { }
         }
         Console.WriteLine("PASS simultaneous standby chats, independent cancellation and listener timeouts.");
+        var gated=source.SaveDraft("grok-deps","lead","sample","sample",
+            [new("a","lead","collect","ok"),new("b","lead","verify","ok"),new("g","grok","sum","ok",["a","b"])],
+            [new("grok",Host:"grok-build")],null,null,folder);
+        source.PublishApproved(source.Approve(gated.DraftId,1));
+        var board=new ProjectStore(Path.Combine(root,"projects",ProjectCoordinator.ProjectScope(gated.RunProject)));
+        board.Join("lead","codex",new(12341,"lead","test"));
+        board.Next("lead",null);
+        board.Finish("lead","a","one");
+        Check(await Hook(Stop("A","early")) is null,"partially complete dependencies triggered an offer");
+        board.Next("lead",null);
+        board.Finish("lead","b","two");
+        Check((await Hook(Stop("A","unlocked")))?.Contains(gated.RunProject)==true,"ready dependencies did not release original ticket");
+        board.Join("grok","grok-build",new(12342,"grok","test"));
+        board.Next("grok",null);
+        board.Finish("grok","g","done");
+        source.Reconcile();
         var next=Queue("grok-second");
         var waiting=panel.Status(panel.Runs(folder).Single(r=>r.Id==next.DraftId));
         Check(waiting.Display?.Stage=="desktop_turn_required" && waiting.Chat.Work.Single().State=="待领取","cold desktop advertised as automatically dispatchable");
