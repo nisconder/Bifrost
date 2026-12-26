@@ -208,8 +208,8 @@ public partial class PanelWindow : Window
         if(appliedSearch!=RunSearch.Text)
         {
             appliedSearch=RunSearch.Text;
-            var tokens=Words(appliedSearch);
-            jump=tasks.FirstOrDefault(t=>tokens.Contains(t.Id,StringComparer.OrdinalIgnoreCase))?.Id;
+            var tokens=Words(appliedSearch).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            jump=tasks.Find(t=>tokens.Contains(t.Id))?.Id;
             if(jump is not null && run is not null)
             {
                 WorkSearch.Clear();Unfinished.IsChecked=false;
@@ -218,7 +218,7 @@ public partial class PanelWindow : Window
             }
         }
         var stamp=(run?.Origin??"")+"/"+run?.Id+"/"+string.Join(',',p?.Activity?.Revisions.Select(v=>v.Event+"-"+v.Review?.RequestEvent)??[])
-            +"/"+string.Join(',',view?.Work.Values.Select(w=>w.CompletionEvent)??[])
+            +"/"+string.Join(',',view?.Work.Select(w=>w.CompletionEvent)??[])
             +"/"+string.Join(',',tasks.Where(t=>t.Label=="署名待核对").Select(t=>t.Id));
         if(outputKey!=stamp)
         {
@@ -245,10 +245,10 @@ public partial class PanelWindow : Window
     {
         int done=tasks.Count(t=>t.State=="已交付");
         var target=tasks.FirstOrDefault(t=>t.Label=="署名待核对")??RunView.Focus(tasks);
-        var peers=RunView.TargetHosts(p);
+        var peers=view!.TargetHosts;
         peerHost=target is not null && peers.Contains(target.Host)?target.Host:peers.FirstOrDefault()??"";
         var peer=p.Deliveries.Find(d=>d.Host==peerHost);
-        var route=view!.Route(peerHost,tasks);
+        var route=view.Route(peerHost,tasks);
         OriginIcon.Host=run.CoordinatorHost;OriginName.Text=RunView.Host(run.CoordinatorHost);
         PeerIcon.Host=peerHost;PeerName.Text=peerHost.Length==0?"待分工":RunView.Host(peerHost);
         PeerCaption.Text=peers.Length>1?$"共 {peers.Length} 个协作端":"执行方";
@@ -384,18 +384,14 @@ public partial class PanelWindow : Window
         if(key!=inspectorKey){Brief.IsExpanded=false;inspectorKey=key;InspectorScroll.ScrollToTop();}
         var task=view!.Assigned.GetValueOrDefault(row.Id)?.Task??p.Proposal?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
         var planned=p.Division?.Tasks.FirstOrDefault(t=>t.Id==row.Id);
-        var detail=view.Work.GetValueOrDefault(row.Id);
+        var detail=view.ById.GetValueOrDefault(row.Id);
         var peer=view.Peer(row.Role);
         InspectId.Text=row.Id+"   /   "+row.Label;
         string model=peer?.ReportedModel is {} name?"   ·   "+name+(peer.ReportedEffort is {} level?"  /  "+level:""):"";
         InspectOwner.Text=row.Owner+(row.Role==row.Host?"":"   ·   "+row.Role)+model;
         DependencyText.Visibility=Visible(row.Dependencies.Length>0);
-        var upstream=(task?.DependsOn??[]).Select(id=>
-        {
-            var dep=tasks.FirstOrDefault(t=>t.Id==id);
-            return new Choice(id,dep is null?id:id+" · "+dep.Owner+" · "+dep.State+" ›");
-        }).ToList();
-        SetItems(DependencyLinks,upstream);
+        SetItems(DependencyLinks,(task?.DependsOn??[]).Select(id=>new Choice(id,
+            tasks.Find(t=>t.Id==id) is {} dep ? $"{id} · {dep.Owner} · {dep.State} ›" : id)).ToList());
         bool needsHelp=run.Attention && issueTask==row.Id;
         string? problem=row.OwnershipIssue??detail?.Blocker??(needsHelp?p.Display?.Problem??peer?.Detail??p.Display?.Headline:null);
         string? feedback=row.State!="已交付"?view.Review(row.Id)?.Feedback:null;

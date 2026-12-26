@@ -32,7 +32,7 @@ internal sealed class PanelFeed
                     entry.Row.Stage is not ("complete" or "draft") || Environment.TickCount64-entry.At>=12_000)
                 {
                     view=new(source.Status(run));
-                    var search=string.Join(' ',view.Work.Values.Select(t=>t.TaskId+" "+t.Owner+" "+t.TargetChat)
+                    var search=string.Join(' ',view.Work.Select(t=>t.TaskId+" "+t.Owner+" "+t.TargetChat)
                         .Concat(view.Status.Proposal?.Tasks.Select(t=>t.Id+" "+t.Assignee)??[]));
                     entry=cache[key]=new(stamp,view.Describe(run),Environment.TickCount64,search);
                 }

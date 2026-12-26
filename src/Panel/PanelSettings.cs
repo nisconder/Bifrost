@@ -16,7 +16,7 @@ public partial class PanelWindow
         (settingsBound,settingsFolder,settingsRun)=(true,workspace,run?.Id);
         editingDraft=Editable(run,state);
         ApplyDraft.IsChecked=false;
-        var targets=RunView.TargetHosts(state);
+        var targets=view?.TargetHosts??[];
         HostPicker.ItemsSource=Hosts.UnionBy(targets.Select(id=>new Choice(id,RunView.Host(id))),h=>h.Value).ToList();
         var selectedHost=(WorkRows.SelectedItem as TaskLine)?.Host;
         bool openSettings=InitialSettingsHost is not null &&
