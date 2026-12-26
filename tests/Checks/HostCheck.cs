@@ -227,6 +227,23 @@ internal static class HostCheck
         using var count=db.CreateCommand();
         count.CommandText="SELECT COUNT(*) FROM continuations WHERE state='received'";
         Check((long)count.ExecuteScalar()! == 1,"read-only inquiry persisted inferred receipts");
+
+        // A newer denial blocks unanswered work only. A consumed signal takes priority, even for that same task.
+        long denied=board.Send("lead","three","等待授权",worker,task);
+        long other=board.Send("lead","four","其他负责人",peer,"other");
+        Record(worker,task,denied,"uncertain");
+        Record(peer,"other",other,"uncertain");
+        board.Send(worker,"denied","宿主要求授权","lead",task,new(FinishPermissionDenied:true));
+        Check(Read()[6] is {State:"uncertain",Detail:"保留"},"read-only view applied a permission transition");
+        catalog.Reconcile();
+        var reconciled=Read();
+        Check(reconciled.Single(r=>r.Agent==worker && r.EventSequence==first).State=="received"
+            && reconciled.Single(r=>r.EventSequence==denied) is {State:"permission_blocked",Detail:null}
+            && reconciled.Single(r=>r.EventSequence==other) is {State:"uncertain",Detail:"保留"}
+            && reconciled.Single(r=>r.State=="waiting").Agent==peer,
+            "permission state leaked, overrode an ack, or skipped the peer's unanswered work");
+        count.CommandText="SELECT COUNT(*) FROM continuations WHERE state='permission_blocked'";
+        Check((long)count.ExecuteScalar()! == 1,"denial affected another task or replaced a durable acknowledgement");
     }
 
     private static void LegacyRead(string data,string folder)
