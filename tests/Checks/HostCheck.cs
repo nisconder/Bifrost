@@ -12,8 +12,40 @@ internal static class HostCheck
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private static void Check(bool condition,string why) { if (!condition) throw new InvalidOperationException(why); }
 
+    private static void CheckIdentifiers()
+    {
+        static void Reject(Func<string?> parse)
+        {
+            try { parse(); throw new InvalidOperationException("accepted a malformed identifier"); }
+            catch (ArgumentException) { }
+        }
+        var chat=Guid.NewGuid().ToString("D");
+        foreach (string value in new[]{chat.ToUpperInvariant()," "+chat+" ","https://example.test/c/"+chat+"?t=1",
+            "http://localhost/c/"+chat+"/","codex://threads/"+chat})
+            Check(DispatchCatalog.Conversation(value)==chat,"chat link normalization");
+        foreach (string value in new[]{Guid.Empty.ToString(),"https://example.test/c/"+chat+"/other",
+            "codex://thread/"+chat,"https://example.test/C/"+chat,"ftp://example.test/c/"+chat})
+            Reject(()=>DispatchCatalog.Conversation(value));
+        Check(ProjectStore.Name("cafe\u0301")=="café" && ProjectStore.Name(new string('x',120)).Length==120 &&
+            ProjectStore.Body(new string('x',100_000)).Length==100_000,"boundary name or body");
+        foreach (var name in new string?[]{null,"","\u3000"," lead","owner\n","a\0b",new string('x',121)})
+            Reject(()=>ProjectStore.Name(name));
+        Reject(()=>ProjectStore.Body(" \t"));
+        Reject(()=>ProjectStore.Body(new string('x',100_001)));
+        Check(DispatchCatalog.NormalizeEffort(" Very_HIGH-2 ")=="very_high-2" &&
+            DispatchCatalog.NormalizeEffort(" INHERIT ") is null && InferenceSettings.NormalizeModel(" INHERIT ")=="INHERIT" &&
+            InferenceSettings.NormalizeModel(" inherit ") is null && InferenceSettings.NormalizeModel(" A/b-x ")=="A/b-x",
+            "case, punctuation or inheritance changed");
+        Reject(()=>DispatchCatalog.NormalizeEffort("high+"));
+        Reject(()=>DispatchCatalog.NormalizeEffort(new string('a',65)));
+        Reject(()=>InferenceSettings.NormalizeModel("org/a\tb"));
+        Reject(()=>InferenceSettings.NormalizeModel(new string('b',201)));
+        Console.WriteLine("PASS chat URLs, project text limits, Unicode normalization and model vs effort case rules.");
+    }
+
     internal static async Task<int> Run(string root,string exe)
     {
+        CheckIdentifiers();
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var ct=limit.Token;
         var workspace=Path.Combine(root,"同一工程");
