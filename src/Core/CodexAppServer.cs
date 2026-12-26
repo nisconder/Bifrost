@@ -15,6 +15,8 @@ internal sealed class CodexAppServer : IDisposable
 
     private CodexAppServer(Process child) => process = child;
     internal bool IsAlive => !process.HasExited;
+    internal static bool TransportFailure(Exception e) => e is IOException or Win32Exception or OperationCanceledException
+        or InvalidOperationException or ArgumentException or JsonException or KeyNotFoundException;
 
     internal static string Executable()
     {
@@ -239,29 +241,25 @@ internal sealed class CodexAppServer : IDisposable
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromSeconds(35));
-        if (standby is null)
+        for (int attempt=0;;attempt++)
         {
-            using var single=await OpenAsync(timeout.Token);
-            return await single.WorkspaceAsync(workspace,timeout.Token);
-        }
-        var client=await standby.RentAsync(null,timeout.Token);
-        try
-        {
-            List<WorkspaceChat> chats;
-            try { chats=await client.WorkspaceAsync(workspace,timeout.Token); }
-            catch (IOException e) when ((e is EndOfStreamException || !client.IsAlive) && !timeout.IsCancellationRequested)
+            var client=standby is not null && attempt==0 ? await standby.RentAsync(null,timeout.Token) : await OpenAsync(timeout.Token);
+            bool completed=false;
+            try
             {
-                // A read-only listing is safe to repeat after a dead transport.
-                client.Dispose();
-                client=null;
-                client=await OpenAsync(timeout.Token);
-                chats=await client.WorkspaceAsync(workspace,timeout.Token);
+                var chats=await client.WorkspaceAsync(workspace,timeout.Token);
+                completed=true;
+                return chats;
             }
-            standby.ReturnDiscovery(client);
-            client=null;
-            return chats;
+            // Retry a read-only listing once on a fresh transport. Never retry a write.
+            catch (IOException e) when (standby is not null && attempt==0 && !timeout.IsCancellationRequested &&
+                (e is EndOfStreamException || !client.IsAlive)) { }
+            finally
+            {
+                if (completed && standby is not null) standby.ReturnDiscovery(client);
+                else client.Dispose();
+            }
         }
-        finally { client?.Dispose(); }
     }
 
     public void Dispose()

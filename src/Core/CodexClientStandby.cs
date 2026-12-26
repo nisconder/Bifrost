@@ -1,132 +1,105 @@
-using System.ComponentModel;
-
 namespace HarnessBridge;
 
-// At most one unattached transport is idle per owner. Renting transfers exclusive ownership.
+// Each spare has one owner. A late timer callback may retire only its own connection.
 internal sealed class CodexClientStandby : IDisposable
 {
-    private sealed record Entry(string? Folder,Task<CodexAppServer> Connection);
-    private readonly object gate=new();
-    private readonly Timer timer;
-    private readonly CancellationTokenSource shutdown=new();
+    private sealed record Entry(string? Folder,Task<CodexAppServer> Client);
+    private readonly Lock gate = new();
+    private readonly CancellationTokenSource shutdown = new();
+    private Timer? expiry;
     private Entry? idle;
-    private long expires;
     private bool closed;
-    private static readonly TimeSpan Lifetime=TimeSpan.FromSeconds(30);
 
-    internal CodexClientStandby() => timer=new Timer(_=>Expire(),null,Timeout.Infinite,Timeout.Infinite);
+    internal void Prime(string folder) => Offer(folder,null);
 
-    private void Store(Entry entry)
+    internal void ReturnDiscovery(CodexAppServer client)
     {
-        idle=entry;
-        expires=Environment.TickCount64+(long)Lifetime.TotalMilliseconds;
-        timer.Change(Lifetime,Timeout.InfiniteTimeSpan);
+        if (!Offer(null,client)) client.Dispose();
     }
 
-    internal void Prime(string folder)
+    private bool Offer(string? folder,CodexAppServer? client)
     {
         lock (gate)
         {
-            if (!closed && idle is null) Store(new(folder,OpenSpareAsync(folder,shutdown.Token)));
+            if (closed || idle is not null) return false;
+            var entry = idle = new Entry(folder, client is null ? OpenSpareAsync(folder!) : Task.FromResult(client));
+            expiry = new Timer(_ => Expire(entry),null,30_000,Timeout.Infinite);
+            return true;
         }
     }
 
-    private static async Task<CodexAppServer> OpenSpareAsync(string folder,CancellationToken stop)
+    private void Expire(Entry entry)
     {
-        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(stop);
+        lock (gate)
+        {
+            if (!ReferenceEquals(idle,entry)) return;
+            Take();
+        }
+        _ = DiscardAsync(entry);
+    }
+
+    private async Task<CodexAppServer> OpenSpareAsync(string folder)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
         return await CodexAppServer.OpenAsync(timeout.Token,folder);
     }
 
-    private static bool IsTransportFailure(Exception e) => e is IOException or Win32Exception or OperationCanceledException
-        or InvalidOperationException or ArgumentException or JsonException or KeyNotFoundException;
-
-    internal void ReturnDiscovery(CodexAppServer client)
+    // Called under the gate. A rented client is no longer subject to standby expiry.
+    private Entry? Take()
     {
-        lock (gate)
-        {
-            if (!closed && idle is null)
-            {
-                Store(new(null,Task.FromResult(client)));
-                return;
-            }
-        }
-        client.Dispose();
+        expiry?.Dispose();
+        var taken = idle;
+        (idle,expiry) = (null,null);
+        return taken;
     }
 
     internal async Task<CodexAppServer> RentAsync(string? folder,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        Entry? taken=null;
+        Entry? spare;
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(closed,this);
-            if (idle is {} entry && string.Equals(entry.Folder,folder,
-                OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal))
-            {
-                taken=entry;
-                idle=null;
-                timer.Change(Timeout.Infinite,Timeout.Infinite);
-            }
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            spare = idle is not null && string.Equals(idle.Folder,folder,comparison) ? Take() : null;
         }
-        if (taken is not null)
+        if (spare is not null)
         {
-            // Once a burst is established, overlap the next handshake with the current delivery.
             if (folder is not null) Prime(folder);
             try
             {
-                var client=await taken.Connection.WaitAsync(ct);
+                var client = await spare.Client.WaitAsync(ct);
                 if (client.IsAlive) return client;
                 client.Dispose();
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                _=DiscardAsync(taken);
+                _ = DiscardAsync(spare);
                 throw;
             }
-            catch (Exception e) when (IsTransportFailure(e))
-            { /* A failed speculative start has never sent user input. Start on demand below. */ }
+            catch (Exception e) when (CodexAppServer.TransportFailure(e)) { /* No user input was issued. */ }
         }
         return await CodexAppServer.OpenAsync(ct,folder);
     }
 
-    private void Expire()
-    {
-        Entry? expired;
-        lock (gate)
-        {
-            if (idle is null) return;
-            long remaining=expires-Environment.TickCount64;
-            if (remaining>0)
-            {
-                timer.Change(remaining,Timeout.Infinite);
-                return;
-            }
-            expired=idle;
-            idle=null;
-        }
-        _=DiscardAsync(expired);
-    }
-
     private static async Task DiscardAsync(Entry entry)
     {
-        try { (await entry.Connection).Dispose(); }
-        catch (Exception e) when (IsTransportFailure(e)) { }
+        try { (await entry.Client).Dispose(); }
+        catch (Exception e) when (CodexAppServer.TransportFailure(e)) { }
     }
 
     public void Dispose()
     {
-        Entry? remaining;
+        Entry? spare;
         lock (gate)
         {
             if (closed) return;
-            closed=true;
-            timer.Dispose();
-            remaining=idle;
-            idle=null;
+            closed = true;
+            spare = Take();
         }
         shutdown.Cancel();
-        if (remaining is not null) DiscardAsync(remaining).GetAwaiter().GetResult();
+        if (spare is not null) DiscardAsync(spare).GetAwaiter().GetResult();
         shutdown.Dispose();
     }
 }
