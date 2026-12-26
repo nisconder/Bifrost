@@ -367,9 +367,8 @@ internal sealed partial class DispatchCatalog : SqliteStore
     internal void Reconcile(PiConnection? pi=null)
     {
         if (pi is null) AuditClosed();
-        var pending = ReadRows("""
-            SELECT id FROM drafts WHERE state IN ('approved','running') AND
-            ($p0 IS NULL OR (workspace=$p0 AND json_extract(spec,'$.PiCoordinatorSession')=$p1)) ORDER BY created
+        var pending = ReadRows($"""
+            SELECT id FROM drafts d WHERE state IN ('approved','running') AND {InScope} ORDER BY created
             """,r => r.GetString(0),pi is null?null:FolderKey(pi.Workspace),pi?.Chat);
         foreach (var id in pending)
         {

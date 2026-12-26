@@ -29,13 +29,11 @@ internal sealed partial class DispatchCatalog
         Write(tx=>Execute(tx,"INSERT INTO sandbox_receipts(draft,chat,policy,at) VALUES($p0,$p1,$p2,$p3) ON CONFLICT(draft) DO UPDATE SET chat=excluded.chat,policy=excluded.policy,at=excluded.at",id,chat,policy,Now));
     }
 
-    internal (string Draft,string Chat)? ClaimWorkspaceNotice() => Write<(string,string)?>(tx=>
-    {
-        var rows=Select(tx,"SELECT w.draft,c.chat FROM workspace_notices w JOIN coordinator_returns c ON c.draft=w.draft JOIN drafts d ON d.id=w.draft WHERE w.sent=0 AND d.state='running' LIMIT 1",r=>(r.GetString(0),r.GetString(1)));
-        if (rows.Count==0) return null;
-        Execute(tx,"UPDATE workspace_notices SET sent=1 WHERE draft=$p0",rows[0].Item1);
-        return rows[0];
-    });
+    internal (string Draft,string Chat)? ClaimWorkspaceNotice() => Write(tx=>Select<(string,string)?>(tx,"""
+        UPDATE workspace_notices SET sent=1 WHERE draft=(SELECT w.draft FROM workspace_notices w
+          JOIN coordinator_returns c ON c.draft=w.draft JOIN drafts d ON d.id=w.draft WHERE w.sent=0 AND d.state='running' LIMIT 1)
+        RETURNING draft,(SELECT chat FROM coordinator_returns WHERE draft=workspace_notices.draft)
+        """,r=>(r.GetString(0),r.GetString(1))).SingleOrDefault());
     internal void RearmWorkspaceNotice(string id)=>Write("UPDATE workspace_notices SET sent=0 WHERE draft=$p0",id);
 
     private string? AntigravityWorkspace(PlanProgress p)
@@ -289,16 +287,15 @@ internal sealed partial class DispatchCatalog
     {
         if (Origin!="antigravity" || p.CoordinatorHost=="pi" || p.Display is not { } display) return null;
         bool blocked=display.Stage is "blocked" or "offline" or "overdue" or "desktop_turn_required" || (display.Stage=="queued" && display.Problem is not null);
-        return Write<(string,string)?>(tx=>
-        {
-            if (Scalar(tx,"SELECT chat FROM coordinator_returns WHERE draft=$p0",p.DraftId) is not string chat) return null;
-            string? previous=(string?)Scalar(tx,"SELECT signature FROM coordinator_alerts WHERE draft=$p0",p.DraftId);
-            string key=blocked?display.Headline+" "+display.Problem:"recovered";
-            if (p.State=="complete" || (previous is null && !blocked) || previous==key ||
-                (!blocked && display.Stage is "waiting" or "queued")) return null;
-            Execute(tx,"INSERT INTO coordinator_alerts(draft,signature) VALUES($p0,$p1) ON CONFLICT(draft) DO UPDATE SET signature=excluded.signature",p.DraftId,key);
-            return (chat,key);
-        });
+        if (p.State=="complete" || (!blocked && display.Stage is "waiting" or "queued")) return null;
+        string key=blocked?display.Headline+" "+display.Problem:"recovered";
+        // Only a transition produces a notice. Recovery requires a previous blocked alert.
+        return Write<(string,string)?>(tx=>Scalar(tx,"""
+            INSERT INTO coordinator_alerts(draft,signature) SELECT draft,$p1 FROM coordinator_returns
+            WHERE draft=$p0 AND ($p2 OR EXISTS(SELECT 1 FROM coordinator_alerts WHERE draft=$p0))
+            ON CONFLICT(draft) DO UPDATE SET signature=excluded.signature WHERE signature!=excluded.signature
+            RETURNING (SELECT chat FROM coordinator_returns WHERE draft=$p0)
+            """,p.DraftId,key,blocked) is string chat ? (chat,key) : null);
     }
     internal void RearmAlert(string id,string key)=>Write("DELETE FROM coordinator_alerts WHERE draft=$p0 AND signature=$p1",id,key);
 }

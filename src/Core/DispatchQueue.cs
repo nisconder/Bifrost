@@ -6,11 +6,13 @@ internal sealed partial class DispatchCatalog
         INSERT INTO sidecar(id,beat) VALUES(1,$p0) ON CONFLICT(id) DO UPDATE SET beat=excluded.beat
         """,Now));
 
-    internal bool ClaimDesktopStart() => Write(tx =>
-    {
-        Execute(tx,"INSERT OR IGNORE INTO sidecar(id,beat) VALUES(1,0)");
-        return Execute(tx,"UPDATE sidecar SET last_launch=$p0 WHERE id=1 AND beat<$p1 AND last_launch<$p1",Now,Now-15_000)==1;
-    });
+    internal bool ClaimDesktopStart() => Write(tx=>Execute(tx,"""
+        INSERT INTO sidecar(id,beat,last_launch) VALUES(1,0,$p0)
+        ON CONFLICT(id) DO UPDATE SET last_launch=excluded.last_launch WHERE beat<$p1 AND last_launch<$p1
+        """,Now,Now-15_000)==1);
+
+    // Pi owns only its chat in this workspace. The desktop pump may recover any ticket.
+    private const string InScope="($p0 IS NULL OR (d.workspace=$p0 AND json_extract(d.spec,'$.PiCoordinatorSession')=$p1))";
 
     // The status view and the claim must agree about which earlier run owns a chat.
     private const string EarlierWake = """
@@ -22,26 +24,19 @@ internal sealed partial class DispatchCatalog
 
     internal WakeJob? Claim(IReadOnlyCollection<string>? activeTickets=null,PiConnection? pi=null) => Write(tx =>
     {
-        string? folder=pi is null?null:FolderKey(pi.Workspace);
-        Execute(tx,"""
+        var job=Select(tx,$"""
             UPDATE wakes SET state='uncertain',detail='上次发送进程退出，等待目标聊天确认。'
-            WHERE state='sending' AND touched<$p0 AND ($p1 IS NULL OR draft IN
-                (SELECT id FROM drafts WHERE workspace=$p1 AND json_extract(spec,'$.PiCoordinatorSession')=$p2))
-            """,Now-60_000,folder,pi?.Chat);
-        Execute(tx,"""
+            WHERE state='sending' AND touched<$p2-60000 AND ($p0 IS NULL OR draft IN (SELECT id FROM drafts d WHERE {InScope}));
             UPDATE continuations SET state='uncertain',detail='等待原聊天领取。' WHERE state='sending' AND ticket IN
-            (SELECT w.ticket FROM wakes w JOIN drafts d ON d.id=w.draft WHERE w.state='uncertain' AND
-                ($p0 IS NULL OR (d.workspace=$p0 AND json_extract(d.spec,'$.PiCoordinatorSession')=$p1)))
-            """,folder,pi?.Chat);
-        var job = Select(tx,$"""
-            UPDATE wakes SET state='sending',touched=$p0,attempts=attempts+1,detail=NULL WHERE ticket=(
-              SELECT w.ticket FROM wakes w JOIN drafts d ON d.id=w.draft
-              WHERE w.state='queued' AND w.touched<=$p0 AND d.state='running' AND w.chat NOT LIKE 'mcp:%'
-                AND ($p2 IS NULL OR (d.workspace=$p2 AND json_extract(d.spec,'$.PiCoordinatorSession')=$p3))
-                AND w.ticket NOT IN (SELECT value FROM json_each($p1)) AND NOT EXISTS({EarlierWake})
+              (SELECT w.ticket FROM wakes w JOIN drafts d ON d.id=w.draft WHERE w.state='uncertain' AND {InScope});
+            UPDATE wakes SET state='sending',touched=$p2,attempts=attempts+1,detail=NULL WHERE ticket=(
+              SELECT w.ticket FROM wakes w JOIN drafts d ON d.id=w.draft WHERE {InScope}
+                AND w.state='queued' AND w.touched<=$p2 AND d.state='running' AND w.chat NOT LIKE 'mcp:%'
+                AND w.ticket NOT IN (SELECT value FROM json_each($p3)) AND NOT EXISTS({EarlierWake})
               ORDER BY w.rowid LIMIT 1)
             RETURNING ticket,draft,agent,chat
-            """,ReadJob,Now,activeTickets is {Count:>0}?JsonSerializer.Serialize(activeTickets):"[]",folder,pi?.Chat).SingleOrDefault();
+            """,ReadJob,pi is null?null:FolderKey(pi.Workspace),pi?.Chat,Now,
+            activeTickets is {Count:>0}?JsonSerializer.Serialize(activeTickets):"[]").SingleOrDefault();
         if (job is null) return null;
         return Scalar(tx,"""
             UPDATE continuations SET state='sending',attempts=attempts+1 WHERE ticket=$p0 AND state='queued' RETURNING signal
