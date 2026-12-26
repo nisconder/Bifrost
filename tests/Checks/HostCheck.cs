@@ -146,6 +146,7 @@ internal static class HostCheck
         BusyRoutes(Path.Combine(root,"routes"),workspace);
         DirectedWake(Path.Combine(root,"receipt"));
         MixedReceipts(Path.Combine(root,"mixed"));
+        MixedReceipts(Path.Combine(root,"interrupted"),interrupt:true);
         MixedJoins(Path.Combine(root,"joins"));
         InterruptedTurns(Path.Combine(root,"turn-errors"));
         LegacyRead(Path.Combine(root,"legacy"),workspace);
@@ -310,7 +311,7 @@ internal static class HostCheck
         Console.WriteLine("PASS mixed native/MCP joins, mismatched identities, missing workers and in-flight continuations.");
     }
 
-    private static void MixedReceipts(string root)
+    private static void MixedReceipts(string root,bool interrupt=false)
     {
         const string worker="执行者 'α'", task="核验 1", peer="工人 β";
         var catalog=new DispatchCatalog(root);
@@ -374,7 +375,8 @@ internal static class HostCheck
         Record(peer,"other",other,"uncertain");
         board.Send(worker,"denied","宿主要求授权","lead",task,new(FinishPermissionDenied:true));
         Check(Read()[6] is {State:"uncertain",Detail:"保留"},"read-only view applied a permission transition");
-        catalog.Reconcile();
+        if (interrupt) RetryReceipts(db,catalog,id);
+        else catalog.Reconcile();
         var reconciled=Read();
         Check(reconciled.Single(r=>r.Agent==worker && r.EventSequence==first).State=="received"
             && reconciled.Single(r=>r.EventSequence==denied) is {State:"permission_blocked",Detail:null}
@@ -383,6 +385,35 @@ internal static class HostCheck
             "permission state leaked, overrode an ack, or skipped the peer's unanswered work");
         count.CommandText="SELECT COUNT(*) FROM continuations WHERE state='permission_blocked'";
         Check((long)count.ExecuteScalar()! == 1,"denial affected another task or replaced a durable acknowledgement");
+    }
+
+    private static void RetryReceipts(SqliteConnection db,DispatchCatalog catalog,string id)
+    {
+        using var count=db.CreateCommand();
+        // Both members joined before their native send receipts arrived. Interrupt one
+        // continuation update, then verify a retry records each join exactly once.
+        count.CommandText="""
+            UPDATE wakes SET state='sent' WHERE draft=$id;
+            CREATE TRIGGER fail_once BEFORE UPDATE OF state ON continuations
+            WHEN new.state='permission_blocked' BEGIN SELECT RAISE(ABORT,'interrupt receipt'); END;
+            """;
+        count.Parameters.AddWithValue("$id",id);
+        count.ExecuteNonQuery();
+        count.CommandText="SELECT COUNT(*) FROM progress_events WHERE draft=$id AND state='started'";
+        long prior=(long)count.ExecuteScalar()!;
+        try
+        {
+            catalog.Reconcile();
+            throw new InvalidOperationException("receipt fault was not reached");
+        }
+        catch (SqliteException e) when (e.SqliteErrorCode==19 && e.Message.Contains("interrupt receipt")) { }
+        using (var drop=db.CreateCommand())
+        {
+            drop.CommandText="DROP TRIGGER fail_once";
+            drop.ExecuteNonQuery();
+        }
+        catalog.Reconcile();
+        Check((long)count.ExecuteScalar()! == prior+2,"join acknowledgement lost or published twice after retry");
     }
 
     private static void LegacyColumns(string data,string folder)
