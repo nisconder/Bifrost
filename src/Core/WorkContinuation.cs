@@ -24,7 +24,7 @@ internal sealed partial class ProjectStore
         WHERE t.assignee=$p0 AND t.state='queued'
           AND NOT EXISTS(SELECT 1 FROM denied WHERE denied.task=t.id)
           AND NOT EXISTS(SELECT 1 FROM tasks busy WHERE busy.assignee=$p0 AND busy.state='running')
-          AND NOT EXISTS(SELECT 1 FROM deps d JOIN tasks p ON p.id=d.needs WHERE d.task=t.id AND p.state!='done')
+          AND NOT EXISTS({UnfinishedParent})
         GROUP BY t.id
         UNION ALL
         SELECT COALESCE(e.task,''),e.seq,CASE WHEN e.kind='question' THEN 0 ELSE 2 END FROM events e JOIN members m ON m.name=e.recipient
@@ -37,22 +37,24 @@ internal sealed partial class ProjectStore
         """,ReadSignal,agent,includeHistorical?1:0,codexQueue?1:0).SingleOrDefault();
 
     // Older sidecars do not save every receipt. Infer them from one board snapshot, without changing the catalog.
-    internal void InferReceipts(List<ContinuationReceipt> rows)
+    internal void InferReceipts(List<ContinuationReceipt> rows,string? worker=null)
     {
         if (rows.All(r=>r.State=="received")) return;
         var pending=rows.Select(r=>r.State=="received" ? null : new { r.Agent,r.TaskId,r.EventSequence });
-        var received=ReadRows("""
-            WITH signals AS (SELECT key, value->>'Agent' agent, value->>'TaskId' task, value->>'EventSequence' seq FROM json_each($p0))
-            SELECT s.key FROM signals s JOIN events e ON e.seq=s.seq JOIN members m ON m.name=s.agent
-            WHERE CASE WHEN e.kind IN ('message','question') THEN e.recipient=s.agent AND
-              (m.ack>=e.seq OR (e.kind='question' AND EXISTS(SELECT 1 FROM questions q WHERE q.id=e.reference AND q.answer IS NOT NULL)))
-            ELSE EXISTS(SELECT 1 FROM events c WHERE c.kind='claimed' AND c.actor=s.agent AND c.task=s.task AND c.seq>e.seq) END
-            """,r=>r.GetInt32(0),JsonSerializer.Serialize(pending));
-        foreach (int i in received) rows[i]=rows[i] with { State="received",Detail=null };
+        // Only the worker pump persists a denial. Acknowledgements take priority over a later denial.
+        string blocked=worker is null?"":$"WHEN s.task IN ({DeniedTasks}) THEN 'permission_blocked'";
+        var results=ReadRows($"""
+            WITH signals AS (SELECT key, value->>'Agent' agent, value->>'TaskId' task, value->>'EventSequence' seq FROM json_each($p1))
+            SELECT s.key, CASE WHEN m.name IS NOT NULL AND
+              CASE WHEN e.kind IN ('message','question') THEN e.recipient=s.agent AND
+                (m.ack>=e.seq OR (e.kind='question' AND EXISTS(SELECT 1 FROM questions q WHERE q.id=e.reference AND q.answer IS NOT NULL)))
+              ELSE EXISTS(SELECT 1 FROM events c WHERE c.kind='claimed' AND c.actor=s.agent AND c.task=s.task AND c.seq>e.seq) END
+              THEN 'received' {blocked} END
+            FROM signals s LEFT JOIN events e ON e.seq=s.seq LEFT JOIN members m ON m.name=s.agent
+            """,r=>(r.GetInt32(0),Optional(r,1)),worker,JsonSerializer.Serialize(pending));
+        foreach (var (i,state) in results)
+            if (state is not null) rows[i]=rows[i] with { State=state,Detail=null };
     }
-
-    internal bool FinishPermissionPending(string agent,string task) =>
-        ReadExists($"{DeniedTasks} AND t.id=$p1 LIMIT 1",agent,task);
 }
 
 internal sealed partial class DispatchCatalog
@@ -112,17 +114,14 @@ internal sealed partial class DispatchCatalog
         {
             var waiting=ReadRows("SELECT task,signal,state FROM continuations WHERE ticket=$p0 AND state NOT IN ('received','permission_blocked','closed')",
                 r=>new ContinuationReceipt(worker.Agent,r.GetString(0),r.GetInt64(1),r.GetString(2),null),worker.Ticket);
-            board.InferReceipts(waiting);
-            foreach (var old in waiting)
-            {
-                if (old.State!="received" && !board.FinishPermissionPending(worker.Agent,old.TaskId)) continue;
-                // A native A2A wake may have won the race before the fallback was sent.
-                Write("""
-                    UPDATE wakes SET state='started',detail=NULL WHERE ticket=$p0 AND state='queued'
-                    AND EXISTS(SELECT 1 FROM continuations WHERE ticket=$p0 AND task=$p1 AND signal=$p2 AND state='queued');
-                    UPDATE continuations SET state=$p3,detail=NULL WHERE ticket=$p0 AND task=$p1 AND signal=$p2
-                    """,worker.Ticket,old.TaskId,old.EventSequence,old.State=="received"?"received":"permission_blocked");
-            }
+            board.InferReceipts(waiting,worker.Agent);
+            // A native A2A wake may have won the race before the fallback was sent.
+            var changes=waiting.Where(r=>r.State is "received" or "permission_blocked");
+            if (changes.Any()) Write(tx=>ExecuteRows(tx,"""
+                UPDATE wakes SET state='started',detail=NULL WHERE ticket=$p0 AND state='queued'
+                AND EXISTS(SELECT 1 FROM continuations WHERE ticket=$p0 AND task=$p1 AND signal=$p2 AND state='queued');
+                UPDATE continuations SET state=$p3,detail=NULL WHERE ticket=$p0 AND task=$p1 AND signal=$p2
+                """,changes.Select(r=>new object[]{worker.Ticket,r.TaskId,r.EventSequence,r.State})));
 
             bool codexQueue=Origin=="antigravity";
             if (board.ReadyToResume(worker.Agent,expediteAgent is not null,codexQueue) is not { } signal) continue;

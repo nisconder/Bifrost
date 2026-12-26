@@ -21,6 +21,7 @@ internal class SqliteStore(string path, bool readOnly = false, int timeout = 5, 
 
     internal T Read<T>(Func<SqliteTransaction,T> query) => Run(query, true);
     internal T Write<T>(Func<SqliteTransaction,T> change) => Run(change, false);
+    protected void Write(Action<SqliteTransaction> change) => Write(tx=>{ change(tx); return 0; });
 
     // Bind times and perform dependent reads inside Write(tx => ...) when they must follow the lock.
     protected List<T> ReadRows<T>(string sql, Func<SqliteDataReader,T> read, params object?[] args) =>

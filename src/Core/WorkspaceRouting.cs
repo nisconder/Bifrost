@@ -173,7 +173,6 @@ internal sealed partial class DispatchCatalog
                 if (IssuedTicket(tx,ticket) is {} job && IsDedicated(job.Chat) && AntigravitySidecar.MatchesPrompt(job,initialPrompt))
                     LearnCreated(tx,job,chat);
             }
-            return true;
         });
     }
 
