@@ -10,7 +10,7 @@ namespace HarnessBridge.Desktop;
 public partial class MainWindow : Window
 {
     private readonly Pair pair;
-    private readonly ObservableCollection<BridgeMessage> messages = [];
+    private ObservableCollection<BridgeMessage> messages = [];
     private readonly CancellationTokenSource lifetime = new();
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Endpoint? endpoint;
@@ -92,8 +92,7 @@ public partial class MainWindow : Window
     private void LoadHistory(IEnumerable<BridgeMessage> rows, BridgeMessage? focus=null)
     {
         focus ??= Selected;
-        messages.Clear();
-        foreach (var row in rows) messages.Add(row);
+        Messages.ItemsSource = messages = new(rows);
         if (focus is not null) Messages.SelectedItem = Find(focus.Incoming,focus.MessageId);
     }
 
@@ -117,7 +116,7 @@ public partial class MainWindow : Window
     private void Compose(BridgeMessage? row)
     {
         replyTo = row?.TaskId;
-        ComposeLabel.Text = row is null ? "写消息" : "回复 · " + row.Preview[..Math.Min(24,row.Preview.Length)];
+        ComposeLabel.Text = row?.Preview is {} text ? "回复 · " + text[..Math.Min(24,text.Length)] : "写消息";
         CancelReplyButton.Visibility = Visible(row is not null);
         SendButton.Content = row is null ? "发送" : "发送回复";
         if (row is not null) Draft.Focus();
@@ -182,7 +181,7 @@ public partial class MainWindow : Window
         lifetime.Cancel();
         try
         {
-            if (!ready.Task.IsCompleted) { try { await ready.Task; } catch { } }
+            await Ready.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
             if (endpoint is not null) { endpoint.Changed -= QueueUpdate; await endpoint.DisposeAsync(); }
         }
         finally { mayClose = true; _ = Dispatcher.InvokeAsync(Close); }
