@@ -30,8 +30,45 @@ internal static class ProjectCheck
     private static bool Event(JsonElement e,string kind,string body) => e.GetProperty("events").EnumerateArray()
         .Any(x => Text(x,"kind") == kind && Text(x,"text") == body);
 
+    private static void CheckPublication(string root)
+    {
+        var board=new ProjectStore(Path.Combine(root,"publication"));
+        const string who="O'Brien #1", lead="协调者", input="依赖 😄", other="上游.$\"名", text="多行 🧪\r\n\\u0000 \0 后半段";
+        board.Join(who,"antigravity",new(39000,"peer","test"));
+        board.Join(lead,"codex",new(39001,"lead","test"));
+        // Forward references, non-ASCII identifiers and order all have to survive publication and replay.
+        WorkItem[] tasks=[new("交付",who,text,"check",[other,input,other]),new(input,lead,text,"verify"),new(other,lead,"ok",text)];
+        board.Publish(lead,"plan","context",tasks);
+        board.Publish(lead,"plan","context",tasks);
+        var view=board.Snapshot(who);
+        Verify(view.Revision==4 && view.Tasks.Select(t=>t.Task.Id).SequenceEqual(tasks.Select(t=>t.Id)) &&
+            view.Tasks[0].Task.Instruction==text && view.Tasks[2].Task.Acceptance==text &&
+            view.Tasks[0].Task.DependsOn!.SequenceEqual(new[]{other,input}.Order(StringComparer.Ordinal)),
+            "publication damaged task contents, order or dependencies");
+        Verify(board.Next(who,null).Assignment is null,"dependent task was published as ready");
+        foreach (var id in new[]{input,other})
+        {
+            Verify(board.Next(lead,null).Assignment!.Work.Task.Id==id,"task claim order changed");
+            board.Finish(lead,id,"ok");
+        }
+        var packet=board.Next(who,null).Assignment!;
+        Verify(packet.Work.Task.Id=="交付" && packet.Inputs.Count==2 && packet.Inputs.All(i=>i.State=="done"),"dependency handoff incomplete");
+        var followup=new WorkItem("二次核验",who,"verify","ok",[input]);
+        board.Assign(lead,followup);
+        board.Finish(who,"交付","done");
+        board.Next(who,null);
+        board.Defer(who,followup.Id,[other,other]);
+        var prior=board.Snapshot(lead);
+        board.Assign(lead,followup);
+        try { board.Assign(lead,followup with { DependsOn=[input,other] }); throw new InvalidOperationException("changed dependency was accepted"); }
+        catch (InvalidOperationException e) when (e.Message.Contains("另一条派工")) { }
+        Verify(board.Snapshot(lead).Revision==prior.Revision && prior.Tasks.Last().Task.DependsOn!.Length==2,
+            "replay conflated planned and deferred dependencies");
+    }
+
     internal static async Task<int> RunAsync(string root,string exe)
     {
+        CheckPublication(root);
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(100));
         var ct = limit.Token;
         Task<McpClient> Start(string host) => McpClient.CreateAsync(new StdioClientTransport(new()
