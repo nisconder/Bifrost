@@ -522,7 +522,7 @@
                                                             </DockPanel>
                                                         </Border>
                                                         <Grid MinHeight="56">
-                                                            <ListBox x:Name="Models" SelectionChanged="ModelChanged" PreviewMouseLeftButtonUp="PickModelRow" ItemContainerStyle="{StaticResource ListRow}"
+                                                            <ListBox x:Name="Models" SelectionChanged="PickModel" PreviewMouseLeftButtonUp="PickModel" ItemContainerStyle="{StaticResource ListRow}"
                                                                      AutomationProperties.Name="工作会话模型" IsTextSearchEnabled="True" TextSearch.TextPath="Name">
                                                                 <ListBox.ItemTemplate><DataTemplate><DockPanel ToolTip="{Binding Model}">
                                                                     <b:Symbol Kind="check" DockPanel.Dock="Right" Foreground="{StaticResource Accent}" Margin="6,0,3,0">

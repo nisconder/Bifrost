@@ -17,7 +17,7 @@ public partial class PanelWindow
         editingDraft=Editable(run,state);
         ApplyDraft.IsChecked=false;
         var targets=RunView.TargetHosts(state);
-        HostPicker.ItemsSource=Hosts.Concat(targets.Where(id=>!Hosts.Any(h=>h.Id==id)).Select(id=>new HostOption(id,RunView.Host(id)))).ToList();
+        HostPicker.ItemsSource=Hosts.UnionBy(targets.Select(id=>new HostOption(id,RunView.Host(id))),h=>h.Id).ToList();
         var selectedHost=(WorkRows.SelectedItem as TaskLine)?.Host;
         bool openSettings=InitialSettingsHost is not null &&
             string.Equals(workspace,scope,StringComparison.OrdinalIgnoreCase);
@@ -151,9 +151,7 @@ public partial class PanelWindow
     {
         if (e.Key==Key.Escape) ClosePicker();
         else if (e.Key==Key.Enter && (ModelSearch.IsKeyboardFocusWithin || Models.IsKeyboardFocusWithin))
-        {
-            if ((Models.SelectedItem ?? (Models.Items.Count==1?Models.Items[0]:null)) is CodexModelChoice chosen) ChooseModel(chosen);
-        }
+            PickModel(sender,e);
         else if (e.Key==Key.Down && ModelSearch.IsKeyboardFocusWithin && Models.Items.Count>0)
         {
             if (Models.SelectedIndex<0) Models.SelectedIndex=0;
@@ -164,19 +162,22 @@ public partial class PanelWindow
         else return;
         e.Handled=true;
     }
-    private void PickModelRow(object sender,MouseButtonEventArgs e)
+    private void PickModel(object sender,RoutedEventArgs e)
     {
-        if (e.OriginalSource is not DependencyObject source ||
-            ItemsControl.ContainerFromElement(Models,source) is not ListBoxItem { DataContext:CodexModelChoice choice }) return;
-        e.Handled=true;
-        ChooseModel(choice);
-    }
-    private void ChooseModel(CodexModelChoice choice,bool close=true)
-    {
+        // Arrow keys move the highlight inside the popup. Only a click or Enter commits it.
+        if (e is SelectionChangedEventArgs && (modelBinding || ModelMenu.IsOpen)) return;
+        var selected=e switch
+        {
+            MouseButtonEventArgs => e.OriginalSource is DependencyObject source ?
+                (ItemsControl.ContainerFromElement(Models,source) as ListBoxItem)?.DataContext : null,
+            KeyEventArgs when Models.Items.Count==1 => Models.Items[0],
+            _ => Models.SelectedItem
+        };
+        if (selected is not CodexModelChoice choice) return;
         stagedModel=choice;
         string? prior=(Efforts.SelectedItem as Depth)?.Value;
         ShowDepths(choice,prior is not null && (choice==Inherit || choice.Efforts.Contains(prior))?prior:null);
-        if (close) ClosePicker();
+        if (e is not SelectionChangedEventArgs) { e.Handled=true; ClosePicker(); }
     }
     private void ClosePicker()
     {
@@ -294,11 +295,6 @@ public partial class PanelWindow
         catch (Exception ex) {SettingsMessage.Text=ex.Message;}
     }
 
-    private void ModelChanged(object sender,SelectionChangedEventArgs e)
-    {
-        if (modelBinding || ModelMenu.IsOpen || Models.SelectedItem is not CodexModelChoice choice) return;
-        ChooseModel(choice,close:false);
-    }
     private async void ConfigureGrok(object sender,RoutedEventArgs e)
     {
         bool next=sender==NextGrokButton;
