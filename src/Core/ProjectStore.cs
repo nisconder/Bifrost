@@ -2,7 +2,11 @@ namespace HarnessBridge;
 
 internal sealed partial class ProjectStore : SqliteStore
 {
-    public ProjectStore(string directory,bool readOnly=false) : base(directory,"project.sqlite",readOnly)
+    internal const string FileName="project.sqlite";
+    internal static ProjectStore OpenPublished(string directory,string missing) =>
+        File.Exists(Path.Combine(directory,FileName)) ? new(directory,true) : throw new ArgumentException(missing);
+
+    public ProjectStore(string directory,bool readOnly=false) : base(directory,FileName,readOnly)
     {
         if (readOnly) return;
         Initialize("""

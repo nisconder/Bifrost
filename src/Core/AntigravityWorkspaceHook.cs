@@ -62,8 +62,7 @@ public static class AntigravityWorkspaceHook
     {
         chat=DispatchCatalog.Conversation(chat);
         string store=ProjectCoordinator.BoardPath(dataRoot,project);
-        RejectInputIf(!File.Exists(Path.Combine(store,"project.sqlite")), "找不到指定工程的原任务板。");
-        var (plan,tasks)=new ProjectStore(store,true).PublishedBy("antigravity");
+        var (plan,tasks)=ProjectStore.OpenPublished(store,"找不到指定工程的原任务板。").PublishedBy("antigravity");
         string folder=DispatchCatalog.Folder(workspace);
         string scope=Path.GetFileName(store);
         string boundary="(?<![\\w/\\\\.-])"+Regex.Escape(folder.Replace('/','\\'))+"(?=$|[\\s`'\"),，。;；])";

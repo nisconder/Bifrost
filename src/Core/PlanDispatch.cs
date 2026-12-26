@@ -82,9 +82,9 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         RequirePlanner(workspace);
         host ??= agent=="pi" && options.Side!="pi" ? "pi":catalog.Peer;
         RejectInputIf(host==options.Side, "请选择对端宿主。");
-        if (!HarnessHost.Describe(host).NativeChatWake) return JoinedTarget(Root,workspace,agent,host);
-        var live=host=="codex"?Discover(workspace):null;
-        return ForPeer(host).Choices(workspace,agent,live);
+        return HarnessHost.Describe(host).NativeChatWake
+            ? ForPeer(host).Choices(workspace,agent,host=="codex"?Discover(workspace):null)
+            : JoinedTarget(Root,DispatchCatalog.Folder(workspace),ProjectStore.Name(agent),host);
     }
 
     public List<WorkspaceRun> Runs(string workspace)
@@ -118,10 +118,8 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         return new("joined",draft.DraftId,participant);
     }
 
-    private static TargetChoice JoinedTarget(string root,string workspace,string agent,string host)
+    private static TargetChoice JoinedTarget(string root,string folder,string agent,string host)
     {
-        string folder=DispatchCatalog.Folder(workspace);
-        agent=ProjectStore.Name(agent);
         if (host=="pi") return PiSessions.Target(root,folder,agent);
         var choice=new TargetChoice(new ChatTarget(agent,Host:host),"mcp_project_join",[]);
         if(host!="grok-build")return choice;
@@ -168,9 +166,7 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         RejectInputIf(!Path.IsPathFullyQualified(workspace) || !Directory.Exists(workspace), "请提供已发布工程的实际绝对目录 workspace。");
         RejectInputIf(ProjectCoordinator.ManagedProject(project) is not null,
             "这个项目已有派工编号，请沿用原 draftId 和 revision。");
-        var path=ProjectCoordinator.BoardPath(Root,project);
-        RejectInputIf(!File.Exists(Path.Combine(path,"project.sqlite")), "找不到已发布的原项目。");
-        var board=new ProjectStore(path,true);
+        var board=ProjectStore.OpenPublished(ProjectCoordinator.BoardPath(Root,project),"找不到已发布的原项目。");
         var (plan,tasks)=board.PublishedBy(options.Side!);
         var remote=ProjectCoordinator.RemoteOwners(tasks,plan.Owner);
         RejectInputIf(remote.Length!=1, "旧任务板自动恢复需要唯一的对端角色，多宿主计划请先按原分工核对目标。");
@@ -182,14 +178,13 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         return Confirm(draft.DraftId,draft.Revision);
     }
 
-    public async Task<ConfirmedPlan> ExecuteSelectedAsync(string? draftId,int? revision,string? project,string? workspace,CancellationToken ct,string? reasoningEffort=null)
-    {
-        if (draftId is not null && revision is not null && project is null && workspace is null)
-            return await ExecuteAsync(draftId,revision.Value,ct,reasoningEffort);
-        RejectInputIf(project is null || workspace is null || draftId is not null || revision is not null,
-            "请传草案的 draftId、revision，或已发布原项目的 project、workspace。");
-        return await JoinConfirmed(await ConfirmPublishedAsync(project,workspace,ct,reasoningEffort),ct);
-    }
+    public async Task<ConfirmedPlan> ExecuteSelectedAsync(string? draftId,int? revision,string? project,string? workspace,CancellationToken ct,string? reasoningEffort=null) =>
+        (draftId,revision,project,workspace) switch
+        {
+            ({} id,{} version,null,null) => await ExecuteAsync(id,version,ct,reasoningEffort),
+            (null,null,{} name,{} folder) => await JoinConfirmed(await ConfirmPublishedAsync(name,folder,ct,reasoningEffort),ct),
+            _ => throw new ArgumentException("请传草案的 draftId、revision，或已发布原项目的 project、workspace。")
+        };
 
     public async Task<ConfirmedPlan> ExecuteAsync(string draftId,int revision,CancellationToken ct,string? reasoningEffort=null)
     {
@@ -197,11 +192,8 @@ public sealed class PlanDispatch(LaunchOptions options,ProjectCoordinator projec
         return await JoinConfirmed(Confirm(draftId,revision,reasoningEffort),ct);
     }
 
-    private async Task<ConfirmedPlan> JoinConfirmed(QueuedPlan run, CancellationToken ct)
-    {
-        var lead=await projects.JoinAsync(run.Progress.RunProject,run.Coordinator,ct);
-        return new(lead.Member,run.Progress,run.Desktop);
-    }
+    private async Task<ConfirmedPlan> JoinConfirmed(QueuedPlan run, CancellationToken ct) =>
+        new((await projects.JoinAsync(run.Progress.RunProject,run.Coordinator,ct)).Member,run.Progress,run.Desktop);
 
     private enum Request { Status,Resume,Retry }
     public PlanProgress Status(string draftId) => Refresh(draftId,Request.Status);

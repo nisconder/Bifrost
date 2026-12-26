@@ -209,8 +209,7 @@ internal sealed class PiSessions : SqliteStore
 
     internal static ChatDelivery Describe(string root,string origin,PlanProposal draft,ChatDelivery delivery,IEnumerable<WorkStatus> own,ReadySignal? signal)
     {
-        var target=draft.Content.Target(delivery.Agent);
-        if (draft.Content.Workspace is not {} folder || target.ConversationId is not {} chat) return delivery;
+        if (draft.Content.Target(delivery.Agent).ConversationId is not {} chat || draft.Content.Workspace is not {} folder) return delivery;
         if (Reader(root) is not {} db)
             return delivery with { ConversationId=chat,Pi=new("offline",chat) { Workspace=folder } };
         // The lease, acceptance and any refusal must come from a single read-only snapshot.

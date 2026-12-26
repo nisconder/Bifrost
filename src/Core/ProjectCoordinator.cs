@@ -66,9 +66,8 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         project = CheckProject(ProjectStore.Name(project),agent);
         string scope = ProjectScope(project);
         var board = OpenBoard(scope);
-        var server = await TransportAsync(ct);
-        string token = board.Store.Join(agent,options.Side!,server.Route,project);
-        string key = scope + "." + token;
+        var route=(await TransportAsync(ct)).Route;
+        string key=scope+"."+board.Store.Join(agent,options.Side!,route,project);
         members[key] = new Participant(scope,agent,board);
         return new(project,agent,key);
     }
@@ -83,15 +82,14 @@ public sealed class ProjectCoordinator(LaunchOptions options) : IAsyncDisposable
         RejectInputIf(key.Length != 81 || key[32] != '.' || !key[..32].All(Uri.IsHexDigit) || !key[33..].All(Uri.IsHexDigit),
             "请传入 project_join 返回的 member 句柄。");
         string scope = key[..32];
-        RejectInputIf(!File.Exists(Path.Combine(dataRoot,"projects",scope,"project.sqlite")), "未找到该项目。");
+        RejectInputIf(!File.Exists(Path.Combine(dataRoot,"projects",scope,ProjectStore.FileName)), "未找到该项目。");
         var board = OpenBoard(scope);
         var (name,registered) = board.Store.Identify(key[33..],options.Side!);
         RejectStateIf(registered is not null && ProjectScope(CheckProject(registered,name))!=scope,
             "旧成员句柄的工程编号不匹配。请在原桥实例重新领取已派工的任务。");
         var participant = new Participant(scope,name,board);
         if (!attach) return participant;
-        var server = await TransportAsync(ct);
-        board.Store.Attach(name,server.Route);
+        board.Store.Attach(name,(await TransportAsync(ct)).Route);
         return members.GetOrAdd(key,participant);
     }
 

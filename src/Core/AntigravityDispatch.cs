@@ -180,8 +180,7 @@ public static class AntigravitySidecar
         {
             string prompt="Harness Bridge status update "+BridgeId.Ticket(id)+
                 ". Read plan_status for this draft in the original chat. Tell the user display.headline, display.problem, display.next and link display.page. Continue authorized work and wait for actual receipts.";
-            var sent=await SendNativeAsync(alert.Chat,prompt,stop);
-            if (sent.State!="queued") return;
+            if ((await SendNativeAsync(alert.Chat,prompt,stop)).State!="queued") return;
             catalog.RearmAlert(id,alert.Key);
             retryAfter[id]=Environment.TickCount64+6000;
         }
@@ -221,12 +220,10 @@ public static class AntigravitySidecar
         }
         async Task SendReturn(CoordinatorNotice notice)
         {
-            string id=BridgeId.Ticket(notice.Draft);
-            string prompt="Harness Bridge coordinator update "+id+". Codex posted new work in this approved run. "+
+            string prompt="Harness Bridge coordinator update "+BridgeId.Ticket(notice.Draft)+". Codex posted new work in this approved run. "+
                 "Use plan_status with this draftId and work_next with your coordinator member in this original chat. "+
                 "Answer pending questions and verify the returned work. Finish your assigned tasks and report actual results here.";
-            var result=await SendNativeAsync(notice.Chat,prompt,stop);
-            catalog.RecordReturn(notice,result.State);
+            catalog.RecordReturn(notice,(await SendNativeAsync(notice.Chat,prompt,stop)).State);
         }
         await new DispatchPump(changed).ProcessAsync(pump =>
         {

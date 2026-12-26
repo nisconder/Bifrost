@@ -74,7 +74,7 @@ internal sealed partial class DispatchCatalog
     // The board may be missing, or temporarily unavailable while another process upgrades it.
     private (long MaxSeq, bool HasUnfinished) ReadBoardState(string project)
     {
-        string path = Path.Combine(ProjectCoordinator.BoardPath(root,project), "project.sqlite");
+        string path = Path.Combine(ProjectCoordinator.BoardPath(root,project), ProjectStore.FileName);
         if (!File.Exists(path)) return default;
         try
         {

@@ -66,7 +66,7 @@ public sealed class ProjectPanel(string dataRoot)
     public (int Revision,string State,long Main,long Wal,long Size) ChangeStamp(PanelRun run)
     {
         var project=run.Published ? run.Project : "HB-"+run.Id;
-        var path=Path.Combine(ProjectCoordinator.BoardPath(DataRoot,project),"project.sqlite");
+        var path=Path.Combine(ProjectCoordinator.BoardPath(DataRoot,project),ProjectStore.FileName);
         var file=new FileInfo(path);
         var wal=new FileInfo(path+"-wal");
         return (run.Revision,run.CatalogState,file.LastWriteTimeUtc.Ticks,wal.LastWriteTimeUtc.Ticks,wal.Exists?wal.Length:0);

@@ -58,8 +58,7 @@ internal sealed partial class DispatchCatalog
             // Read the board while serializing catalog transitions. Assignment never holds its board write lock here.
             var owners=board.UnfinishedOwners();
             if (owners.Count==0) return;
-            int reopened=Execute(tx,"UPDATE drafts SET state='running' WHERE id=$p0 AND state='complete'",draft.DraftId);
-            if (reopened!=0)
+            if (Execute(tx,"UPDATE drafts SET state='running' WHERE id=$p0 AND state='complete'",draft.DraftId)!=0)
             {
                 Execute(tx,"INSERT INTO progress_pages(draft,final) VALUES($p0,0) ON CONFLICT(draft) DO UPDATE SET final=0",draft.DraftId);
                 Execute(tx,"DELETE FROM final_return_due WHERE draft=$p0",draft.DraftId);
