@@ -11,24 +11,21 @@ foreach ($name in @('Desktop','Mcp','Panel')) {
     if ($LASTEXITCODE -ne 0) { throw "发布 $name 失败。" }
 }
 & (Join-Path $PSScriptRoot 'Write-HostExamples.ps1') -PackageDirectory $target
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Write-HostExamples.ps1') -Destination $target -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $target -Force
-$docs = [IO.Directory]::CreateDirectory((Join-Path $target 'docs'))
-foreach ($document in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'docs/portable.txt'))) {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "docs/$document") -Destination $docs.FullName -Force
+function Copy-PackageAsset([string]$Name, [string]$Folder = '') {
+    $destination = [IO.Directory]::CreateDirectory((Join-Path $target $Folder))
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $Name) -Destination $destination.FullName -Recurse -Force
 }
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt') -Destination $target -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $target -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install-Dispatch.ps1') -Destination $target -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Install-Pi.ps1') -Destination $target -Force
-$piDir = [IO.Directory]::CreateDirectory((Join-Path $target 'Pi'))
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'src/Pi/index.ts') -Destination $piDir.FullName -Force
-$skill = Join-Path $target 'skills/harness-dispatch'
-$null = New-Item -ItemType Directory -Force -Path $skill
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'skills/harness-dispatch/SKILL.md') -Destination $skill -Force
-$pluginDir=Join-Path $target 'plugins'
-$null=[IO.Directory]::CreateDirectory($pluginDir)
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'plugins/harness-bridge') -Destination $pluginDir -Recurse -Force
+Copy-PackageAsset 'Write-HostExamples.ps1'
+Copy-PackageAsset 'README.md'
+foreach ($document in (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'docs/portable.txt'))) {
+    Copy-PackageAsset "docs/$document" 'docs'
+}
+foreach ($file in 'THIRD-PARTY-NOTICES.txt','LICENSE','Install-Dispatch.ps1','Install-Pi.ps1') {
+    Copy-PackageAsset $file
+}
+Copy-PackageAsset 'src/Pi/index.ts' 'Pi'
+Copy-PackageAsset 'skills/harness-dispatch/SKILL.md' 'skills/harness-dispatch'
+Copy-PackageAsset 'plugins/harness-bridge' 'plugins'
 if ($PortableArchive) {
     & (Join-Path $PSScriptRoot 'Export-Portable.ps1') -PackageDirectory $target -ArchivePath $PortableArchive
 }
