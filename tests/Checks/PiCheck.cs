@@ -179,6 +179,13 @@ internal static class PiCheck
         await Send("refused",blocked.Key);
         while (cat.Status(id).Deliveries.Single().State!="settings_blocked") await Task.Delay(20,ct);
         Check(cat.Status(id).Chat.Work.Single() is {State:"阻塞",DeliveryAt:null,DeliveryState:"settings_blocked"},"refused model counted as delivered");
+        await Call(pi,"plan_retry",new {draftId=id,agent="pi"},true,ct);
+        await Call(pi,"plan_resume",new {draftId=id,agent="pi"},true,ct);
+        await Lead("plan_retry",new {draftId=id,agent="pi"});
+        var retried=(await Read("offer")).GetProperty("notice").Deserialize<PiNotice>(Json)!;
+        Check(retried==blocked && cat.Claim() is null,"Pi retry changed the ticket, model settings or destination");
+        await Send("refused",retried.Key);
+        while (cat.Status(id).Deliveries.Single().State!="settings_blocked") await Task.Delay(20,ct);
         await Lead("plan_resume",new {draftId=id,agent="pi"});
         var mismatch=(await Read("offer")).GetProperty("notice").Deserialize<PiNotice>(Json)!;
         await Send("refused",mismatch.Key,reason:"workspace");
