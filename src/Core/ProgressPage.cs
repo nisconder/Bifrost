@@ -278,15 +278,7 @@ internal sealed class ProgressPage
 
         string dir=Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(dir);
-        AtomicWrite(StateScriptPath(path), stateScript, canonical.DraftId);
-        AtomicWrite(path, html, canonical.DraftId);
-    }
-
-    private static void AtomicWrite(string destination,string content,string draftId)
-    {
-        string dir=Path.GetDirectoryName(destination)!;
-        string temporary=Path.Combine(dir,"."+draftId+"-"+Guid.NewGuid().ToString("N")+".tmp");
-        try { File.WriteAllText(temporary,content,new UTF8Encoding(false)); File.Move(temporary,destination,true); }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        foreach (var (destination,body) in new[] { (StateScriptPath(path),stateScript), (path,html) })
+            AtomicTextFile.Stage(dir,"."+canonical.DraftId+"-",body,temp=>File.Move(temp,destination,true));
     }
 }

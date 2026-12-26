@@ -28,16 +28,11 @@ public sealed record Pair(string Side, string Session, string DirectoryPath, int
     {
         var target = Path.Combine(DirectoryPath, "pair.key");
         if (!File.Exists(target))
-        {
-            var temp = Path.Combine(DirectoryPath, Guid.NewGuid().ToString("N") + ".tmp");
-            try
+            AtomicTextFile.Stage(DirectoryPath,"",Convert.ToHexString(RandomNumberGenerator.GetBytes(32)),temp=>
             {
-                File.WriteAllText(temp, Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
-                try { File.Move(temp, target, false); }
-                catch (IOException) when (File.Exists(target)) { /* A concurrently starting peer published its key first. */ }
-            }
-            finally { File.Delete(temp); }
-        }
+                try { File.Move(temp,target,false); }
+                catch (IOException) when (File.Exists(target)) { /* A concurrent peer published its key first. */ }
+            });
         var key = File.ReadAllText(target).Trim();
         if (key.Length != 64 || !key.All(Uri.IsHexDigit)) throw new InvalidDataException("配对密钥文件无效。");
         return key;

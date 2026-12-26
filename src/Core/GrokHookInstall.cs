@@ -36,9 +36,8 @@ public static class GrokHookInstall
         // Grok runs Windows project hooks under PowerShell. Quote each argument as a literal.
         static string Quote(string s)=>"'"+s.Replace("'","''")+"'";
         string command="& "+Quote(executable)+" --grok-hook "+string.Join(" ",new[]{folder,root,server,agent,"900"}.Select(Quote));
-        string path=Path.Combine(folder,".cursor","hooks.json");
-        string? original=File.Exists(path)?File.ReadAllText(path):null;
-        JsonObject document=original is null ? new(){["version"]=1} : JsonNode.Parse(original,documentOptions:ParseOptions)!.AsObject();
+        var hooksFile=new AtomicTextFile(Path.Combine(folder,".cursor","hooks.json"));
+        JsonObject document=hooksFile.Original is {} original ? JsonNode.Parse(original,documentOptions:ParseOptions)!.AsObject() : new(){["version"]=1};
         RejectStateIf(document["version"]?.GetValue<int>()!=1, "此 hooks.json 的版本不受支持。");
         var hooks=(document["hooks"]??=new JsonObject()).AsObject();
         foreach (string name in new[]{"workspaceOpen","sessionStart","sessionEnd","afterMCPExecution","stop"})
@@ -46,18 +45,8 @@ public static class GrokHookInstall
             var list=(hooks[name]??=new JsonArray()).AsArray();
             var ours=list.OfType<JsonObject>().Where(n=>n["command"]?.ToString().Contains(" --grok-hook "+Quote(folder)+" ",StringComparison.Ordinal)==true).ToList();
             foreach (var entry in ours) list.Remove(entry);
-            var entryToAdd=new JsonObject{["command"]=command,["timeout"]=name=="stop"?915:10};
-            list.Add(entryToAdd);
+            list.Add(new JsonObject{["command"]=command,["timeout"]=name=="stop"?915:10});
         }
-        string content=document.ToJsonString(new(){WriteIndented=true})+Environment.NewLine;
-        if (content==original) return;
-        string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try
-        {
-            File.WriteAllText(tmp,content);
-            if ((File.Exists(path)?File.ReadAllText(path):null)!=original) throw new IOException("hooks.json 已由其他程序更新，请重试。");
-            File.Move(tmp,path,overwrite:original is not null);
-        }
-        finally {File.Delete(tmp);}
+        hooksFile.Write(document.ToJsonString(new(){WriteIndented=true})+Environment.NewLine,projectHook:true);
     }
 }
