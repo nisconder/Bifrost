@@ -32,22 +32,23 @@ public partial class PanelWindow
         }
     }
 
-    private ChatDelivery? SelectedHost => snapshot?.Deliveries.FirstOrDefault(p=>p.Host==HostPicker.SelectedValue as string);
+    private string? SettingsHost => HostPicker.SelectedValue as string;
+    private ChatDelivery? SelectedHost => snapshot?.Deliveries.FirstOrDefault(p=>p.Host==SettingsHost);
+    private InferenceSettings ReadPreference(string folder) => piSettings?panel.PiSettings(folder):panel.Settings(folder);
 
     private void UpdateSettingsReceipt()
     {
-        if(HostPicker.SelectedValue is not string host)return;
+        if (SettingsHost is not {} host) return;
         var peer=SelectedHost;
         CopyReported.Visibility=Visible(peer?.ReportedModel is {} name && choices.Any(m=>m.Matches(name) &&
             (peer.ReportedEffort is null || m.Efforts.Contains(peer.ReportedEffort))));
-        NativeDepth.Text=peer?.ReportedModel is {} model?"实际模型   "+model+"  /  "+(peer.ReportedEffort??"档位未报告"):
-            peer?.Pi is {Online:true} pi?"Pi 当前设置   "+pi.Model+"  /  "+pi.Effort:
-            peer is null?"本次未向此宿主派工。":"尚未收到具体模型回执。";
-        if(host=="pi" && peer?.ReportedModel is {} reported && snapshot?.Model is {} planned && reported!=planned)
-            NativeDepth.Text=$"原始回执   {reported}  /  {peer.ReportedEffort??"档位未报告"}"+
-                Environment.NewLine+$"计划型号   {planned}（与回执不一致）";
         NativeModel.Text=RunView.Host(host)+" 在原聊天中选择模型与推理深度";
-        DesktopInfo.Text=NativeDepth.Text;
+        string? receipt=peer?.ReportedModel is {} model?model+"  /  "+(peer.ReportedEffort??"档位未报告"):null;
+        DesktopInfo.Text=NativeDepth.Text=host=="pi" && receipt is not null && snapshot?.Model is {} planned && peer?.ReportedModel!=planned
+            ? $"原始回执   {receipt}{Environment.NewLine}计划型号   {planned}（与回执不一致）"
+            : receipt is not null?"实际模型   "+receipt
+            : peer?.Pi is {Online:true} pi?"Pi 当前设置   "+pi.Model+"  /  "+pi.Effort
+            : peer is null?"本次未向此宿主派工。":"尚未收到具体模型回执。";
         if (peer?.GrokDesktop is {} seen) GrokMessage.Text=Clock(seen.At)+"   "+seen.Description;
         SavedDefault.Text=saved==InferenceSettings.Inherit?"工程偏好   尚未保存":
             "已保存   "+(saved.Model??"沿用模型")+"  /  "+(saved.Effort??"沿用档位");
@@ -66,11 +67,11 @@ public partial class PanelWindow
     private void SelectHost(bool reset=false)
     {
         ModelMenu.IsOpen=false;
-        string? host=HostPicker.SelectedValue as string;
-        bool codex=host=="codex",grok=host=="grok-build",piHost=host=="pi";
+        string? host=SettingsHost;
+        bool codex=host=="codex",piHost=host=="pi";
         CodexSettings.Visibility=Visible(codex || piHost);
         DesktopScroll.Visibility=DesktopSettings.Visibility=Visible(!codex && !piHost);
-        GrokControls.Visibility=Visible(grok);
+        GrokControls.Visibility=Visible(host=="grok-build");
         ApplyDraft.IsEnabled=codex && editingDraft is not null;
         if (!codex) ApplyDraft.IsChecked=false;
         if (!codex || reset) CancelModelRead();
@@ -80,11 +81,10 @@ public partial class PanelWindow
             piSettings=piHost;
             modelLoaded=false;
             choices=[];
-            saved=settingsFolder is null ? InferenceSettings.Inherit : piHost?panel.PiSettings(settingsFolder):panel.Settings(settingsFolder);
+            saved=settingsFolder is null?InferenceSettings.Inherit:ReadPreference(settingsFolder);
             ShowModels(saved);
         }
-        var peer=SelectedHost;
-        bool assigned=peer is not null || snapshot?.Proposal?.Targets.Any(t=>t.Host==host)==true;
+        bool assigned=SelectedHost is not null || snapshot?.Proposal?.Targets.Any(t=>t.Host==host)==true;
         SettingsScope.ToolTip=settingsFolder;
         SettingsScope.Text=settingsFolder is null?"先选择工程。":
             piHost?$"当前工程  {Path.GetFileName(settingsFolder)}     ·     保存后用于此工程后续单独派给 Pi 的计划。":
@@ -94,11 +94,11 @@ public partial class PanelWindow
         SaveButton.IsEnabled=codex && modelLoaded;
         GrokMessage.Text="";
         UpdateSettingsReceipt();
-        if(piHost) _=RefreshChoices(readSaved:!switched);
+        if(piHost) _=RefreshChoices(reload:!switched);
         else if(codex && !modelLoaded)
         {
             SettingsMessage.Text=settingsFolder is null?"先选择工程。":"打开本页后读取 Codex 的可用模型和推理档位。";
-            if(SettingsTab.IsSelected && settingsFolder is not null)_=LoadModelsAsync();
+            if(SettingsTab.IsSelected && settingsFolder is not null) _=RefreshChoices();
         }
     }
 
@@ -112,8 +112,7 @@ public partial class PanelWindow
             if(!SettingsTab.IsSelected)ModelMenu.IsOpen=false;
             LayoutBanner();
         }
-        if(SettingsTab.IsSelected && !modelLoaded && modelRead is null)
-            await LoadModelsAsync();
+        if(SettingsTab.IsSelected && !modelLoaded && modelRead is null && SettingsHost=="codex") await RefreshChoices();
     }
     // Rebuild the list without treating programmatic selection changes as a user's choice.
     private void ShowModels(InferenceSettings? value=null,bool requireChoice=false,bool keepSearch=false)
@@ -137,14 +136,10 @@ public partial class PanelWindow
 
     private void OpenModelPicker(object sender,RoutedEventArgs e)
     {
+        if (e is KeyEventArgs {Key:not (Key.Down or Key.F4)}) return;
+        if (e is KeyEventArgs) e.Handled=true;
         ModelPicker.BringIntoView();
         ModelMenu.IsOpen=true;
-    }
-    private void PickerKeyDown(object sender,KeyEventArgs e)
-    {
-        if(e.Key is not (Key.Down or Key.F4))return;
-        e.Handled=true;
-        OpenModelPicker(sender,e);
     }
     private void ModelMenuOpened(object sender,EventArgs e)
     {
@@ -154,41 +149,37 @@ public partial class PanelWindow
     private void ModelMenuClosed(object sender,EventArgs e) => ShowModels();
     private void ModelMenuKey(object sender,KeyEventArgs e)
     {
-        if(e.Key==Key.Escape)
+        if (e.Key==Key.Escape) ClosePicker();
+        else if (e.Key==Key.Enter && (ModelSearch.IsKeyboardFocusWithin || Models.IsKeyboardFocusWithin))
         {
-            e.Handled=true;
-            ModelMenu.IsOpen=false;
-            ModelPicker.Focus();
-        }
-        else if(e.Key==Key.Enter && (ModelSearch.IsKeyboardFocusWithin || Models.IsKeyboardFocusWithin))
-        {
-            e.Handled=true;
             if ((Models.SelectedItem ?? (Models.Items.Count==1?Models.Items[0]:null)) is CodexModelChoice chosen) ChooseModel(chosen);
         }
-        else if(e.Key==Key.Down && ModelSearch.IsKeyboardFocusWithin && Models.Items.Count>0)
+        else if (e.Key==Key.Down && ModelSearch.IsKeyboardFocusWithin && Models.Items.Count>0)
         {
-            e.Handled=true;
-            if(Models.SelectedIndex<0)Models.SelectedIndex=0;
+            if (Models.SelectedIndex<0) Models.SelectedIndex=0;
             Models.ScrollIntoView(Models.SelectedItem);
             Models.UpdateLayout();
             (Models.ItemContainerGenerator.ContainerFromIndex(Models.SelectedIndex) as ListBoxItem)?.Focus();
         }
+        else return;
+        e.Handled=true;
     }
     private void PickModelRow(object sender,MouseButtonEventArgs e)
     {
-        if(e.OriginalSource is DependencyObject source &&
-            ItemsControl.ContainerFromElement(Models,source) is ListBoxItem { DataContext:CodexModelChoice choice })
-        {
-            e.Handled=true;
-            ChooseModel(choice);
-        }
+        if (e.OriginalSource is not DependencyObject source ||
+            ItemsControl.ContainerFromElement(Models,source) is not ListBoxItem { DataContext:CodexModelChoice choice }) return;
+        e.Handled=true;
+        ChooseModel(choice);
     }
     private void ChooseModel(CodexModelChoice choice,bool close=true)
     {
         stagedModel=choice;
         string? prior=(Efforts.SelectedItem as Depth)?.Value;
         ShowDepths(choice,prior is not null && (choice==Inherit || choice.Efforts.Contains(prior))?prior:null);
-        if (!close) return;
+        if (close) ClosePicker();
+    }
+    private void ClosePicker()
+    {
         ModelMenu.IsOpen=false;
         ModelPicker.Focus();
     }
@@ -200,7 +191,7 @@ public partial class PanelWindow
         if(stagedModel is not null && !items.Contains(stagedModel))items.Add(stagedModel);
         if(words.Length>0)
             items=items.Where(m=>words.All(w=>Contains(m.Name,w)||Contains(m.Model,w)||Contains(m.Id,w))).ToList();
-        Models.ItemsSource=items;
+        SetItems(Models,items);
         Models.SelectedIndex=stagedModel is null ? -1 : items.IndexOf(stagedModel);
         if (items.Count>0) Models.ScrollIntoView(Models.SelectedItem??items[0]);
         ModelLabel.Text=words.Length>0?"搜索结果   "+items.Count:"可用模型   "+choices.Count;
@@ -236,9 +227,32 @@ public partial class PanelWindow
         Efforts.ItemsSource=items;Efforts.SelectedItem=items.FirstOrDefault(d=>d.Value==selected)??items[0];
     }
 
-    private async Task LoadModelsAsync()
+    private async void ReloadModels(object sender,RoutedEventArgs e) => await RefreshChoices(reload:true);
+    private async Task RefreshChoices(bool reload=false)
     {
-        if (settingsFolder is not {} folder || closed || HostPicker.SelectedValue as string!="codex") return;
+        if (settingsFolder is not {} folder) { SettingsMessage.Text="先选择工程。";return; }
+        try
+        {
+            if (piSettings) SaveButton.IsEnabled=modelLoaded=false;
+            if (reload) saved=ReadPreference(folder);
+            if (piSettings)
+            {
+                choices=panel.PiModels(folder);
+                modelLoaded=choices.Count>0 || saved!=InferenceSettings.Inherit;
+                ShowModels(saved,requireChoice:saved==InferenceSettings.Inherit);
+                SettingsMessage.Text=choices.Count==0?"本工程还没有 Pi 模型清单。首次接单或在 Pi 中使用 /bifrost 后重新读取。":
+                    $"本工程最近一次 Pi 连接提供了 {choices.Count} 个可用模型。派工前会再次核对。";
+                return;
+            }
+            if (reload && currentRun is {} run)
+            {
+                var p=panel.Status(run);
+                editingDraft=Editable(run with {Revision=p.Revision},p);
+                ApplyDraft.IsEnabled=editingDraft is not null;
+            }
+        }
+        catch (Exception ex) {SettingsMessage.Text=(piSettings?"未能读取 Pi 设置。":"")+ex.Message;return;}
+        if (closed || SettingsHost!="codex") return;
         CancelModelRead();
         using var cancel=new CancellationTokenSource(TimeSpan.FromSeconds(18));
         modelRead=cancel;modelLoaded=false;
@@ -284,34 +298,6 @@ public partial class PanelWindow
     {
         if (modelBinding || ModelMenu.IsOpen || Models.SelectedItem is not CodexModelChoice choice) return;
         ChooseModel(choice,close:false);
-    }
-    private async void ReloadModels(object sender,RoutedEventArgs e) => await RefreshChoices();
-    private async Task RefreshChoices(bool readSaved=true)
-    {
-        if (settingsFolder is not {} folder) { SettingsMessage.Text="先选择工程。";return; }
-        try
-        {
-            if (piSettings)
-            {
-                SaveButton.IsEnabled=modelLoaded=false;
-                if (readSaved) saved=panel.PiSettings(folder);
-                choices=panel.PiModels(folder);
-                modelLoaded=choices.Count>0 || saved!=InferenceSettings.Inherit;
-                ShowModels(saved,requireChoice:saved==InferenceSettings.Inherit);
-                SettingsMessage.Text=choices.Count==0?"本工程还没有 Pi 模型清单。首次接单或在 Pi 中使用 /bifrost 后重新读取。":
-                    $"本工程最近一次 Pi 连接提供了 {choices.Count} 个可用模型。派工前会再次核对。";
-                return;
-            }
-            saved=panel.Settings(folder);
-            if (currentRun is {} run)
-            {
-                var p=panel.Status(run);
-                editingDraft=Editable(run with {Revision=p.Revision},p);
-                ApplyDraft.IsEnabled=editingDraft is not null;
-            }
-            await LoadModelsAsync();
-        }
-        catch (Exception ex) {SettingsMessage.Text=(piSettings?"未能读取 Pi 设置。":"")+ex.Message;}
     }
     private async void ConfigureGrok(object sender,RoutedEventArgs e)
     {

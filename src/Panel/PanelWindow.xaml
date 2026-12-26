@@ -494,7 +494,7 @@
                                                 <TextBlock x:Name="ModelLabel" Style="{StaticResource Caption}"/>
                                             </DockPanel>
                                             <Button x:Name="ModelPicker" Height="44" HorizontalContentAlignment="Stretch" Padding="13,6" Background="#F8F9FF"
-                                                    BorderBrush="#AAADEB" Foreground="{StaticResource Accent}" Click="OpenModelPicker" PreviewKeyDown="PickerKeyDown"
+                                                    BorderBrush="#AAADEB" Foreground="{StaticResource Accent}" Click="OpenModelPicker" PreviewKeyDown="OpenModelPicker"
                                                     AutomationProperties.Name="选择模型" AutomationProperties.HelpText="点击后搜索提供商或模型，选择后设置推理深度">
                                                 <Button.Style><Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
                                                     <Style.Triggers><DataTrigger Binding="{Binding IsOpen,ElementName=ModelMenu}" Value="True">
