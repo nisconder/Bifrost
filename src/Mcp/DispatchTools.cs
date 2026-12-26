@@ -1,6 +1,3 @@
-using System.ComponentModel;
-using ModelContextProtocol.Server;
-
 namespace HarnessBridge.Mcp;
 
 [McpServerToolType]

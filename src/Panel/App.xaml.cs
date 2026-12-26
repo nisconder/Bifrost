@@ -1,6 +1,3 @@
-using System.IO;
-using System.Windows;
-
 namespace HarnessBridge.Panel;
 
 public partial class App : Application

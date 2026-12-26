@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace HarnessBridge;
 
 // The launcher only accepts the user's Pi installation. A project cannot supply an executable.

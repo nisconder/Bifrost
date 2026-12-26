@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace HarnessBridge;
 
 internal sealed partial class ProjectStore

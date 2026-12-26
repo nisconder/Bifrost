@@ -1,4 +1,3 @@
-using System.Text.Json;
 using HarnessBridge;
 using HarnessBridge.Mcp;
 using Microsoft.Extensions.DependencyInjection;

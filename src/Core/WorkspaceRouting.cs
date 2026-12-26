@@ -7,7 +7,7 @@ public sealed record AntigravityDesktopRoute
     public string DispatchTool => PlanDispatch.ExecuteTool;
     public string Transport => "desktop_sidecar";
     public string NativeProgram => AntigravitySidecar.ProgramName;
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public string? PlannedOperation { get; init; }
     public string ModelSelection => "inherit_chat";
     public bool CanVerifyModel => false;
@@ -21,11 +21,11 @@ public sealed record GrokDesktopRoute(string State,string? StandbyChat)
 }
 public sealed record TargetChoice(ChatTarget Target,string Reason,List<WorkspaceChat> Candidates,string? CreatedTitle=null,string? BusyDraft=null)
 {
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public PiRoute? Pi { get; init; }
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public GrokDesktopRoute? GrokDesktop {get;init;}
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public AntigravityDesktopRoute? AntigravityDesktop => Target.Host=="antigravity"
         ? new() { PlannedOperation=AntigravitySidecar.OperationFor(Target.Dedicated) } : null;
 }

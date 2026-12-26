@@ -1,5 +1,3 @@
-using System.Net;
-
 namespace HarnessBridge;
 
 internal sealed class ProgressPage

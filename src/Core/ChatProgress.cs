@@ -5,7 +5,7 @@ public sealed record ChatWork(string TaskId,string Owner,string? Host,string Sta
     ArtifactFile[] Files,string? Result)
 {
     public string? PreviousBlocker { get; init; }
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public string? PiWorkspace { get; init; }
 }
 

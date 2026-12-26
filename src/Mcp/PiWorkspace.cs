@@ -1,6 +1,5 @@
 using System.IO;
 using ModelContextProtocol;
-using ModelContextProtocol.Server;
 
 namespace HarnessBridge.Mcp;
 

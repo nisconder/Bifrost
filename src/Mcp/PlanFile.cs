@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace HarnessBridge.Mcp;
 
 // Compatibility entry point for existing desktop turns whose in-memory MCP catalog predates plan_draft.

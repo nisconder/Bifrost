@@ -1,13 +1,11 @@
-using System.Text.RegularExpressions;
-
 namespace HarnessBridge;
 
 public sealed record PiConnection(string Workspace, string Chat, Guid Pipe);
 public sealed record PiReceipt(string Task,long Signal,DateTimeOffset At,string? Model,string? Effort,string? Issue)
 {
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public DateTimeOffset? FirstAt { get; init; }
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public string? ReportedWorkspace { get; init; }
 }
 internal sealed record PiModel(string Id,string[] Efforts)
@@ -19,14 +17,14 @@ internal sealed record PiModel(string Id,string[] Efforts)
 public sealed record PiRoute(string State, string Chat, DateTimeOffset? LastSeen = null,
     string? Model = null, string? Effort = null, string? Issue = null)
 {
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public Dictionary<string,PiReceipt>? Receipts { get; init; }
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public string? RefusedTask { get; init; }
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public InferenceSettings? Preferences { get; init; }
     // Model and Effort describe the session, even when it is offline. Only the panel stores a project choice.
-    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition=WhenWritingNull)]
     public string? ModelSelection => Preferences is null ? null :
         Preferences == InferenceSettings.Inherit ? "choose_in_panel" : "project_preference";
     public string? Workspace { get; init; }
