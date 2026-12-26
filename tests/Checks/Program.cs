@@ -139,8 +139,35 @@ internal static class Program
         Check(absent.TotalSize == 0, "未匹配状态不应返回任务");
     }
 
+    private static void CheckMailReplay(string root)
+    {
+        string path = Path.Combine(root, "replay.sqlite");
+        var store = new MailStore(path);
+        var request = store.Register(true, "shared", "in", "topic");
+        store.Register(false, "shared", "out");
+        store.SetDelivery("shared", Delivery.Delivered, "peer-task", "peer-topic");
+        store.SetDelivery("shared", Delivery.Offline);
+        Check(store.PendingOutgoing().Single() is { TaskId: "peer-task", ContextId: "peer-topic" },
+            "a stale failure overwrote a committed peer receipt");
+        var answer = store.Reply(request.TaskId!, "answer");
+        Check(store.Reply(request.TaskId!, "answer") == answer, "reply replay changed its timestamp");
+        try { store.Reply(request.TaskId!, "different"); throw new Exception("accepted a second reply"); }
+        catch (InvalidOperationException) { }
+        try { store.Register(true, "shared", "in", "another"); throw new Exception("accepted a different context"); }
+        catch (ArgumentException) { }
+        store.SaveResult("peer-task", "first");
+        store.SaveResult("peer-task", "obsolete");
+        var reopened = new MailStore(path);
+        var inbox = reopened.ReadInbox("offline");
+        Check(inbox.PeerNotice == "offline" && inbox.Requests.Count == 0 && inbox.Replies.Single().Reply == "first",
+            "reopen lost the first peer reply or mixed directions");
+        Check(store.ReadInbox(null).Replies.Count == 0 && reopened.IncomingTask(request.TaskId!) == answer
+            && reopened.History().Count == 2, "read marks or duplicate rejection failed to persist");
+    }
+
     private static async Task<int> Reliability(string root, int port)
     {
+        CheckMailReplay(root);
         await CheckTaskPages(root);
         var a = Pair.Create("codex", "test", true, root, port);
         var b = Pair.Create("antigravity", "test", true, root, port);
