@@ -1,3 +1,4 @@
+global using A2A;
 global using Microsoft.Data.Sqlite;
 global using System.ComponentModel;
 global using System.Diagnostics;

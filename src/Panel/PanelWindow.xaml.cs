@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Windows.Input;
 using System.Windows.Threading;
 using Microsoft.Win32;
 

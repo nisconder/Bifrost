@@ -1,5 +1,3 @@
-using System.Windows.Input;
-
 namespace HarnessBridge.Panel;
 
 public partial class PanelWindow

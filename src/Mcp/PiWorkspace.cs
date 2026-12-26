@@ -1,5 +1,3 @@
-using ModelContextProtocol;
-
 namespace HarnessBridge.Mcp;
 
 // A stdio server may run from a tool cache or from the host's installation folder.

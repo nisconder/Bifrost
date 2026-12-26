@@ -1,5 +1,3 @@
-using A2A;
-
 namespace HarnessBridge;
 
 // The SDK owns the JSON-RPC binding. Our acknowledgement must follow the same transaction

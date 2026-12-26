@@ -1,5 +1,4 @@
 using System.Net.Http.Headers;
-using A2A;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace HarnessBridge;
