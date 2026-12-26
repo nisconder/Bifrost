@@ -60,10 +60,9 @@ public static class GrokDesktopIntake
                 """,row.Origin,row.Draft,row.Agent,stage,Now,chat,generation,row.Stage)==1);
     }
 
-    private static string Key(string folder)=>OperatingSystem.IsWindows()?Path.GetFullPath(folder).ToUpperInvariant():Path.GetFullPath(folder);
-    private static bool Ready(PlanProgress p,string agent)=>p.State=="running" && p.Deliveries.Any(d=>d.Agent==agent && d.Host=="grok-build") &&
-        p.Tasks?.Any(t=>t.Task.Assignee==agent && t.State=="queued" &&
-            (t.Task.DependsOn??[]).All(id=>p.Tasks.Any(dep=>dep.Task.Id==id && dep.State=="done")))==true;
+    private static string Key(string folder)=>DispatchCatalog.FolderKey(Path.GetFullPath(folder));
+    private static bool Ready(PlanProgress p,string agent)=>p.State=="running" &&
+        p.Deliveries.Any(d=>d.Agent==agent && d.Host=="grok-build") && GrokDesktopHook.ReadyTasks(p,agent).Any();
 
     public static void Prepare(string root,string origin,string draft,string agent)
     {
@@ -111,8 +110,7 @@ public static class GrokDesktopIntake
             if (row.Stage=="session" && row.Chat==chat) return prompt;
             return row.Stage is ("prepared" or "workspace") && store.Observe(row,"session",chat)?prompt:null;
         }
-        if (row.Chat!=chat || input.Text("status")!="completed" ||
-            input.Text("generation_id") is not {Length:>0 and <=200} gen) return null;
+        if (row.Chat!=chat || GrokDesktopHook.CompletedGeneration(input) is not {} gen) return null;
         if (row.Stage=="offered" && row.Generation==gen) return prompt;
         return row.Stage=="session" && store.Observe(row,"offered",chat,gen)?prompt:null;
     }

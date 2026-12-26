@@ -79,11 +79,7 @@ internal sealed class PiSessions : SqliteStore
         Regex.IsMatch(id, @"\A[A-Za-z0-9](?:[A-Za-z0-9._-]{0,198}[A-Za-z0-9])?\z")
             ? id : throw new ArgumentException("无效的 Pi 会话编号。");
 
-    private static string Folder(string folder)
-    {
-        string full = DispatchCatalog.Folder(folder);
-        return OperatingSystem.IsWindows() ? full.ToUpperInvariant() : full;
-    }
+    private static string Folder(string folder) => DispatchCatalog.FolderKey(DispatchCatalog.Folder(folder));
 
     internal static string DedicatedId(string root, string folder, string agent)
     {
@@ -98,8 +94,7 @@ internal sealed class PiSessions : SqliteStore
         if (state == "starting" && seen < Now - LaunchMs) state = "launch_timeout";
         if (state is "ready" or "busy" && seen < Now - LiveMs) state = "offline";
         return new(state, row.GetString(0), DateTimeOffset.FromUnixTimeMilliseconds(seen),
-            row.IsDBNull(3) ? null : row.GetString(3), row.IsDBNull(4) ? null : row.GetString(4),
-            row.IsDBNull(5) ? null : row.GetString(5));
+            Optional(row,3),Optional(row,4),Optional(row,5));
     }
 
     private static List<PiRoute> InFolder(string root, string folder)

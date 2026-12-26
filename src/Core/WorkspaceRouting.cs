@@ -38,7 +38,7 @@ internal sealed partial class DispatchCatalog
         return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
     }
 
-    private static string FolderKey(string folder) => OperatingSystem.IsWindows() ? folder.ToUpperInvariant() : folder;
+    internal static string FolderKey(string folder) => OperatingSystem.IsWindows() ? folder.ToUpperInvariant() : folder;
     internal static bool IsDedicated(string destination) => destination.StartsWith("new:",StringComparison.Ordinal);
     internal static string DedicatedTitle(string destination) => "Harness-Bridge-"+destination.Substring(4,12);
     internal static string TargetTitle(string route,string folder,string agent,string host,int slot=0) =>
