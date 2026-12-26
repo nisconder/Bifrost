@@ -233,6 +233,24 @@ internal static class Program
             new Guid(Convert.FromHexString(Digest(ticket+"/42")[..32])),"Codex message identity changed");
     }
 
+    private static async Task ClosingProbes(Pair pair)
+    {
+        // Hold the first discovery open with a silent local peer. Other probes wait for the same discovery.
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var listener=new TcpListener(IPAddress.Loopback,pair.PeerUrl.Port);
+        listener.Start();
+        var endpoint=await Endpoint.OpenAsync(pair,limit.Token);
+        async Task Probe()
+        {
+            try { await endpoint.ProbeAsync(); }
+            catch (ObjectDisposedException) { } // HTTP clients may already be closed when the next probe starts.
+        }
+        var probes=Enumerable.Range(0,6).Select(_=>Probe()).ToArray();
+        using var remote=await listener.AcceptTcpClientAsync(limit.Token);
+        await endpoint.DisposeAsync();
+        await Task.WhenAll(probes).WaitAsync(limit.Token);
+    }
+
     private static async Task<int> Reliability(string root, int port)
     {
         CheckIdentifiers(root,port);
@@ -248,6 +266,7 @@ internal static class Program
         File.WriteAllText(keyFile,"invalid");
         try { damaged.GetKey(); throw new Exception("无效密钥被静默替换"); }
         catch (InvalidDataException) { Check(File.ReadAllText(keyFile)=="invalid","损坏的密钥文件被改写"); }
+        await ClosingProbes(a);
         var loss = new LoseAck();
         await using var first = await Endpoint.OpenAsync(a, loss);
         Check((await first.InboxAsync()).PeerNotice is null, "空收件箱不应连接离线的对端");
