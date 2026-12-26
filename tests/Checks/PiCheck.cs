@@ -183,6 +183,16 @@ internal static class PiCheck
         Check((await Pi("work_next",new {member,waitSeconds=0})).GetProperty("status").GetString()=="work","claim failed");
         var claimed=cat.Status(id);
         Check(File.ReadAllText(claimed.Display!.Page).Contains("已领取"),"Pi page missing claim");
+        Task Report(string key,string tool) => output.WriteLineAsync(JsonSerializer.Serialize(new {type="action",key,tool}));
+        await Report(one.Key+"-stale","wrong");
+        await Report(one.Key,"@repo/read !中+1");
+        await Report(one.Key,"@repo/read !中+1");
+        await Report(one.Key,new string('x',100));
+        var lastTool="Pi · "+new string('x',72);
+        while (cat.Status(id).Activity?.LastActions.Any(a=>a.Detail==lastTool)!=true) await Task.Delay(25,ct);
+        var actions=panel.Timeline(cat.Status(id)).Where(a=>a.Kind=="native_action" && a.TaskId=="T1").OrderBy(a=>a.Event);
+        Check(actions.Select(a=>a.Detail).SequenceEqual(["Pi · @repo/read+1",lastTool]),
+            "stale, duplicate or unfiltered Pi actions leaked into the work timeline");
         await Pi("work_block",new {member,taskId="T1",questionId="break-minutes",to=claimed.Coordinator,question="minutes?"});
         await Send("settled",one.Key,busy:true);
         Check(cat.Status(id).Chat.Work.Single().State=="阻塞","Pi question not recorded");
