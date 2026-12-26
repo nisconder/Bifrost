@@ -75,22 +75,24 @@ internal sealed class DispatchSignal : IDisposable
 
 // Each in-flight delivery owns its ticket (or return chat) until it has finished.
 // The durable claim runs only when we have a slot, and completion wakes the pump.
-internal sealed class DispatchPump(DispatchSignal signal,int capacity=4,int pollSeconds=2)
+internal sealed class DispatchPump(string root,DispatchChannel channel,int capacity=4,int pollSeconds=2)
 {
+    private readonly DispatchSignal signal=new(root,channel);
     private readonly Dictionary<string,Task> active = new(StringComparer.Ordinal);
     internal bool HasRoom => active.Count < capacity;
     internal IReadOnlyCollection<string> Keys => active.Keys;
 
-    internal void Start(string key, Func<Task> send) => active.Add(key,SendAsync(send));
+    internal void Track(string key,Task delivery) => active.Add(key,ObserveAsync(delivery));
 
-    private async Task SendAsync(Func<Task> send)
+    private async Task ObserveAsync(Task delivery)
     {
-        try { await send(); }
+        try { await delivery; }
         finally { signal.Set(); }
     }
 
     internal async Task ProcessAsync(Action<DispatchPump> fill, CancellationToken stop)
     {
+        using var listener=signal;
         try
         {
             while (!stop.IsCancellationRequested)
@@ -102,7 +104,7 @@ internal sealed class DispatchPump(DispatchSignal signal,int capacity=4,int poll
                     active.Remove(key);
                 }
                 fill(this);
-                await signal.WaitAsync(TimeSpan.FromSeconds(pollSeconds),stop);
+                await listener.WaitAsync(TimeSpan.FromSeconds(pollSeconds),stop);
             }
         }
         finally { await Task.WhenAll(active.Values); }
@@ -112,7 +114,6 @@ internal sealed class DispatchPump(DispatchSignal signal,int capacity=4,int poll
         Func<DispatchCatalog,WakeJob,CancellationToken,Task> deliver, CancellationToken stop, PiConnection? pi=null)
     {
         var catalog = new DispatchCatalog(root, origin: origin);
-        using var signal = new DispatchSignal(root, DispatchSignal.ForOrigin(origin));
         long nextBeat = 0;
         void Fill(DispatchPump pump)
         {
@@ -124,9 +125,9 @@ internal sealed class DispatchPump(DispatchSignal signal,int capacity=4,int poll
             catalog.Reconcile(pi);
             // Claim serializes tickets for the same chat across all sidecars.
             while (pump.HasRoom && catalog.Claim(pump.Keys,pi) is {} job)
-                pump.Start(job.Ticket, () => deliver(catalog, job, stop));
+                pump.Track(job.Ticket,deliver(catalog,job,stop));
         }
-        try { await new DispatchPump(signal).ProcessAsync(Fill,stop); }
+        try { await new DispatchPump(root,DispatchSignal.ForOrigin(origin)).ProcessAsync(Fill,stop); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
 }

@@ -163,23 +163,21 @@ public static class AntigravitySidecar
     private static void OpenCodexDesktop(Uri url) =>
         Process.Start(new ProcessStartInfo(url.AbsoluteUri){UseShellExecute=true})?.Dispose();
 
+    private static async Task SendNoticeAsync(string chat,string draft,string subject,string instructions,
+        CancellationToken stop,Action<string> record)
+    {
+        string prompt=$"Harness Bridge {subject} {BridgeId.Ticket(draft)}. {instructions}";
+        record((await SendNativeAsync(chat,prompt,stop)).State);
+    }
+
     internal static async Task MonitorProgressAsync(string root,CancellationToken stop,string profile)
     {
-        using var changed=new DispatchSignal(root,DispatchChannel.Progress);
         var catalogs=new[]{new DispatchCatalog(root),new DispatchCatalog(root,origin:"antigravity")};
         var creations=AntigravityCreationReceipts.FromSidecar(Environment.GetEnvironmentVariable("ANTIGRAVITY_EXECUTABLE_DATA_DIR"));
         var starts=new AntigravityStartReceipts(profile,ConfiguredServerName);
         var retryAfter=new System.Collections.Concurrent.ConcurrentDictionary<string,long>();
-        async Task SendAlert(DispatchCatalog catalog,string id,(string Chat,string Key) alert)
-        {
-            string prompt="Harness Bridge status update "+BridgeId.Ticket(id)+
-                ". Read plan_status for this draft in the original chat. Tell the user display.headline, display.problem, display.next and link display.page. Continue authorized work and wait for actual receipts.";
-            if ((await SendNativeAsync(alert.Chat,prompt,stop)).State!="queued") return;
-            catalog.RearmAlert(id,alert.Key);
-            retryAfter[id]=Environment.TickCount64+6000;
-        }
         // Page refreshes continue while the single native alert slot is occupied.
-        await new DispatchPump(changed,capacity:1,pollSeconds:6).ProcessAsync(pump=>
+        await new DispatchPump(root,DispatchChannel.Progress,capacity:1,pollSeconds:6).ProcessAsync(pump=>
         {
             try { creations?.Poll(catalogs[0]); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -195,7 +193,14 @@ public static class AntigravitySidecar
                     var p=catalog.Status(id);
                     catalog.SavePage(p,"进度页更新失败 ");
                     if (pump.HasRoom && !retryAfter.ContainsKey(id) && catalog.Alert(p) is {} alert)
-                        pump.Start(id,()=>SendAlert(catalog,id,alert));
+                        pump.Track(id,SendNoticeAsync(alert.Chat,id,"status update",
+                            "Read plan_status for this draft in the original chat. Tell the user display.headline, display.problem, display.next and link display.page. Continue authorized work and wait for actual receipts.",
+                            stop,state=>
+                            {
+                                if (state!="queued") return;
+                                catalog.RearmAlert(id,alert.Key);
+                                retryAfter[id]=Environment.TickCount64+6000;
+                            }));
                 }
             }
         },stop);
@@ -203,32 +208,22 @@ public static class AntigravitySidecar
 
     private static async Task ReturnResultsAsync(string root,CancellationToken stop)
     {
-        using var changed=new DispatchSignal(root,DispatchChannel.Returns);
         var catalog=new DispatchCatalog(root,origin:"antigravity");
         long nextGrant=0;
-        async Task SendGrant(string draft,string chat)
-        {
-            string prompt="Harness Bridge workspace grant "+BridgeId.Ticket(draft)+
-                ". The operator approved workspace-write for the original project directory of this run. Answer the pending worker question with work_answer so the same Codex chat resumes. File handoffs use paths, checksums and test summaries. Check plan_status and await the actual workspace receipt and delivery.";
-            if ((await SendNativeAsync(chat,prompt,stop)).State=="queued") catalog.RearmWorkspaceNotice(draft);
-        }
-        async Task SendReturn(CoordinatorNotice notice)
-        {
-            string prompt="Harness Bridge coordinator update "+BridgeId.Ticket(notice.Draft)+". Codex posted new work in this approved run. "+
-                "Use plan_status with this draftId and work_next with your coordinator member in this original chat. "+
-                "Answer pending questions and verify the returned work. Finish your assigned tasks and report actual results here.";
-            catalog.RecordReturn(notice,(await SendNativeAsync(notice.Chat,prompt,stop)).State);
-        }
-        await new DispatchPump(changed).ProcessAsync(pump =>
+        await new DispatchPump(root,DispatchChannel.Returns).ProcessAsync(pump =>
         {
             if (pump.HasRoom && Environment.TickCount64>=nextGrant && catalog.ClaimWorkspaceNotice() is {} grant)
             {
                 nextGrant=Environment.TickCount64+2000;
                 if (pump.Keys.Contains(grant.Chat)) catalog.RearmWorkspaceNotice(grant.Draft);
-                else pump.Start(grant.Chat, () => SendGrant(grant.Draft,grant.Chat));
+                else pump.Track(grant.Chat,SendNoticeAsync(grant.Chat,grant.Draft,"workspace grant",
+                    "The operator approved workspace-write for the original project directory of this run. Answer the pending worker question with work_answer so the same Codex chat resumes. File handoffs use paths, checksums and test summaries. Check plan_status and await the actual workspace receipt and delivery.",
+                    stop,state=>{ if (state=="queued") catalog.RearmWorkspaceNotice(grant.Draft); }));
             }
             while (pump.HasRoom && catalog.ClaimReturn(pump.Keys) is {} notice)
-                pump.Start(notice.Chat, () => SendReturn(notice));
+                pump.Track(notice.Chat,SendNoticeAsync(notice.Chat,notice.Draft,"coordinator update",
+                    "Codex posted new work in this approved run. Use plan_status with this draftId and work_next with your coordinator member in this original chat. Answer pending questions and verify the returned work. Finish your assigned tasks and report actual results here.",
+                    stop,state=>catalog.RecordReturn(notice,state)));
         },stop);
     }
 
