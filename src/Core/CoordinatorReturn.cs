@@ -5,17 +5,13 @@ internal sealed record CoordinatorNotice(string Draft,string Chat,long Signal);
 internal sealed partial class DispatchCatalog
 {
     // The tool identity and arguments come from Antigravity's native hook, never from a user message or chat title.
-    internal static bool ReadBridgeCall(JsonElement call,out string? name,out JsonElement args) =>
-        ReadMcpCall(call,AntigravitySidecar.ConfiguredServerName,out name,out args) &&
-        name is "plan_execute" or "project_plan" or "project_join";
-
-    internal static bool ReadMcpCall(JsonElement call,string server,out string? name,out JsonElement args)
+    internal static (string? Name,JsonElement Args) McpCall(JsonElement call,string? server=null)
     {
         var tool=call.Child("args");
-        name=Field(call,"name")=="call_mcp_tool" && Field(tool,"ServerName")==server ? Field(tool,"ToolName") : null;
-        args=name is null ? default : tool.Child("Arguments");
-        if (args.ValueKind==JsonValueKind.String) args=HostJson.ParseOptional(args.GetString()!);
-        return args.ValueKind==JsonValueKind.Object;
+        if (Field(call,"name")!="call_mcp_tool" || Field(tool,"ServerName")!=(server??AntigravitySidecar.ConfiguredServerName))
+            return default;
+        var args=tool.Child("Arguments");
+        return (Field(tool,"ToolName"),args.ValueKind==JsonValueKind.String ? HostJson.ParseOptional(args.GetString()!) : args);
     }
 
     private static string? Field(JsonElement obj,string key)
@@ -27,7 +23,8 @@ internal sealed partial class DispatchCatalog
 
     internal bool ObserveExecution(JsonElement call,string chat)
     {
-        if (!ReadBridgeCall(call,out string? name,out var args)) return false;
+        var (name,args)=McpCall(call);
+        if (args.ValueKind!=JsonValueKind.Object || name is not ("plan_execute" or "project_plan" or "project_join")) return false;
         return Write(tx=>
         {
             PlanProposal? Find(string filter,string? key,Func<PlanProposal,bool> verify) =>

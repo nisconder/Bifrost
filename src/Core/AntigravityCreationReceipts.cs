@@ -50,13 +50,11 @@ internal sealed class AntigravityCreationReceipts(string events)
                      let receipt=Read(file) where receipt.HasValue
                      select (Job:issued.GetValueOrDefault(receipt.Value.Prompt),receipt.Value.Chat)).Distinct().ToList();
         var byChat=links.ToLookup(link=>link.Chat,link=>link.Job?.Chat);
-        int bound=0;
-        foreach (var route in links.Where(link=>link.Job!=null).GroupBy(link=>link.Job!.Chat))
+        return links.Where(l=>l.Job!=null).GroupBy(l=>l.Job!.Chat).Count(route=>
         {
             var (job,chat)=route.First();
-            if (route.All(m=>m.Chat==chat) && byChat[chat].All(r=>r==route.Key) && catalog.BindCreationReceipt(job!,chat)) bound++;
-        }
-        return bound;
+            return route.All(m=>m.Chat==chat) && byChat[chat].All(r=>r==route.Key) && catalog.BindCreationReceipt(job!,chat);
+        });
     }
 
     private static (string Prompt, string Chat)? Read(FileInfo file)

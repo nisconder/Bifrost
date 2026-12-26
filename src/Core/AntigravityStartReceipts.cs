@@ -63,8 +63,7 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
                 var stamp=(start.Attempt,file.Length,file.LastWriteTimeUtc);
                 if (inspected.TryGetValue(start.Ticket,out var last) && last==stamp) continue;
                 using var reader=new StreamReader(HostJson.OpenShared(file.FullName));
-                foreach (var denial in ReadDenials(reader,start))
-                    if (catalog.RecordStartDenial(start,denial)) recorded++;
+                recorded+=ReadDenials(reader,start).Count(denial=>catalog.RecordStartDenial(start,denial));
                 inspected[start.Ticket]=stamp;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // Retry missing evidence later.
@@ -111,14 +110,8 @@ internal sealed class AntigravityStartReceipts(string profile,string server)
     private int? BatchSize(JsonElement row,string ticket)
     {
         if (row.Child("tool_calls") is not {ValueKind:JsonValueKind.Array} calls) return null;
-        bool found=false;
-        foreach (var call in calls.EnumerateArray())
-        {
-            bool parsed=DispatchCatalog.ReadMcpCall(call,server,out var name,out var args);
-            if (name!="work_start") continue;
-            if (found || !parsed || args.Text("ticket")!=ticket) return null;
-            found=true;
-        }
-        return found ? calls.GetArrayLength() : null;
+        // Even an unreadable second work_start makes the native batch ambiguous.
+        var starts=calls.EnumerateArray().Select(c=>DispatchCatalog.McpCall(c,server)).Where(c=>c.Name=="work_start");
+        return starts.Take(2).ToArray() is [var start] && start.Args.Text("ticket")==ticket ? calls.GetArrayLength() : null;
     }
 }

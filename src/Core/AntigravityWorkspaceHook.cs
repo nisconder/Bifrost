@@ -69,7 +69,7 @@ public static class AntigravityWorkspaceHook
         RejectStateIf(!Regex.IsMatch(plan.Context.Replace('/','\\'),boundary,RegexOptions.IgnoreCase),
             "指定目录与原任务板中的工程目录不匹配。");
         string frozen=JsonSerializer.Serialize(tasks);
-        bool Matches(JsonElement call) => DispatchCatalog.ReadBridgeCall(call,out var name,out var a) && name=="project_plan" &&
+        bool Matches(JsonElement call) => DispatchCatalog.McpCall(call) is ("project_plan",{ValueKind:JsonValueKind.Object} a) &&
             a.OptionalString("member")?.Split('.',2)[0]==scope && a.OptionalString("plan")==plan.Plan &&
             a.OptionalString("context")==plan.Context && a.TryGetProperty("tasks",out var items) &&
             JsonSerializer.Serialize(ProjectStore.ValidateTasks(items.Deserialize<WorkItem[]>(JsonSerializerOptions.Web)!))==frozen;
