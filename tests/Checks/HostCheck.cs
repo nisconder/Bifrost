@@ -176,6 +176,17 @@ internal static class HostCheck
         Check(next.DraftId==auto.DraftId && DispatchCatalog.DedicatedTitle(next.Chat)==hint.CreatedTitle &&
             catalog.Status(pinned.DraftId).Deliveries.Single() is {Attempts:0,WaitingForDraft:var blocking} && blocking==first.DraftId,
             "explicit pin was silently moved or automatic dispatch queued behind it");
+        string other=Guid.NewGuid().ToString("D");
+        catalog.ObserveChat(other,[folder],null);
+        Check(catalog.Choices(folder,"fresh").Target.ConversationId==other,"a single observed conversation was ignored");
+        var shared=catalog.SaveDraft("多成员","lead","派工","核验",
+            [tasks[0],new("read","fresh","核验","完成"),new("write","editor","编写","完成")],null,null,null,folder);
+        Check(shared.Content.Targets.Select(t=>t.Agent).SequenceEqual(["editor","fresh","worker"]) &&
+            shared.Content.Targets.All(t=>t.Dedicated && t.ConversationId is null) &&
+            shared.Content.Targets.Single(t=>t.Agent=="worker").Slot==3,"multiple members shared the sole workspace chat or a reserved slot");
+        var after=catalog.Choices(folder,"worker");
+        Check(after.Target.Slot==4 && after.BusyDraft==first.DraftId &&
+            after.Candidates.Single().ConversationId==other,"preview ignored the original binding or another draft");
         Console.WriteLine("PASS busy chat uses an independent route, pending drafts reserve unique slots, user pin waits with blocker ID.");
     }
 
