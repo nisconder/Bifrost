@@ -165,7 +165,65 @@ internal static class DispatchCheck
         await CompatibilityAsync(Path.Combine(root,"legacy"),exe,ct);
         await WorkspaceRoutingCheck.Run(root,exe,ct);
         await DivisionCheck.RunAsync(Path.Combine(root,"只读分工"),exe);
+        await ProgressAlertsAsync(Path.Combine(root,"monitor-retry"),shimDir);
         return 0;
+    }
+
+    private static async Task ProgressAlertsAsync(string root,string shimDir)
+    {
+        var catalog=new DispatchCatalog(root,origin:"antigravity");
+        string folder=Directory.CreateDirectory(Path.Combine(root,"workspace")).FullName;
+        (string Id,string Chat) Block(string name)
+        {
+            string target=Guid.NewGuid().ToString("D"),chat=Guid.NewGuid().ToString("D");
+            var plan=catalog.SaveDraft(name,"lead","plan","context",[new("task","worker","work","done")],
+                [new("worker",target,Host:"codex")],null,null,folder,codexChats:[new(target,DateTimeOffset.UtcNow)]);
+            catalog.PublishApproved(catalog.Approve(plan.DraftId,plan.Revision));
+            catalog.MarkSend(catalog.Claim()!,"settings_blocked","check model");
+            var call=JsonSerializer.SerializeToElement(new {name="call_mcp_tool",args=new {
+                ServerName=AntigravitySidecar.ConfiguredServerName,ToolName="plan_execute",
+                Arguments=new {draftId=plan.DraftId,revision=plan.Revision}}});
+            Assert(catalog.ObserveExecution(call,chat),"could not attach mock coordinator");
+            return (plan.DraftId,chat);
+        }
+
+        var first=Block("delayed");
+        string log=Path.Combine(root,"alerts.txt");
+        string? oldPath=Environment.GetEnvironmentVariable("PATH"),oldLog=Environment.GetEnvironmentVariable("BRIDGE_TEST_LOG");
+        using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var timer=Stopwatch.StartNew();
+        Task? monitor=null;
+        try
+        {
+            Environment.SetEnvironmentVariable("PATH",folder); // empty, the first attempt must re-arm
+            Environment.SetEnvironmentVariable("BRIDGE_TEST_LOG",log);
+            monitor=AntigravitySidecar.MonitorProgressAsync(root,stop.Token,root);
+            Environment.SetEnvironmentVariable("PATH",shimDir);
+            var second=Block("immediate");
+            DispatchSignal.Notify(root,DispatchChannel.Progress);
+            var calls=await WaitForCalls(log,2,stop.Token);
+            Assert(calls[0].StartsWith("send-message "+second.Chat+" Harness Bridge status update "+second.Id) &&
+                calls[1].StartsWith("send-message "+first.Chat+" Harness Bridge status update "+first.Id) &&
+                timer.Elapsed>=TimeSpan.FromSeconds(5),"alert retry blocked a different chat or ignored the cooldown");
+            for(int i=0;i<3;i++)
+            {
+                DispatchSignal.Notify(root,DispatchChannel.Progress);
+                await Task.Delay(100,stop.Token);
+            }
+            Assert(File.ReadAllLines(log).Length==2,"unchanged alerts were delivered more than once");
+        }
+        finally
+        {
+            stop.Cancel();
+            try { if(monitor is not null) await monitor; }
+            catch (OperationCanceledException) when(stop.IsCancellationRequested) { }
+            finally
+            {
+                Environment.SetEnvironmentVariable("PATH",oldPath);
+                Environment.SetEnvironmentVariable("BRIDGE_TEST_LOG",oldLog);
+            }
+        }
+        Console.WriteLine("PASS delayed alert retry, independent coordinator and unchanged alert suppression.");
     }
 
     private static async Task CompatibilityAsync(string root,string exe,CancellationToken ct)
