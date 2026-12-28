@@ -33,6 +33,7 @@ public partial class PanelWindow : Window
         (actions??=history.Concat(snapshot?.Activity?.LastActions??[]).ToLookup(h=>h.TaskId))[row.Id]);
     private PanelRun? currentRun;
     private string? workspacePath,peerHost,issueTask;
+    private long? pendingQuestionEvent;
     private string displayedRun="";
     private string? appliedSearch;
     private long noticeExpires;
@@ -243,9 +244,10 @@ public partial class PanelWindow : Window
         FolderButton.IsEnabled=folder is not null;
         TitleText.Text=run?.Project??(RunSearch.Text.Length>0||Filter!="all"?"没有匹配的运行":"还没有运行记录");
         DetailsButton.IsEnabled=p?.Display?.Page is not null;CopyRun.IsEnabled=p is not null;
-        LayoutBanner();
+        pendingQuestionEvent=null;
         Alert.Visibility=Visibility.Collapsed;AlertAction.Visibility=Visibility.Visible;
         if(p is not null && run is not null) RenderBridge(run,p);
+        LayoutBanner();
         PopulateTasks(jump);
         RenderQuestions(p);
         NextGrokButton.Visibility=Visible(p?.State=="running" && tasks.Any(t=>t.Host=="grok-build" && t.State=="待领取") &&
@@ -272,15 +274,17 @@ public partial class PanelWindow : Window
         CountText.Text=done+" / "+tasks.Count;
         CountText.FontSize=tasks.Count>99?11:tasks.Count>9?13:16;
         Dial.Value=tasks.Count==0?0:done/(double)tasks.Count;Dial.Tone=run.Tone;
-        var question=p.Activity?.Questions.FirstOrDefault(q=>q.AnswerEvent is null)?.Question;
+        var open=p.Activity?.Questions.FirstOrDefault(q=>q.AnswerEvent is null);
+        var question=open?.Question;
         bool complete=run.Stage=="complete";
-        string Person(string id)=>RunView.Host(id==p.Coordinator ? run.CoordinatorHost : view.Peer(id)?.Host??id);
+        string HostOf(string id)=>id==p.Coordinator?run.CoordinatorHost:
+            view.Peer(id)?.Host??p.Activity?.Members.FirstOrDefault(m=>m.Name==id)?.Host??id;
         Headline.Text=run.Stage switch
         {
             "complete"=>"全部任务已交付",
             _ when target?.Label=="署名待核对"=>target.Id+" 交付署名待核对",
             "working" when target is {State:"已领取"}=>target.Owner+(target.Label=="返工中"?" 正在修订 ":" 已领取 ")+target.Id,
-            "question" when question is {} ask=>ask.TaskId+" 等待 "+Person(ask.To)+" 答复",
+            "question" when question is {} ask=>ask.TaskId+" 等待 "+RunView.Host(HostOf(ask.To))+" 答复",
             "desktop_turn_required" when target?.Host=="grok-build"=>target.Id+" 等待 Grok 桌面接入",
             "waiting" or "ready" or "queued" when target is {State:"待领取"}=>
                 target.Id+" 等待 "+target.Owner+(target.Label=="退回待修"?" 返工":" 领取"),
@@ -306,7 +310,17 @@ public partial class PanelWindow : Window
         {
             string? reason=target?.OwnershipIssue??p.Display?.Problem??peer?.Detail;
             ProblemText.Text=reason??p.Display?.Next??Headline.Text;
-            Alert.Visibility=Visibility.Visible;
+            if (run.Stage=="question" && open is not null && target?.OwnershipIssue is null)
+            {
+                var ask=open.Question;
+                pendingQuestionEvent=open.QuestionEvent;
+                if(QuestionMessage.Text!=ask.Question)PromptScroll.ScrollToTop();
+                QuestionMessage.Text=ask.Question;
+                QuestionMark.Host=HostOf(ask.AskedBy);
+                QuestionBy.Text=RunView.Host(QuestionMark.Host)+" 提问";
+                NextText.Text="答复后由原负责人续办";
+            }
+            else Alert.Visibility=Visibility.Visible;
         }
     }
 
@@ -398,11 +412,14 @@ public partial class PanelWindow : Window
         string? feedback=row.State!="已交付"?view.Review(row.Id)?.Feedback:null;
         BlockerTitle.Text=problem is not null?"待处理":feedback is not null?"返工反馈":"上次提问";
         BlockerText.Text=problem??feedback??detail?.PreviousBlocker;
-        BlockerCard.Visibility=Visible(!string.IsNullOrWhiteSpace(BlockerText.Text));
+        bool featured=needsHelp && pendingQuestionEvent is not null;
+        BlockerCard.Visibility=Visible(!string.IsNullOrWhiteSpace(BlockerText.Text) &&
+            !(featured && problem==QuestionMessage.Text));
         Resolution.Text=row.Label=="署名待核对"?"请在详细进度中核对任务号、原负责人和提交人。":
             problem is not null?p.Display?.Next:feedback is not null?"由原负责人在当前任务上修订。":"已经答复，等待原负责人续办。";
         BriefText.Text=planned?.Instruction??task.Instruction;AcceptanceText.Text=task.Acceptance;
-        var receipts=Timeline(row).ToList();
+        var receipts=Timeline(row).Select(r=>featured && r.Event==pendingQuestionEvent && r.Detail==QuestionMessage.Text
+            ?r with {Detail=null}:r).ToList();
         SetItems(ReceiptList,receipts);
         LastSeen.Text=Clock(receipts.FirstOrDefault()?.Time);
         NoReceipts.Visibility=Visible(receipts.Count==0);
@@ -462,7 +479,14 @@ public partial class PanelWindow : Window
     }
 
     private void WindowResized(object sender,SizeChangedEventArgs e){if(IsLoaded)ResizeLayout();}
-    private void LayoutBanner()=>RunBanner.Visibility=Visible(snapshot is not null && (ActualHeight>=740 || TasksTab.IsSelected));
+    private void LayoutBanner()
+    {
+        bool focusQuestion=pendingQuestionEvent is not null;
+        RunBanner.Visibility=Visible(snapshot is not null && (focusQuestion?!QuestionsTab.IsSelected:ActualHeight>=740 || TasksTab.IsSelected));
+        PendingQuestion.Visibility=Visible(focusQuestion);
+        RouteGrid.Visibility=Visible(!focusQuestion);
+        Headline.TextWrapping=focusQuestion?TextWrapping.Wrap:TextWrapping.NoWrap;
+    }
     private void ResizeLayout()
     {
         int nav=navHidden?0:ActualWidth<1030?202:ActualWidth<1210?224:254;
@@ -481,6 +505,9 @@ public partial class PanelWindow : Window
         TitleText.FontSize=narrow?21:26;
         double gap=shortScreen?6:13;
         RunBanner.Margin=new Thickness(0,shortScreen?8:17,0,shortScreen?3:9);
+        PendingQuestion.Margin=new Thickness(narrow?12:19,gap,narrow?12:19,gap);
+        QuestionMessage.FontSize=narrow?15:17;
+        PromptScroll.MaxHeight=shortScreen?72:96;
         RouteGrid.Margin=new Thickness(narrow?7:18,gap,narrow?7:18,gap);
         RunSummary.Margin=new Thickness(0,gap,0,gap);
         SummaryCol.Width=new GridLength(width<930?1.25:1,GridUnitType.Star);

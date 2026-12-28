@@ -163,6 +163,18 @@ internal static class PanelScenarioCheck
             Observed("question");
             Check(screen.Text("ProblemText")==prompt && screen.Control<TabItem>("QuestionsTab").Visibility==Visibility.Visible,
                 "pending question invisible");
+            var question=screen.Control<StackPanel>("PendingQuestion");
+            var route=screen.Control<Grid>("RouteGrid");
+            Check(question.IsVisible && !route.IsVisible && screen.Text("QuestionMessage")==prompt &&
+                screen.Text("QuestionBy").Contains("Codex") && screen.Text("Headline").Contains("T9 等待 Antigravity 答复") &&
+                screen.Text("CountText")=="1 / 3","question lost its participants, text, or delivery progress");
+            Check(screen.Control<Button>("PrimaryAction").IsVisible && !screen.Control<Border>("Alert").IsVisible &&
+                !screen.Control<Border>("BlockerCard").IsVisible && !receipts.Items.OfType<TaskReceipt>().Any(x=>x.Detail==prompt),
+                "pending question or its navigation shown more than once");
+            screen.Control<TabItem>("QuestionsTab").IsSelected=true;
+            Check(!question.IsVisible && screen.Control<ItemsControl>("Conversations").Items.Count==1,
+                "question repeated in the conversation tab");
+            screen.Control<TabItem>("TasksTab").IsSelected=true;
             screen.Control<RadioButton>("AttentionRuns").IsChecked=true;
             screen.Wait(()=>runs.Items.Count<3 && Current()?.Id==project.DraftId);
             work.SelectedValue="T1";
@@ -187,6 +199,8 @@ internal static class PanelScenarioCheck
             Check(picker.Items.Count==3 && Equals(picker.SelectedValue,work.SelectedValue) && picker.SelectedValue is "T1",
                 "compact selection after restoring completed tasks");
             picker.SelectedValue="T9";
+            Check(question.IsVisible && screen.Control<Button>("PrimaryAction").IsVisible &&
+                screen.Control<ScrollViewer>("PromptScroll").HorizontalOffset==0,"compact question lost navigation");
             screen.Capture("narrow.png");
             screen.Click("NavToggle");
             Check(screen.Control<Border>("Navigation").Visibility==Visibility.Collapsed,"sidebar toggle");
@@ -200,6 +214,7 @@ internal static class PanelScenarioCheck
             store.Answer("lead","window-policy",answer);
             screen.Wait(()=>Task("T9")?.State=="待原负责人续办" && screen.Text("AnswerBrief")==answer);
             Observed("answer");
+            Check(!question.IsVisible && route.IsVisible,"route missing after the question was answered");
             Check(screen.Text("SentLabel")!="已领取","answer treated as another pickup");
             BeginChange();
             store.Next("builder",null);
