@@ -149,6 +149,17 @@
                 </LinearGradientBrush></Border.Background>
                 <Grid>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="1.56*"/><ColumnDefinition x:Name="SummaryCol"/></Grid.ColumnDefinitions>
+                    <StackPanel x:Name="PendingQuestion" VerticalAlignment="Center" Margin="19,12" Visibility="Collapsed">
+                        <DockPanel Margin="0,0,0,5">
+                            <b:AgentMark x:Name="QuestionMark" Width="23" Height="23" Margin="0,0,7,0"/>
+                            <TextBlock x:Name="QuestionBy" FontSize="13" FontWeight="SemiBold" Foreground="#923B36"/>
+                        </DockPanel>
+                        <ScrollViewer x:Name="PromptScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                      MaxHeight="96" AutomationProperties.Name="待答复的问题">
+                            <TextBlock x:Name="QuestionMessage" FontSize="17" FontWeight="SemiBold" LineHeight="24"
+                                       LineStackingStrategy="BlockLineHeight" TextWrapping="Wrap"/>
+                        </ScrollViewer>
+                    </StackPanel>
                     <Grid x:Name="RouteGrid" Margin="21,14" MinHeight="73">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="1.12*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                         <StackPanel x:Name="Initiator" VerticalAlignment="Center" HorizontalAlignment="Center">
